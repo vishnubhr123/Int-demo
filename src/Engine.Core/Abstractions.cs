@@ -25,8 +25,10 @@ public sealed class EngineOptions
     /// <summary>Set to archive to Amazon S3 instead of the local folder.</summary>
     public string ArchiveBucket { get; set; } = "";
     public string ArchiveRegion { get; set; } = "us-east-1";
-    public int DispatcherBatchSize { get; set; } = 50;
-    public int DispatcherParallelism { get; set; } = 8;
+    public int DispatcherBatchSize { get; set; } = 200;
+    public int DispatcherParallelism { get; set; } = 16;
+    /// <summary>How often every switched-on connector is tested (minutes). 0 turns the check off.</summary>
+    public int ConnectivityCheckMinutes { get; set; } = 5;
 }
 
 public sealed record InboundMessage(string Content, IReadOnlyDictionary<string, string> SourceMap, string? CorrelationId = null)

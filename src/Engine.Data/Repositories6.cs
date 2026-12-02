@@ -47,3 +47,61 @@ public sealed class PartnerRepo(Db db)
         return await c.ExecuteAsync("delete from partner_profiles where id=@id", new { id }) > 0;
     }
 }
+
+public sealed class DestinationStats
+{
+    public Guid ChannelId { get; set; }
+    public string ChannelName { get; set; } = "";
+    public string DestinationName { get; set; } = "";
+    public long Sent { get; set; }
+    public long Failed { get; set; }
+    public long Waiting { get; set; }
+    public double? AvgSeconds { get; set; }
+    public double? P95Seconds { get; set; }
+    public double? OldestWaitingMinutes { get; set; }
+    public string? LastError { get; set; }
+}
+public sealed class ThroughputPoint
+{
+    public DateTime Minute { get; set; }
+    public long Received { get; set; }
+    public long Errors { get; set; }
+}
+
+/// <summary>Performance figures for the Health page: delivery time, backlog and failures per destination.</summary>
+public sealed class HealthRepo(Db db)
+{
+    public async Task<List<DestinationStats>> DestinationsAsync(Guid tenantId, int minutes, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return (await c.QueryAsync<DestinationStats>(
+            """
+            select m.channel_id, ch.name as channel_name, d.destination_name,
+                   count(*) filter (where d.status='SENT' and d.sent_at > now() - make_interval(mins => @minutes)) as sent,
+                   count(*) filter (where d.status='ERROR' and d.created_at > now() - make_interval(mins => @minutes)) as failed,
+                   count(*) filter (where d.status in ('QUEUED','RETRY','SENDING')) as waiting,
+                   avg(extract(epoch from d.sent_at - d.created_at)) filter (where d.status='SENT' and d.sent_at > now() - make_interval(mins => @minutes)) as avg_seconds,
+                   percentile_cont(0.95) within group (order by extract(epoch from d.sent_at - d.created_at)) filter (where d.status='SENT' and d.sent_at > now() - make_interval(mins => @minutes)) as p95_seconds,
+                   extract(epoch from now() - min(d.created_at) filter (where d.status in ('QUEUED','RETRY','SENDING'))) / 60.0 as oldest_waiting_minutes,
+                   (array_agg(d.last_error order by d.created_at desc) filter (where d.last_error is not null and d.created_at > now() - make_interval(mins => @minutes)))[1] as last_error
+            from message_destinations d
+            join messages m on m.id = d.message_id
+            join channels ch on ch.id = m.channel_id
+            where d.status in ('QUEUED','RETRY','SENDING') or d.created_at > now() - make_interval(mins => @minutes)
+            group by m.channel_id, ch.name, d.destination_name
+            order by waiting desc, failed desc, ch.name, d.destination_name
+            limit 500
+            """, new { minutes })).ToList();
+    }
+
+    public async Task<List<ThroughputPoint>> ThroughputAsync(Guid tenantId, int minutes, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return (await c.QueryAsync<ThroughputPoint>(
+            """
+            select date_trunc('minute', received_at) as minute, count(*) as received, count(*) filter (where status='ERROR') as errors
+            from messages where received_at > now() - make_interval(mins => @minutes)
+            group by 1 order by 1
+            """, new { minutes })).ToList();
+    }
+}

@@ -73,11 +73,12 @@ public static class AlertKinds
     public const string NoMessages = "no-messages";
     public const string StuckQueue = "stuck-queue";
     public const string ChannelDown = "channel-down";
-    public static readonly string[] All = [Errors, NoMessages, StuckQueue, ChannelDown];
+    public const string ConnectionDown = "connection-down";
+    public static readonly string[] All = [Errors, NoMessages, StuckQueue, ChannelDown, ConnectionDown];
 }
 
 /// <summary>Evaluates alert rules and notifies by webhook and email. Each rule has a cool-down so it does not repeat every minute.</summary>
-public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineManager engine, AlertOptions options, EngineOptions engineOptions, ILogger<AlertService> log) : BackgroundService
+public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineManager engine, ConnectivityMonitor connectivity, AlertOptions options, EngineOptions engineOptions, ILogger<AlertService> log) : BackgroundService
 {
     private readonly ConcurrentDictionary<Guid, DateTime> _nextCheck = new();
     private readonly HttpClient _http = SafeHttp.Create(engineOptions, 15);
@@ -142,6 +143,12 @@ public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineM
                     var down = rows.Where(c => engine.StateOf(c.Id).State != "DEPLOYED").Select(c => c.Name).ToList();
                     return down.Count > 0 ? $"Channel(s) not running although switched on: {string.Join(", ", down)}." : null;
                 }
+            case AlertKinds.ConnectionDown:
+                {
+                    // Threshold = failed checks in a row before alerting (1 = at the first failure)
+                    var bad = connectivity.For(r.TenantId).Where(s => !s.Ok && (r.ChannelId is null || s.ChannelId == r.ChannelId) && s.FailuresInARow >= Math.Max(1, r.Threshold)).ToList();
+                    return bad.Count > 0 ? "Cannot reach: " + string.Join("; ", bad.Take(10).Select(s => $"{s.Channel} / {s.Connector} ({s.Target}): {s.Message}")) + (bad.Count > 10 ? $" and {bad.Count - 10} more." : "") : null;
+                }
             default: return null;
         }
     }
@@ -153,9 +160,9 @@ public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineM
         {
             try
             {
-                var body = JsonSerializer.Serialize(new { text = $"[NexBridge] {r.Name}: {message}", rule = r.Name, kind = r.Kind, message, at = DateTime.UtcNow });
+                var body = NotificationFormat.Build(r.WebhookUrl, r.Name, r.Kind, message, DateTime.UtcNow);
                 using var resp = await _http.PostAsync(r.WebhookUrl, new StringContent(body, Encoding.UTF8, "application/json"), ct);
-                delivered.Add(resp.IsSuccessStatusCode ? "webhook ok" : $"webhook failed ({(int)resp.StatusCode})");
+                delivered.Add(resp.IsSuccessStatusCode ? (NotificationFormat.IsTeams(r.WebhookUrl) ? "Teams ok" : "webhook ok") : $"{(NotificationFormat.IsTeams(r.WebhookUrl) ? "Teams" : "webhook")} failed ({(int)resp.StatusCode})");
             }
             catch (Exception ex) when (ex is not OperationCanceledException) { delivered.Add("webhook failed: " + ex.Message); }
         }

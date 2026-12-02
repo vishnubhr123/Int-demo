@@ -306,45 +306,51 @@ public sealed class MessageRepo(Db db)
     {
         var id = Guid.NewGuid();
         await using var c = await db.OpenTenantAsync(tenantId, ct);
-        await using var tx = await c.BeginTransactionAsync(ct);
-        await c.ExecuteAsync(
-            """
-            insert into messages(id, tenant_id, channel_id, status, correlation_id, source_map, original_message_id)
-            values (@id, @tenantId, @channelId, 'RECEIVED', @correlationId, @map::jsonb, @originalId)
-            """, new { id, tenantId, channelId, correlationId, map = System.Text.Json.JsonSerializer.Serialize(sourceMap), originalId }, tx);
-        await c.ExecuteAsync("insert into message_content(message_id, tenant_id, kind, content) values (@id, @tenantId, 'raw', @content)",
-            new { id, tenantId, content }, tx);
-        await tx.CommitAsync(ct);
-        return id;
+        // one round trip: both inserts run as a single batch (an implicit transaction)
+        await using var batch = new NpgsqlBatch(c);
+        var m = new NpgsqlBatchCommand("insert into messages(id, tenant_id, channel_id, status, correlation_id, source_map, original_message_id) values ($1, $2, $3, 'RECEIVED', $4, $5::jsonb, $6)");
+        m.Parameters.AddWithValue(id); m.Parameters.AddWithValue(tenantId); m.Parameters.AddWithValue(channelId);
+        m.Parameters.Add(new NpgsqlParameter { Value = (object?)correlationId ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+        m.Parameters.Add(new NpgsqlParameter { Value = System.Text.Json.JsonSerializer.Serialize(sourceMap), NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+        m.Parameters.Add(new NpgsqlParameter { Value = (object?)originalId ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid });
+        batch.BatchCommands.Add(m);
+        var mc = new NpgsqlBatchCommand("insert into message_content(message_id, tenant_id, kind, content) values ($1, $2, 'raw', $3)");
+        mc.Parameters.AddWithValue(id); mc.Parameters.AddWithValue(tenantId); mc.Parameters.Add(new NpgsqlParameter { Value = content, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+        batch.BatchCommands.Add(mc);
+        await batch.ExecuteNonQueryAsync(ct);        return id;
     }
 
     public async Task CompleteAsync(Guid tenantId, Guid messageId, string? transformed, string status, string? error,
         IReadOnlyList<NewDestination> dests, CancellationToken ct = default, IReadOnlyDictionary<string, string>? extraContent = null)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);
-        await using var tx = await c.BeginTransactionAsync(ct);
-        if (transformed is not null)
-            await c.ExecuteAsync(
-                """
-                insert into message_content(message_id, tenant_id, kind, content) values (@messageId, @tenantId, 'transformed', @transformed)
-                on conflict (message_id, kind) do update set content = excluded.content
-                """, new { messageId, tenantId, transformed }, tx);
-        if (extraContent is not null)
-            foreach (var (kind, content) in extraContent)
-                await c.ExecuteAsync(
-                    """
-                    insert into message_content(message_id, tenant_id, kind, content) values (@messageId, @tenantId, @kind, @content)
-                    on conflict (message_id, kind) do update set content = excluded.content
-                    """, new { messageId, tenantId, kind, content }, tx);
+        await using var batch = new NpgsqlBatch(c);
+        void Content(string kind, string content)
+        {
+            var cmd = new NpgsqlBatchCommand("insert into message_content(message_id, tenant_id, kind, content) values ($1, $2, $3, $4) on conflict (message_id, kind) do update set content = excluded.content");
+            cmd.Parameters.AddWithValue(messageId); cmd.Parameters.AddWithValue(tenantId);
+            cmd.Parameters.Add(new NpgsqlParameter { Value = kind, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+            cmd.Parameters.Add(new NpgsqlParameter { Value = content, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+            batch.BatchCommands.Add(cmd);
+        }
+        if (transformed is not null) Content("transformed", transformed);
+        if (extraContent is not null) foreach (var (kind, content) in extraContent) Content(kind, content);
         foreach (var d in dests)
-            await c.ExecuteAsync(
-                """
-                insert into message_destinations(tenant_id, message_id, destination_name, status, payload, map)
-                values (@tenantId, @messageId, @name, @status, @payload, @map::jsonb)
-                """, new { tenantId, messageId, name = d.Name, status = d.Status, payload = d.Payload, map = d.MapJson }, tx);
-        await c.ExecuteAsync("update messages set status=@status, error=@error, processed_at=now() where id=@messageId",
-            new { messageId, status, error }, tx);
-        await tx.CommitAsync(ct);
+        {
+            var cmd = new NpgsqlBatchCommand("insert into message_destinations(tenant_id, message_id, destination_name, status, payload, map) values ($1, $2, $3, $4, $5, $6::jsonb)");
+            cmd.Parameters.AddWithValue(tenantId); cmd.Parameters.AddWithValue(messageId);
+            cmd.Parameters.Add(new NpgsqlParameter { Value = d.Name, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+            cmd.Parameters.Add(new NpgsqlParameter { Value = d.Status, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+            cmd.Parameters.Add(new NpgsqlParameter { Value = d.Payload, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+            cmd.Parameters.Add(new NpgsqlParameter { Value = d.MapJson, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+            batch.BatchCommands.Add(cmd);
+        }
+        var upd = new NpgsqlBatchCommand("update messages set status=$1, error=$2, processed_at=now() where id=$3");
+        upd.Parameters.Add(new NpgsqlParameter { Value = status, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+        upd.Parameters.Add(new NpgsqlParameter { Value = (object?)error ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+        upd.Parameters.AddWithValue(messageId);
+        batch.BatchCommands.Add(upd);
+        await batch.ExecuteNonQueryAsync(ct);   // one round trip, one implicit transaction
     }
 
     public async Task<(List<MessageRow> Items, long Total)> SearchAsync(Guid tenantId, MessageQuery q, CancellationToken ct = default)
@@ -457,6 +463,27 @@ public sealed class MessageRepo(Db db)
             """, new { ids = channelIds, limit })).ToList();
     }
 
+    /// <summary>Marks many deliveries as sent with two statements instead of two per message.</summary>
+    public async Task MarkSentBatchAsync(IReadOnlyCollection<DueDestination> sent, CancellationToken ct = default)
+    {
+        if (sent.Count == 0) return;
+        await using var c = await db.OpenSystemAsync(ct);
+        var ids = sent.Select(d => d.Id).ToArray();
+        var messageIds = sent.Select(d => d.MessageId).Distinct().ToArray();
+        await using var tx = await c.BeginTransactionAsync(ct);
+        await c.ExecuteAsync("update message_destinations set status='SENT', sent_at=now(), attempts=attempts+1, locked_until=null, last_error=null where id = any(@ids)", new { ids }, tx);
+        await c.ExecuteAsync(
+            """
+            update messages m set processed_at = now(), status = case
+                when m.error is not null then 'ERROR'
+                when exists (select 1 from message_destinations where message_id=m.id and status='ERROR') then 'ERROR'
+                when exists (select 1 from message_destinations where message_id=m.id and status in ('QUEUED','RETRY','SENDING')) then 'QUEUED'
+                when exists (select 1 from message_destinations where message_id=m.id and status='SENT') then 'SENT'
+                else 'FILTERED' end
+            where m.id = any(@messageIds)
+            """, new { messageIds }, tx);
+        await tx.CommitAsync(ct);
+    }
     public async Task MarkSentAsync(DueDestination d, CancellationToken ct = default)
     {
         await using var c = await db.OpenSystemAsync(ct);

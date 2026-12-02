@@ -1,5 +1,5 @@
-import { Suspense, lazy, useState, type FormEvent, type ReactNode } from 'react'
-import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router-dom'
+import { Suspense, lazy, useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { api, session } from './api'
 import { AuthProvider, useAuth } from './auth'
 import { Icon } from './components/Icon'
@@ -21,6 +21,7 @@ const Alerts = lazy(() => import('./pages/Operations').then(m => ({ default: m.A
 const Assistant = lazy(() => import('./pages/Operations').then(m => ({ default: m.Assistant })))
 const ImportMirth = lazy(() => import('./pages/Operations').then(m => ({ default: m.ImportMirth })))
 const Partners = lazy(() => import('./pages/Partners').then(m => ({ default: m.Partners })))
+const HealthPage = lazy(() => import('./pages/Health').then(m => ({ default: m.HealthPage })))
 const Backup = lazy(() => import('./pages/Backup').then(m => ({ default: m.Backup })))
 const Schedules = lazy(() => import('./pages/Operations').then(m => ({ default: m.Schedules })))
 
@@ -68,6 +69,9 @@ function Shell() {
   const [collapsed, setCollapsed] = useState(localStorage.getItem('nb.collapsed') === '1')
   const [menu, setMenu] = useState(false)
   const [pw, setPw] = useState(false)
+  const [drawer, setDrawer] = useState(false)
+  const loc = useLocation()
+  useEffect(() => { setDrawer(false); setMenu(false) }, [loc.pathname])
   const toggle = () => { const n = !collapsed; setCollapsed(n); localStorage.setItem('nb.collapsed', n ? '1' : '0') }
   const initials = (me?.displayName || me?.email || '?').split(/[\s@.]+/).filter(Boolean).slice(0, 2).map(s => s[0]!.toUpperCase()).join('')
   const sub = me?.role === 'SuperAdmin' ? 'Platform Administration' : me?.tenantName
@@ -75,7 +79,8 @@ function Shell() {
 
   return (
     <div className="shell">
-      <aside className={collapsed ? 'collapsed' : ''}>
+      {drawer && <div className="backdrop" onClick={() => setDrawer(false)} aria-hidden />}
+      <aside className={`${collapsed ? 'collapsed' : ''} ${drawer ? 'open' : ''}`} aria-label="Main menu">
         <div className="side-head">
           <div className="logo">NB</div>
           <div className="side-title"><strong>NexBridge</strong><span>{sub}</span></div>
@@ -86,6 +91,7 @@ function Shell() {
           <Item to="/" icon="dashboard" label="Dashboard" end />
           <Item to="/channels" icon="channels" label="Channels" />
           <Item to="/messages" icon="messages" label="Messages" />
+          <Item to="/monitoring" icon="health" label="Health" />
           <Item to="/alerts" icon="alerts" label="Alerts" />
           <Item to="/schedules" icon="schedule" label="Schedules" />
           <div className="section">Design</div>
@@ -115,11 +121,16 @@ function Shell() {
         </div>
       </aside>
       <main>
+        <div className="topbar">
+          <button className="menu-btn" onClick={() => setDrawer(true)} aria-label="Open menu"><Icon name="menu" size={22} /></button>
+          <div className="logo">NB</div><strong>NexBridge</strong><span className="muted small">{sub}</span>
+        </div>
         <Routes>
           <Route path="/" element={page(<Dashboard />, true)} />
           <Route path="/channels" element={page(<Channels />, true)} />
           <Route path="/channels/:id" element={page(<ChannelEditor />)} />
           <Route path="/messages" element={page(<Messages />, true)} />
+          <Route path="/monitoring" element={page(<HealthPage />, true)} />
           <Route path="/mappings" element={page(<Mappings />, true)} />
           <Route path="/mappings/:id" element={page(<MappingStudio />)} />
           <Route path="/code-library" element={page(<CodeLibrary />, true)} />

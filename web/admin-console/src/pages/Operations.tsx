@@ -160,7 +160,7 @@ function AlertForm({ initial, kinds, onClose, onDone }: { initial: Partial<Rule>
         </div>
         <Field label="Time zone for the check times"><input value={f.timezone ?? 'UTC'} onChange={e => setF({ ...f, timezone: e.target.value })} /></Field>
         <Field label="Email addresses" help="Comma separated. Needs an SMTP server set up on the platform."><input value={f.emails ?? ''} onChange={e => setF({ ...f, emails: e.target.value })} /></Field>
-        <Field label="Chat webhook URL" help="Slack, Teams or any service that accepts a JSON POST."><input value={f.webhookUrl ?? ''} onChange={e => setF({ ...f, webhookUrl: e.target.value })} /></Field>
+        <Field label="Microsoft Teams or chat webhook URL" help="Teams: in the channel choose Workflows, then 'Post to a channel when a webhook request is received', and paste the address here. Older Teams connector addresses (webhook.office.com) and Slack addresses also work. Teams gets a formatted card."><input value={f.webhookUrl ?? ''} placeholder="https://...logic.azure.com/workflows/..." onChange={e => setF({ ...f, webhookUrl: e.target.value })} /></Field>
         <label className="check"><input type="checkbox" checked={!!f.enabled} onChange={e => setF({ ...f, enabled: e.target.checked })} /> Switched on</label>
         <ErrorText error={error} />
         <button className="primary">Save</button>

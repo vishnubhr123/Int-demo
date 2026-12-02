@@ -124,6 +124,7 @@ public static class Migrator
         );
         create index if not exists ix_dest_due on message_destinations (status, next_attempt_at);
         create index if not exists ix_dest_message on message_destinations (message_id);
+        create index if not exists ix_dest_sent on message_destinations (tenant_id, sent_at) where sent_at is not null;
 
         create table if not exists audit_log (
             id bigserial primary key,

@@ -23,7 +23,7 @@ public static class ServiceRegistration
         s.AddSingleton(db).AddSingleton(engine).AddSingleton(ai);
         s.AddSingleton<Db>();
         s.AddSingleton<TenantRepo>().AddSingleton<UserRepo>().AddSingleton<ChannelRepo>().AddSingleton<MessageRepo>().AddSingleton<AuditRepo>()
-         .AddSingleton<MappingRepo>().AddSingleton<ControlNumberRepo>().AddSingleton<AlertRepo>().AddSingleton<ScheduleRepo>().AddSingleton<KbRepo>().AddSingleton<CodeTemplateRepo>().AddSingleton<ChannelAccessRepo>().AddSingleton<ArchiveRepo>().AddSingleton<PartnerRepo>();
+         .AddSingleton<MappingRepo>().AddSingleton<ControlNumberRepo>().AddSingleton<AlertRepo>().AddSingleton<ScheduleRepo>().AddSingleton<KbRepo>().AddSingleton<CodeTemplateRepo>().AddSingleton<ChannelAccessRepo>().AddSingleton<ArchiveRepo>().AddSingleton<PartnerRepo>().AddSingleton<HealthRepo>();
         s.AddSingleton<MessageArchiver>();
         s.AddSingleton<TemplateLibrary>();
         s.AddSingleton<MappingResolver>();
@@ -35,6 +35,7 @@ public static class ServiceRegistration
         });
         s.AddSingleton<AiAssistant>();
         s.AddSingleton(cfg.GetSection("Alerts").Get<AlertOptions>() ?? new AlertOptions());
+        s.AddSingleton<ConnectivityMonitor>().AddHostedService(sp => sp.GetRequiredService<ConnectivityMonitor>());
         s.AddSingleton<AlertService>().AddHostedService(sp => sp.GetRequiredService<AlertService>());
         s.AddSingleton<SchedulerService>().AddHostedService(sp => sp.GetRequiredService<SchedulerService>());
         s.AddSingleton<ScriptRunner>();

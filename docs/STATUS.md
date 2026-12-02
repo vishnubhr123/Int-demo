@@ -2,7 +2,7 @@
 
 All nine phases have working code. Honest limits are listed at the end.
 
-## Verified by automated tests (126 tests, plus a browser test)
+## Verified by automated tests (130 tests, plus a browser test)
 - Tenant isolation with PostgreSQL row-level security; login, lockout, forced password change, roles; audit log.
 - Channels: file, SFTP (against a real SFTP server), Kafka (real broker), HTTP in and out, MLLP, PostgreSQL, REST API polling, SMTP (against a fake mail server), DICOM (real C-STORE round trip), channel to channel.
 - Retries with back-off, resend, reprocess, message search, secret masking, path and network guards, script sandbox limits.
@@ -55,3 +55,11 @@ All nine phases have working code. Honest limits are listed at the end.
 ## Real Mirth exports
 - 64 real channel exports were analysed and dry-run imported. Results and remaining blockers: docs/MIRTH_SAMPLE_ANALYSIS.md.
 - Mirth-compatible script mode (E4X-style msg/tmp over X12, HL7, XML, JSON, delimited), Channel Reader source, Script-only destination, router.routeMessage, multi-file import.
+
+## Monitoring, Teams and performance
+- Test connection button on every network connector (SFTP, FTP, HTTP/API/SOAP/FHIR, MLLP, Kafka, database, SMTP, S3, DICOM). Saved passwords are filled in on the server.
+- Background connection check every 5 minutes (`Engine__ConnectivityCheckMinutes`, 0 = off). Results on the Monitoring page; alert type `connection-down`.
+- Monitoring page: connection status, delivery time (average and 95th percentile), backlog, oldest waiting message and failures per destination, messages per minute; AWS access check for administrators (credentials source, STS identity, S3, Bedrock endpoint). AWS checks not yet run against a real account.
+- Microsoft Teams: alert webhooks to Teams Workflows get an Adaptive Card, classic connectors (webhook.office.com) a MessageCard, others plain JSON. Not yet sent to a real Teams channel.
+- Dispatcher marks a whole batch as sent in one transaction, intake writes in one round trip, and the database pool is capped at 40 per node so bursts wait instead of failing. Local load test (5,000 messages, one laptop): about 250 delivered per second, stable with 100 parallel senders (before: about 167 per second, and 100 senders exhausted PostgreSQL connections).
+- UI: grid toolbar (search, row count, filter chip, refresh, export, columns), tooltips for cut-off text, columns that do not fit are hidden on narrow screens (name and status are kept); phone and tablet layout with a top bar and a slide-in menu.

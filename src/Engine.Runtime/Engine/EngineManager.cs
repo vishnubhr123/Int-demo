@@ -145,12 +145,21 @@ public sealed class EngineManager(
         var ids = _running.Keys.ToArray();
         var due = await messages.ClaimDueAsync(ids, options.DispatcherBatchSize, ct);
         if (due.Count == 0) return 0;
-        await Parallel.ForEachAsync(due, new ParallelOptions { MaxDegreeOfParallelism = options.DispatcherParallelism, CancellationToken = ct },
-            async (d, token) => await SendOneAsync(d, token));
+        var delivered = new ConcurrentBag<DueDestination>();
+        try
+        {
+            await Parallel.ForEachAsync(due, new ParallelOptions { MaxDegreeOfParallelism = options.DispatcherParallelism, CancellationToken = ct },
+                async (d, token) => { if (await SendOneAsync(d, token)) delivered.Add(d); });
+        }
+        finally
+        {
+            // one commit for the whole batch of successes, even when the server is stopping
+            await messages.MarkSentBatchAsync(delivered, CancellationToken.None);
+        }
         return due.Count;
     }
 
-    private async Task SendOneAsync(DueDestination d, CancellationToken ct)
+    private async Task<bool> SendOneAsync(DueDestination d, CancellationToken ct)
     {
         _running.TryGetValue(d.ChannelId, out var rt);
         try
@@ -162,7 +171,7 @@ public sealed class EngineManager(
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromMinutes(4));
             await connector.SendAsync(new OutboundMessage(d.MessageId, d.Id, d.DestinationName, d.Payload, src, map), timeout.Token);
-            await messages.MarkSentAsync(d, CancellationToken.None);
+            return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -174,6 +183,7 @@ public sealed class EngineManager(
             var delay = TimeSpan.FromSeconds(Math.Min(900, backoff * Math.Pow(2, Math.Min(d.Attempts, 10))));
             log.LogWarning("Send failed for {Dest} (attempt {N}/{Max}): {Error}", d.DestinationName, attemptNo, max + 1, ex.Message);
             await messages.MarkFailedAsync(d, ex.Message, final, DateTime.UtcNow + delay, CancellationToken.None);
+            return false;
         }
     }
 

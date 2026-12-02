@@ -28,6 +28,8 @@ Development sign-ins (each must change the password at first login):
 | `ConnectionStrings__App` / `__Owner` | Runtime user (non-superuser, so row-level security applies) and migration user. |
 | `Seed__AdminEmail` / `Seed__AdminPassword` | Creates the first platform admin. |
 | `Engine__RunEngine` | `false` on API-only nodes. |
+| `Engine__ConnectivityCheckMinutes` | How often connectors are tested (default 5, 0 = off). |
+| `Engine__DispatcherParallelism`, `Engine__DispatcherBatchSize` | Deliveries in parallel (16) and per batch (200). |
 | `Engine__ArchiveBeforePrune` | Archive messages before pruning (default on). |
 | `Engine__ArchiveBucket`, `Engine__ArchiveRegion` | Archive to S3 instead of `DataRoot`. |
 | `Sso__*` (`TenantSlug`, `AllowedDomains__0`, `GroupRoles__<group>`, issuer, client id/secret) | OIDC single sign-on. Single node only. |

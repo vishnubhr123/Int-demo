@@ -1030,6 +1030,55 @@ public partial class ApiIntegrationTests
         Assert.Equal("A100", po1.Split('*')[9]);            // SKU now sits in PO109
     }
     [Fact]
+    public async Task Connection_test_reports_success_and_a_clear_reason_for_failure()
+    {
+        var t = await NewTenantAsync("Editor");
+        // the local SFTP server from the docker stack
+        var ok = await Post(t.Http, "/api/connectors/test", new { type = "sftp", settings = new Dictionary<string, string> { ["host"] = "localhost", ["port"] = "2222", ["username"] = "partner1", ["password"] = "partner1pw", ["remoteDirectory"] = "upload" } });
+        Assert.True(ok.GetProperty("ok").GetBoolean(), ok.ToString());
+        Assert.Contains(ok.GetProperty("steps").EnumerateArray(), s => s.GetString()!.StartsWith("Signed in"));
+        var badPw = await Post(t.Http, "/api/connectors/test", new { type = "sftp", settings = new Dictionary<string, string> { ["host"] = "localhost", ["port"] = "2222", ["username"] = "partner1", ["password"] = "wrong" } });
+        Assert.False(badPw.GetProperty("ok").GetBoolean());
+        Assert.Contains("refused", badPw.GetProperty("message").GetString());
+        var closed = await Post(t.Http, "/api/connectors/test", new { type = "mllp", settings = new Dictionary<string, string> { ["host"] = "localhost", ["port"] = FreePort().ToString() } });
+        Assert.False(closed.GetProperty("ok").GetBoolean());
+        Assert.Contains("nothing is listening", closed.GetProperty("message").GetString());
+        var db = await Post(t.Http, "/api/connectors/test", new { type = "db", settings = new Dictionary<string, string> { ["connectionString"] = "Host=localhost;Port=5432;Database=nexbridge;Username=nexbridge_app;Password=app_dev_pw_ChangeMe1" } });
+        Assert.True(db.GetProperty("ok").GetBoolean(), db.ToString());
+        // a masked secret can only be tested from a saved channel
+        await Post(t.Http, "/api/connectors/test", new { type = "sftp", settings = new Dictionary<string, string> { ["host"] = "localhost", ["password"] = "********" } }, HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task Health_shows_connection_checks_and_connection_down_alert_fires()
+    {
+        var t = await NewTenantAsync();
+        var deadPort = FreePort();
+        var chId = await CreateAndDeploy(t, new
+        {
+            name = UniqueName("health"),
+            config = new
+            {
+                source = new { type = "http", settings = new Dictionary<string, string> { ["apiKey"] = "k-health" } },
+                destinations = new[] { new { name = "Lab system", type = "mllp", settings = new Dictionary<string, string> { ["host"] = "localhost", ["port"] = deadPort.ToString() } } }
+            }
+        });
+        await f.Services.GetRequiredService<ConnectivityMonitor>().CheckAllAsync(default);
+        var h = await Body(await t.Http.GetAsync("/api/health"));
+        var conn = h.GetProperty("connections").EnumerateArray().Single(c => c.GetProperty("channelId").GetGuid() == chId);
+        Assert.False(conn.GetProperty("ok").GetBoolean());
+        Assert.Equal("Lab system", conn.GetProperty("connector").GetString());
+        Assert.Equal($"localhost:{deadPort}", conn.GetProperty("target").GetString());
+        Assert.True(h.GetProperty("summary").GetProperty("connectionsDown").GetInt32() >= 1);
+
+        await Post(t.Http, "/api/alerts", new { name = "Down", kind = "connection-down", channelId = chId, threshold = 1, windowMinutes = 5, cooldownMinutes = 60, enabled = true }, HttpStatusCode.Created);
+        var svc = f.Services.GetRequiredService<AlertService>();
+        Assert.True(await svc.EvaluateAllAsync(DateTime.UtcNow, default) >= 1);
+        var events = await Body(await t.Http.GetAsync("/api/alerts/events"));
+        Assert.Contains("Cannot reach", events[0].GetProperty("message").GetString());
+        Assert.Contains("Lab system", events[0].GetProperty("message").GetString());
+    }
+    [Fact]
     public async Task Mirth_code_template_library_is_imported_and_unsafe_code_is_left_switched_off()
     {
         var t = await NewTenantAsync("Editor");

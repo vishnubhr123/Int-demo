@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AllCommunityModule, ModuleRegistry, type ColDef, type GridApi, type GridReadyEvent, type IDatasource } from 'ag-grid-community'
 import { AgGridReact } from 'ag-grid-react'
 import { Icon } from '../Icon'
@@ -34,6 +34,23 @@ interface Props<T> {
   onError?: (message: string) => void
   /** Remote mode: reload now when this number changes. */
   reloadToken?: number
+  /** Show the search box, row count and buttons above the grid (default on). */
+  toolbar?: boolean
+  searchPlaceholder?: string
+  /** Remote mode: the toolbar Refresh button also calls this. */
+  onRefresh?: () => void
+  /** Extra buttons on the right of the toolbar. */
+  actions?: React.ReactNode
+}
+
+/** Shared by every grid. Kept outside the component: a new object on each render makes AG Grid rebuild its columns. */
+const DEFAULT_COL: ColDef = {
+  resizable: true, sortable: true, suppressHeaderMenuButton: false, minWidth: 90,
+  // long text is cut off in the cell, so show all of it on hover
+  tooltipValueGetter: x => {
+    const s = typeof x.valueFormatted === 'string' ? x.valueFormatted : typeof x.value === 'string' ? x.value : ''
+    return s.length > 28 ? s : undefined
+  },
 }
 
 function EmptyOverlay(p: { title?: string; text?: string }) {
@@ -49,6 +66,13 @@ export function LpGrid<T>(p: Props<T>) {
   const [density, setDensity] = useState<Density>(() => (localStorage.getItem('nb.density') as Density) || p.defaultDensity || 'comfortable')
   const [panel, setPanel] = useState(false)
   const [cols, setCols] = useState<{ id: string; name: string; visible: boolean }[]>([])
+  const [quick, setQuick] = useState('')
+  const [count, setCount] = useState<{ shown: number; total: number }>({ shown: 0, total: 0 })
+  const [filterCount, setFilterCount] = useState(0)
+  const [narrow, setNarrow] = useState(false)
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const autoHidden = useRef<string[]>([])
+  const showToolbar = p.toolbar ?? true
   const theme = useMemo(() => createGridTheme(density), [density])
   const d = DENSITY[density]
   const stateKey = 'lpgrid.' + p.storageKey
@@ -112,7 +136,10 @@ export function LpGrid<T>(p: Props<T>) {
 
   const saveState = useCallback(() => {
     const api = apiRef.current
-    if (api) localStorage.setItem(stateKey, JSON.stringify(api.getColumnState()))
+    if (!api) return
+    // columns hidden only to fit a narrow screen are saved as visible
+    const hidden = new Set(autoHidden.current)
+    localStorage.setItem(stateKey, JSON.stringify(api.getColumnState().map(s => (hidden.has(s.colId) ? { ...s, hide: false } : s))))
   }, [stateKey])
 
   const refreshColumnList = useCallback(() => {
@@ -130,17 +157,90 @@ export function LpGrid<T>(p: Props<T>) {
       if (raw) e.api.applyColumnState({ state: JSON.parse(raw), applyOrder: true })
     } catch { /* ignore a state saved by an older version */ }
     refreshColumnList()
+    updateCounts()
+    applyNarrow(narrowRef.current)
   }
+
+  const updateCounts = useCallback(() => {
+    const api = apiRef.current
+    if (!api) return
+    let shown = api.getDisplayedRowCount(), total = shown
+    if (!remote) { total = 0; api.forEachNode(() => { total++ }) }
+    // only re-render when the numbers change; this runs on every model update
+    setCount(c => (c.shown === shown && c.total === total ? c : { shown, total }))
+    setFilterCount(Object.keys(api.getFilterModel() ?? {}).length)
+  }, [remote])
+
+  // narrow screens: keep the first columns, hide the rest until there is room again (not saved)
+  const narrowRef = useRef(false)
+  const applyNarrow = useCallback((on: boolean) => {
+    const api = apiRef.current
+    if (!api) return
+    if (on) {
+      const visible = (api.getColumns() ?? []).filter(c => c.isVisible() && c.getColId() !== 'actions' && !c.getColId().startsWith('ag-Grid'))
+      // keep the name column and the status, then fill up to the room there is
+      const room = p.selectable ? 2 : 3
+      const isStatus = (id: string) => /status|state|^ok$/i.test(id)
+      const keep = new Set<string>()
+      if (visible[0]) keep.add(visible[0].getColId())
+      for (const c of visible) if (keep.size < room && isStatus(c.getColId())) keep.add(c.getColId())
+      for (const c of visible) if (keep.size < room) keep.add(c.getColId())
+      const hide = visible.map(c => c.getColId()).filter(id => !keep.has(id))
+      autoHidden.current = hide
+      if (hide.length) api.setColumnsVisible(hide, false)
+    } else if (autoHidden.current.length) {
+      api.setColumnsVisible(autoHidden.current, true)
+      autoHidden.current = []
+    }
+    api.sizeColumnsToFit()
+  }, [p.selectable])
+  useEffect(() => {
+    const el = wrapRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(([e]) => {
+      const n = e.contentRect.width < 720
+      if (n !== narrowRef.current) { narrowRef.current = n; setNarrow(n); applyNarrow(n) }
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [applyNarrow])
+  useEffect(() => { if (!remote) apiRef.current?.setGridOption('quickFilterText', quick) }, [quick, remote])
+  const refresh = () => { if (remote) apiRef.current?.refreshInfiniteCache(); p.onRefresh?.() }
 
   const setDensityPersist = (x: Density) => { setDensity(x); localStorage.setItem('nb.density', x) }
 
   return (
-    <div className="lpgrid">
+    <div className={`lpgrid ${narrow ? 'narrow' : ''}`} ref={wrapRef}>
+      {showToolbar && (
+        <div className="lpgrid-toolbar">
+          {!remote && (
+            <div className="lpgrid-search">
+              <Icon name="search" size={16} />
+              <input value={quick} onChange={e => setQuick(e.target.value)} placeholder={p.searchPlaceholder ?? 'Search this list'} aria-label="Search this list" />
+              {quick && <button className="icon-btn" aria-label="Clear search" onClick={() => setQuick('')}>×</button>}
+            </div>
+          )}
+          <span className="lpgrid-count" aria-live="polite">
+            {remote ? '' : count.shown === count.total ? `${count.total} ${count.total === 1 ? 'row' : 'rows'}` : `${count.shown} of ${count.total} rows`}
+          </span>
+          {filterCount > 0 && <button className="chip" onClick={() => { apiRef.current?.setFilterModel(null) }}>{filterCount} filter{filterCount > 1 ? 's' : ''} on <span aria-hidden>×</span></button>}
+          {narrow && autoHidden.current.length > 0 && <span className="small muted">{autoHidden.current.length} column(s) hidden to fit</span>}
+          <span className="grow" />
+          {p.actions}
+          {(remote || p.onRefresh) && <button className="sm ghost" onClick={refresh} title="Refresh"><Icon name="refresh" size={15} /><span className="hide-narrow">Refresh</span></button>}
+          {!remote && <button className="sm ghost" onClick={() => apiRef.current?.exportDataAsCsv({ fileName: p.storageKey + '.csv' })} title="Export to CSV"><Icon name="download" size={15} /><span className="hide-narrow">Export</span></button>}
+          <button className={`sm ghost ${panel ? 'on' : ''}`} onClick={() => setPanel(o => !o)} aria-expanded={panel} title="Columns and display options"><Icon name="columns" size={15} /><span className="hide-narrow">Columns</span></button>
+        </div>
+      )}
       <div className="lpgrid-body">
         <AgGridReact<T>
           theme={theme}
           columnDefs={columnDefs}
-          defaultColDef={{ resizable: true, sortable: true, suppressHeaderMenuButton: false, minWidth: 90 }}
+          defaultColDef={DEFAULT_COL}
+          tooltipShowDelay={600}
+          enableCellTextSelection
+          ensureDomOrder
+          onFilterChanged={updateCounts} onRowDataUpdated={updateCounts} onModelUpdated={updateCounts}
           {...(remote ? { rowModelType: 'infinite' as const, datasource, cacheBlockSize: 100, maxBlocksInCache: 20 } : { rowData: p.rows ?? [] })}
           getRowId={x => p.rowId(x.data)}
           rowHeight={d.rowHeight}
@@ -175,10 +275,10 @@ export function LpGrid<T>(p: Props<T>) {
           onColumnPinned={saveState} onSortChanged={saveState}
         />
       </div>
-      <button className="cols-tab" onClick={() => setPanel(o => !o)} aria-expanded={panel} aria-label="Columns and display options"><Icon name="columns" size={15} /><span>Columns</span></button>
+      {!showToolbar && <button className="cols-tab" onClick={() => setPanel(o => !o)} aria-expanded={panel} aria-label="Columns and display options"><Icon name="columns" size={15} /><span>Columns</span></button>}
       {panel && (
-        <div className="cols-panel" onMouseLeave={() => undefined}>
-          <strong>Columns</strong>
+        <div className={`cols-panel ${showToolbar ? 'under-toolbar' : ''}`}>
+          <div className="row between"><strong>Columns</strong><button className="icon-btn" aria-label="Close" onClick={() => setPanel(false)}>×</button></div>
           {cols.map(c => (
             <label key={c.id} className="check"><input type="checkbox" checked={c.visible} onChange={e => apiRef.current?.setColumnsVisible([c.id], e.target.checked)} /> {c.name}</label>
           ))}
@@ -189,7 +289,6 @@ export function LpGrid<T>(p: Props<T>) {
           </div>
           <hr />
           <button className="sm" onClick={() => { apiRef.current?.resetColumnState(); localStorage.removeItem(stateKey); refreshColumnList() }}>Reset columns</button>
-          {!remote && <button className="sm" onClick={() => apiRef.current?.exportDataAsCsv({ fileName: p.storageKey + '.csv' })}><Icon name="download" size={14} /> Export to CSV</button>}
           <button className="sm" onClick={() => { apiRef.current?.setFilterModel(null); }}>Clear filters</button>
         </div>
       )}

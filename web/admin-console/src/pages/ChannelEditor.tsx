@@ -20,11 +20,41 @@ const FILTER_SNIPPETS: Record<string, string> = {
   'Skip empty messages': 'return msg.trim().length > 0;',
 }
 
-function ConnectorForm({ defs, role, value, onChange }: { defs: ConnectorDef[]; role: 'source' | 'destination'; value: Connector; onChange: (c: Connector) => void }) {
+const NO_TEST = new Set(['file', 'channel', 'script'])
+interface TestResult { ok: boolean; message: string; milliseconds: number; steps: string[] }
+
+/** Tries the connection with the settings on screen. Saved passwords are filled in on the server. */
+function TestConnection({ value, role, channelId, name }: { value: Connector; role: 'source' | 'destination'; channelId?: string; name?: string }) {
+  const [busy, setBusy] = useState(false)
+  const [res, setRes] = useState<TestResult | null>(null)
+  const listener = role === 'source' && ['http', 'mllp', 'dicom'].includes(value.type)
+  if (NO_TEST.has(value.type) || listener) return null
+  async function run() {
+    setBusy(true); setRes(null)
+    try { setRes(await api<TestResult>('/api/connectors/test', { body: { type: value.type, settings: value.settings, channelId, name, role } })) }
+    catch (e) { setRes({ ok: false, message: (e as Error).message, milliseconds: 0, steps: [] }) }
+    finally { setBusy(false) }
+  }
+  return (
+    <div className="conn-test" data-testid="conn-test">
+      <button className="sm" onClick={run} disabled={busy}>{busy ? 'Testing…' : 'Test connection'}</button>
+      {res && (
+        <div className={`conn-result ${res.ok ? 'ok' : 'bad'}`} role="status">
+          <strong>{res.ok ? 'Connected' : 'Not connected'}</strong> <span>{res.message}</span>
+          {res.milliseconds > 0 && <span className="muted small"> ({res.milliseconds} ms)</span>}
+          {res.steps.length > 0 && <ul className="small">{res.steps.map((s, i) => <li key={i}>{s}</li>)}</ul>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ConnectorForm({ defs, role, value, onChange, channelId, name }: { defs: ConnectorDef[]; role: 'source' | 'destination'; value: Connector; onChange: (c: Connector) => void; channelId?: string; name?: string }) {
   const list = defs.filter(d => d.role === 'both' || d.role === role)
   const def = defs.find(d => d.type === value.type)
   return (
     <div className="stack">
+      <TestConnection value={value} role={role} channelId={channelId} name={name} />
       <Field label="Type" help={def?.description}>
         <select value={value.type} onChange={e => onChange({ ...value, type: e.target.value, settings: {} })}>
           {list.map(d => <option key={d.type} value={d.type}>{d.label}</option>)}
@@ -256,7 +286,7 @@ export function ChannelEditor() {
         )}
         {tab === 'source' && (
           <div className="card"><h3>Where does the data come from?</h3>
-            <ConnectorForm defs={defs} role="source" value={config.source} onChange={s => edit(c => ({ ...c, source: s }))} />
+            <ConnectorForm defs={defs} role="source" value={config.source} channelId={isNew ? undefined : id} onChange={s => edit(c => ({ ...c, source: s }))} />
             {config.source.type === 'http' && !isNew && <p className="small muted">Send data with <code>POST /ingest/{id}</code> and the header <code>X-Api-Key</code>.</p>}
           </div>
         )}
@@ -293,7 +323,7 @@ export function ChannelEditor() {
                       {config.destinations.length > 1 && <button className="danger" onClick={() => edit(c => ({ ...c, destinations: c.destinations.filter((_, j) => j !== i) }))}>Remove</button>}
                     </div>
                   </div>
-                  <ConnectorForm defs={defs} role="destination" value={d} onChange={upd} />
+                  <ConnectorForm defs={defs} role="destination" value={d} channelId={isNew ? undefined : id} name={d.name} onChange={upd} />
                   {config.x12?.enabled && config.x12.ackKind !== 'none' && <label className="check"><input type="checkbox" checked={!!d.sendsAck} onChange={e => upd({ ...d, sendsAck: e.target.checked })} /> Sends the acknowledgment (997/999) instead of the message</label>}
                   {!d.sendsAck && <MappingPicker label="Convert with a mapping before sending (optional)" value={d.mapping} list={mappings.data ?? []} onChange={m => upd({ ...d, mapping: m })} />}
                   <ScriptEditor title="Destination filter" help="Optional. Return false to skip this destination." kind="filter" snippets={FILTER_SNIPPETS} canCs={canCs}

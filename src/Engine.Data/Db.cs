@@ -24,7 +24,13 @@ public sealed class Db : IAsyncDisposable
     public Db(DbOptions options)
     {
         Options = options;
-        _app = NpgsqlDataSource.Create(options.App);
+        // PostgreSQL allows about 100 connections in total. Keep this node well under that so a burst
+        // of traffic waits for a free connection instead of failing; several nodes share the server.
+        var b = new NpgsqlConnectionStringBuilder(options.App);
+        if (!options.App.Contains("Maximum Pool Size", StringComparison.OrdinalIgnoreCase) && !options.App.Contains("MaxPoolSize", StringComparison.OrdinalIgnoreCase))
+            b.MaxPoolSize = 40;
+        if (!options.App.Contains("Timeout", StringComparison.OrdinalIgnoreCase)) b.Timeout = 30;
+        _app = NpgsqlDataSource.Create(b.ConnectionString);
     }
 
     /// <summary>Connection scoped to one tenant. Row-level security hides every other tenant.</summary>

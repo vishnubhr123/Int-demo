@@ -82,6 +82,7 @@ public static class MoreEndpoints
             new { kind = AlertKinds.NoMessages, label = "Expected data did not arrive", help = "Fires when fewer than N messages arrived in the last X minutes. Add a schedule such as '0 6 * * 1-5' to check once a day at a set time." },
             new { kind = AlertKinds.StuckQueue, label = "Deliveries are stuck", help = "Fires when N or more messages have waited longer than X minutes to be delivered." },
             new { kind = AlertKinds.ChannelDown, label = "A channel is not running", help = "Fires when a channel that is switched on is not actually running." },
+            new { kind = AlertKinds.ConnectionDown, label = "A system cannot be reached", help = "Fires when the regular connection check cannot reach a source or destination (SFTP, HTTP, database, MLLP and others) N times in a row." },
         }));
         ag.MapPost("", async (AlertRequest req, HttpContext http, AlertRepo repo, AuditRepo audit) =>
         {
