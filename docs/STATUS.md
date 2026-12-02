@@ -2,7 +2,7 @@
 
 All nine phases have working code. Honest limits are listed at the end.
 
-## Verified by automated tests (116 tests, plus a browser test)
+## Verified by automated tests (126 tests, plus a browser test)
 - Tenant isolation with PostgreSQL row-level security; login, lockout, forced password change, roles; audit log.
 - Channels: file, SFTP (against a real SFTP server), Kafka (real broker), HTTP in and out, MLLP, PostgreSQL, REST API polling, SMTP (against a fake mail server), DICOM (real C-STORE round trip), channel to channel.
 - Retries with back-off, resend, reprocess, message search, secret masking, path and network guards, script sandbox limits.
@@ -51,3 +51,7 @@ All nine phases have working code. Honest limits are listed at the end.
 - Mapping Studio: 'Start from two partners' connects every business field both partners define, so Medline SKU in PO107 goes to OnCare SKU in PO109 without anyone writing EDI paths. The result is a normal mapping: review, test, publish, then use it in a scheduled channel to fetch and post.
 - 'Try a file' (Partners page) recognises the sender from a field value (for example ISA06), shows what each field holds, and converts for another partner.
 - Limits: each business field maps one-to-one with no change of value; add steps in the Studio for conversions. Channels do not yet choose a mapping by sender on their own; the mapping is chosen when you set up the channel. Fields are matched by name ignoring letter case.
+
+## Real Mirth exports
+- 64 real channel exports were analysed and dry-run imported. Results and remaining blockers: docs/MIRTH_SAMPLE_ANALYSIS.md.
+- Mirth-compatible script mode (E4X-style msg/tmp over X12, HL7, XML, JSON, delimited), Channel Reader source, Script-only destination, router.routeMessage, multi-file import.

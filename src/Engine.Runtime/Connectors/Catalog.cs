@@ -129,6 +129,8 @@ public static class ConnectorCatalog
             new("calledAE", "Called AE title (destination)", "text", false, "ANY-SCP"), new("callingAE", "Our AE title (destination)", "text", false, "NEXBRIDGE"),
             new("timeoutSeconds", "Timeout (seconds)", "number", false, "60")
         ]),
+        new("channel", "Channel Reader", "source", "Receives messages that other channels send to this one (by name, or with router.routeMessage).", []),
+        new("script", "Script only", "destination", "Delivers nothing. The destination script does the work, for example routing to other channels.", []),
         new("channel", "Another channel", "destination", "Hands the message to another deployed channel of your tenant.",
         [new("targetChannel", "Channel name", "text", true)])
     ];

@@ -124,10 +124,10 @@ public class MirthImporterTests
         // the plain script is live, the E4X one is imported switched off, the filter that reads Mirth objects is off
         Assert.True(r.Config.Transformer!.Enabled);                       // E4X patterns were converted to the HL7 helper
         Assert.Contains("channelMap.put", r.Config.Transformer.Code);
-        Assert.Contains("h.set('PID.5.1'", r.Config.Transformer.Code);
+        Assert.Equal("mirth", r.Config.Transformer.Language);
         Assert.NotNull(r.Config.Filter);
         Assert.Contains(r.Unsupported, u => u.Contains("Web Service Sender") || u.Contains("WebServiceDispatcherProperties"));
-        Assert.Contains(r.Warnings, w => w.Contains("converted automatically"));
+        Assert.Contains(r.Warnings, w => w.Contains("Mirth-style"));
         Assert.Null(r.Config.Preprocessor);   // "return message;" is a no-op
         Assert.False(r.Complete);
     }

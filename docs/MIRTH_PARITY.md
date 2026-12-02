@@ -6,7 +6,7 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | Mirth 4.6+ feature | NexBridge | Notes |
 |---|---|---|
 | Source and destination connectors per channel | Done | |
-| Filter, transformer, preprocessor | Done | JavaScript sandboxed; C# for platform admins |
+| Filter, transformer, preprocessor | Done | JavaScript sandboxed, including Mirth E4X-style `msg`/`tmp`; C# for platform admins |
 | Destination queue, retry, back-off, resend | Done | Persistent in PostgreSQL, survives restarts |
 | Message browser, search, reprocess, bulk reprocess | Done | Server-side paging and sort |
 | Channel dependencies, groups, tags | Not yet | Tabs and search replace groups for now |
@@ -15,7 +15,7 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | Code template libraries | Done | "Code library", shared JavaScript functions |
 | Global, channel and source maps | Done | `globalMap`, `channelMap`, `sourceMap` (`$g`, `$c`, `$s`) |
 | Channel history and rollback | Done | Every save keeps a version |
-| Import of Mirth channels | Partly | Connector settings convert; Mirth XML (E4X) scripts are imported switched off for a person to port |
+| Import of Mirth channels | Partly | Connectors, Rule Builder, Message Builder, Mapper and JavaScript steps convert; Mirth-style scripts run in a compatible mode; scripts that use Java classes or database access are imported switched off. Several files can be imported together. See `docs/MIRTH_SAMPLE_ANALYSIS.md` |
 | Import of Mirth code templates | Done | `POST /api/import/mirth-code-templates`; E4X converted to the `Hl7` helper where possible |
 
 ## Connectors
@@ -26,10 +26,11 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | HTTP Listener / Sender | Done |
 | TCP / MLLP Listener and Sender | Done (HL7 ACK built in) |
 | Database Reader / Writer | Partly: PostgreSQL and SQL Server (no Oracle/MySQL) |
-| Channel Reader / Writer | Done ("Another channel") |
+| Channel Reader / Writer | Done: Channel Reader source, "Another channel" destination, `router.routeMessage` in scripts |
 | SMTP Sender | Done |
 | DICOM Listener / Sender | Done (store only, no query/retrieve) |
-| JavaScript Reader / Writer | Not yet (use scheduled API/DB sources and transformer scripts) |
+| JavaScript Writer | Done ("Script only" destination; script runs per message) |
+| JavaScript Reader | Not yet |
 | Web Service (SOAP) | Done (sender only) |
 | JMS | Not yet (Kafka instead) |
 | Document Writer (PDF) | Not yet |

@@ -13,6 +13,8 @@ namespace Engine.Api.Endpoints;
 public sealed record ScheduleRequest(string Name, Guid ChannelId, string Cron, string? Timezone, bool Enabled);
 public sealed record AlertRequest(string Name, string Kind, Guid? ChannelId, int Threshold, int WindowMinutes, int CooldownMinutes, string? CheckCron, string? Timezone, string? WebhookUrl, string? Emails, bool Enabled);
 public sealed record ImportRequest(string Xml, bool Create);
+public sealed record BatchFile(string? Name, string? Xml);
+public sealed record BatchImportRequest(List<BatchFile>? Files, bool Create);
 public sealed record ExplainErrorRequest(Guid MessageId);
 public sealed record GenerateScriptRequest(string Description, string Format, string Sample);
 public sealed record AskRequest(string Question);
@@ -137,6 +139,40 @@ public static class MoreEndpoints
                 channels = results.Select(r => new { r.Name, r.Description, r.MirthId, r.Complete, r.Warnings, r.Unsupported, config = SecretMasker.MaskCopy(r.Config) }),
                 created
             });
+        }).RequireAuthorization(Policies.Editor);
+
+        // ---------- several Mirth exports at once ----------
+        app.MapPost("/api/import/mirth-batch", async (BatchImportRequest req, HttpContext http, ChannelRepo channels, AuditRepo audit) =>
+        {
+            if (req.Files is null || req.Files.Count == 0) return Results.BadRequest(new { error = "Upload one or more Mirth channel exports (.xml)." });
+            if (req.Files.Count > 200 || req.Files.Sum(f => f.Xml?.Length ?? 0) > 60_000_000) return Results.BadRequest(new { error = "Too many or too large files. Import in smaller groups." });
+            var parsed = MirthImporter.ImportMany(req.Files.Select(f => (f.Name ?? "file", f.Xml ?? "")));
+            var tid = http.TenantId();
+            var existing = req.Create ? (await channels.ListAsync(tid)).Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase) : [];
+            var files = new List<object>();
+            foreach (var (file, results, error) in parsed)
+            {
+                var created = new List<object>();
+                if (req.Create)
+                    foreach (var r in results)
+                    {
+                        var name = r.Name.Length == 0 ? "Imported channel" : r.Name;
+                        var n = name; var i = 2;
+                        while (existing.Contains(n)) n = $"{name} (imported {i++})";
+                        if (r.Config.Destinations.Count == 0) { created.Add(new { name = n, created = false, reason = "No destination could be converted." }); continue; }
+                        existing.Add(n);
+                        var row = await channels.CreateAsync(tid, n, r.Description, r.Config, http.Email());
+                        await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.imported", "channel", row.Id.ToString(), new { from = "mirth", r.MirthId }, http.Ip());
+                        created.Add(new { name = n, created = true, id = row.Id });
+                    }
+                files.Add(new
+                {
+                    file, error,
+                    channels = results.Select(r => new { r.Name, r.Description, r.MirthId, r.Complete, r.Warnings, r.Unsupported, config = new { source = new { type = r.Config.Source.Type }, destinations = r.Config.Destinations.Select(d => new { d.Name, d.Type }) } }),
+                    created
+                });
+            }
+            return Results.Ok(new { files });
         }).RequireAuthorization(Policies.Editor);
 
         // ---------- Mirth code templates ----------

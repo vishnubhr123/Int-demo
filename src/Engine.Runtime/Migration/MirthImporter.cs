@@ -24,16 +24,71 @@ public sealed class MirthImportResult
 /// </summary>
 public static class MirthImporter
 {
-    public static List<MirthImportResult> Import(string xml)
+    public static List<MirthImportResult> Import(string xml, IReadOnlyDictionary<string, string>? namesById = null)
+    {
+        var channels = Parse(xml);
+        var names = new Dictionary<string, string>(namesById ?? new Dictionary<string, string>());
+        foreach (var c in channels) names[T(c, "id")] = T(c, "name");
+        var results = channels.Select(ImportChannel).ToList();
+        Resolve(results, names);
+        return results;
+    }
+
+    /// <summary>Imports several export files together so Channel Writers that name a channel by Mirth id find the channel in another file.</summary>
+    public static List<(string File, List<MirthImportResult> Channels, string? Error)> ImportMany(IEnumerable<(string File, string Xml)> files)
+    {
+        var list = files.ToList();
+        var names = new Dictionary<string, string>();
+        foreach (var f in list)
+            try { foreach (var c in Parse(f.Xml)) names[T(c, "id")] = T(c, "name"); } catch (FormatException) { }
+        var all = new List<(string, List<MirthImportResult>, string?)>();
+        foreach (var f in list)
+        {
+            try { all.Add((f.File, Import(f.Xml, names), null)); }
+            catch (FormatException ex) { all.Add((f.File, new List<MirthImportResult>(), ex.Message)); }
+        }
+        return all;
+    }
+
+    private static List<XElement> Parse(string xml)
     {
         XDocument doc;
         try { doc = XDocument.Parse(xml); }
         catch (System.Xml.XmlException ex) { throw new FormatException("The file is not valid XML: " + ex.Message); }
         var channels = doc.Descendants("channel").Where(c => c.Element("sourceConnector") is not null).ToList();
         if (channels.Count == 0) throw new FormatException("No Mirth channel was found. Export a channel from Mirth (Channels > Export Channel) and upload that file.");
-        return channels.Select(ImportChannel).ToList();
+        return channels;
     }
 
+    private static void Resolve(List<MirthImportResult> results, Dictionary<string, string> names)
+    {
+        foreach (var r in results)
+        {
+            var missing = new List<string>();
+            foreach (var d in r.Config.Destinations.Where(d => d.Type == "channel" && d.Settings.ContainsKey("mirthChannelId")))
+            {
+                var id = d.Settings["mirthChannelId"];
+                d.Settings.Remove("mirthChannelId");
+                if (names.TryGetValue(id, out var name)) d.Settings["targetChannel"] = name;
+                else missing.Add(d.Name);
+            }
+            if (missing.Count > 0)
+                r.Warnings.Add($"{missing.Count} destination(s) send to Mirth channels that are not in this import ({string.Join(", ", missing.Take(4))}{(missing.Count > 4 ? ", ..." : "")}). Set the channel name by hand, or import those channels together with this one.");
+        }
+    }
+    private static ScriptConfig? CombineScripts(ScriptConfig? a, ScriptConfig? b)
+    {
+        if (a is null) return b;
+        if (b is null) return a;
+        if (a.Enabled && b.Enabled && a.Language == b.Language)
+        {
+            var c = new ScriptConfig { Language = a.Language, Enabled = true, InType = a.InType, OutType = a.OutType, InSeparators = a.InSeparators, OutSeparators = a.OutSeparators, OutTemplate = a.OutTemplate };
+            c.Code = a.Code + "\n" + b.Code;
+            return c;
+        }
+        // one of them could not be ported: keep both, switched off, so nothing is silently dropped
+        return new ScriptConfig { Language = "javascript", Enabled = false, Code = a.Code + "\n" + b.Code + "\nreturn msg;" };
+    }
     private static MirthImportResult ImportChannel(XElement ch)
     {
         var r = new MirthImportResult
@@ -45,7 +100,7 @@ public static class MirthImporter
         (r.Config.Filter, r.Config.Transformer) = ConvertScripts(src, "source", r);
 
         if (ScriptOf(ch.Element("preprocessingScript")?.Value) is { } pre)
-            r.Config.Preprocessor = Port("preprocessor", pre, r, wrapMessage: true);
+            r.Config.Preprocessor = Port("preprocessor", pre, r, Types.Raw);
         if (ScriptOf(ch.Element("postprocessingScript")?.Value) is not null) r.Warnings.Add("The postprocessor script was not imported. Use a second channel or destination to do work after delivery.");
         if (ScriptOf(ch.Element("deployScript")?.Value) is not null || ScriptOf(ch.Element("undeployScript")?.Value) is not null)
             r.Warnings.Add("Deploy/undeploy scripts are not supported. Use globalMap values set in a transformer instead.");
@@ -107,8 +162,7 @@ public static class MirthImporter
                 if (T(p!, "select").Contains("${")) r.Warnings.Add("The database query uses Mirth variables (${...}); edit it by hand.");
                 break;
             case "VmReceiverProperties":
-                cfg.Type = "http";
-                r.Unsupported.Add("Channel Reader source: in NexBridge the sending channel uses a 'Another channel' destination that points at this channel by name. Set that up on the sender and give this channel an HTTP or file source.");
+                cfg.Type = "channel";
                 break;
             case "JavaScriptReceiverProperties":
                 cfg.Type = "api";
@@ -191,10 +245,22 @@ public static class MirthImporter
                 if (Regex.IsMatch(d.Settings["statement"], @"\$\{")) r.Warnings.Add($"Destination \"{d.Name}\": the SQL still contains Mirth variables (${{...}}). Use @msg, @messageId, @map_<name> or @source_<name>.");
                 break;
             case "VmDispatcherProperties":
-                d.Type = "channel";
-                d.Settings["targetChannel"] = T(p!, "channelId");
-                r.Warnings.Add($"Destination \"{d.Name}\" sends to another channel by Mirth id ({T(p!, "channelId")}). Replace it with that channel's name.");
-                break;
+                {
+                    var target = T(p!, "channelId");
+                    if (target is "none" or "")
+                    {
+                        // a Channel Writer without a fixed target is driven by router.routeMessage in its script
+                        d.Type = "script";
+                        r.Warnings.Add($"Destination \"{d.Name}\" is a Channel Writer with no fixed target. Its script decides where messages go (router.routeMessage).");
+                    }
+                    else
+                    {
+                        d.Type = "channel";
+                        d.Settings["targetChannel"] = target;
+                        d.Settings["mirthChannelId"] = target;
+                    }
+                    break;
+                }
             case "SmtpDispatcherProperties":
                 d.Type = "smtp";
                 d.Settings["host"] = T(p!, "smtpHost"); d.Settings["port"] = T(p!, "smtpPort");
@@ -203,8 +269,14 @@ public static class MirthImporter
                 if (T(p!, "authentication") == "true") { d.Settings["username"] = T(p!, "username"); d.Settings["password"] = T(p!, "password"); }
                 break;
             case "JavaScriptDispatcherProperties":
-                r.Unsupported.Add($"Destination \"{d.Name}\" is a JavaScript Writer. Rebuild it with a transformer script on a normal destination.");
-                return null;
+                {
+                    // the writer's script runs for every message; nothing is delivered by the connector itself
+                    d.Type = "script";
+                    var js = Port($"destination \"{d.Name}\" JavaScript Writer", T(p!, "script"), r, Types.Raw, isTransformer: true);
+                    (d.Filter, d.Transformer) = ConvertScripts(c, d.Name, r);
+                    d.Transformer = CombineScripts(d.Transformer, js);
+                    return d;
+                }
             case "DICOMDispatcherProperties":
                 d.Type = "dicom";
                 d.Settings["host"] = T(p!, "host"); d.Settings["port"] = T(p!, "port");
@@ -289,77 +361,143 @@ public static class MirthImporter
 
     // ---------------- scripts ----------------
 
+    /// <summary>Data types and separators of one connector's transformer (what msg and tmp look like to its scripts).</summary>
+    private sealed record Types(string In, string Out, string InSep, string OutSep, string OutTemplate)
+    {
+        public static readonly Types Raw = new("raw", "raw", "", "", "");
+    }
+
+    private static Types TypesOf(XElement connector)
+    {
+        var t = connector.Element("transformer");
+        if (t is null) return Types.Raw;
+        string Sep(string side)
+        {
+            var ser = t.Element(side)?.Element("serializationProperties");
+            if (ser is null) return "";
+            var e = T(ser, "elementDelimiter"); var s = T(ser, "subelementDelimiter"); var g = T(ser, "segmentDelimiter");
+            if (e.Length == 1 && s.Length == 1 && g.Length >= 1) return e + s + g[0];
+            var col = T(ser, "columnDelimiter");
+            return col.Length == 1 ? col : "";
+        }
+        string Template()
+        {
+            var raw = T(t, "outboundTemplate").Trim();
+            if (raw.Length == 0) return "";
+            try { return System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(raw)); } catch { return raw; }
+        }
+        var inT = T(t, "inboundDataType"); var outT = T(t, "outboundDataType");
+        return new Types(inT.Length > 0 ? inT : "raw", outT.Length > 0 ? outT : (inT.Length > 0 ? inT : "raw"), Sep("inboundProperties"), Sep("outboundProperties"), Template());
+    }
+
+    private static string Lit(string s) => "'" + s.Replace("\\", "\\\\").Replace("'", "\\'").Replace("\r", "\\r").Replace("\n", "\\n") + "'";
+
+    /// <summary>One Rule Builder rule as a JavaScript boolean expression.</summary>
+    private static string RuleExpression(XElement rule)
+    {
+        var field = T(rule, "field");
+        var values = rule.Element("values")?.Elements("string").Select(v => v.Value).Where(v => v.Length > 0).ToList() ?? [];
+        string Any(Func<string, string> f) => values.Count == 0 ? "false" : "(" + string.Join(" || ", values.Select(f)) + ")";
+        string All(Func<string, string> f) => values.Count == 0 ? "true" : "(" + string.Join(" && ", values.Select(f)) + ")";
+        return T(rule, "condition").ToUpperInvariant() switch
+        {
+            "EQUALS" => Any(v => $"String({field}) == {v}"),
+            "NOT_EQUAL" => All(v => $"String({field}) != {v}"),
+            "CONTAINS" => Any(v => $"String({field}).indexOf({v}) >= 0"),
+            "NOT_CONTAIN" => All(v => $"String({field}).indexOf({v}) < 0"),
+            "EXISTS" => $"(String({field}).length > 0)",
+            "NOT_EXIST" => $"(String({field}).length == 0)",
+            _ => "true"
+        };
+    }
+
+    private static string DefaultWrap(string expr, string defaultValue)
+        => defaultValue.Length == 0 ? expr
+            : $"(function(){{ var v = {expr}; return (v === undefined || v === null || String(v) === '') ? {Lit(defaultValue)} : v; }})()";
+
+    private static string MapRef(string scope) => scope.ToUpperInvariant() switch
+    {
+        "GLOBAL" => "globalMap", "GLOBAL_CHANNEL" => "globalChannelMap", "CONNECTOR" => "connectorMap", "RESPONSE" => "responseMap", _ => "channelMap"
+    };
+
     private static (ScriptConfig? Filter, ScriptConfig? Transformer) ConvertScripts(XElement connector, string where, MirthImportResult r)
     {
         ScriptConfig? filter = null, transformer = null;
-
-        var rules = connector.Element("filter")?.Element("elements")?.Elements().ToList() ?? [];
-        var ruleScripts = new List<string>();
-        foreach (var rule in rules.Where(x => T(x, "enabled") != "false"))
+        var types = TypesOf(connector);
+        // ----- filter: JavaScript rules and Rule Builder rules, combined with their AND / OR operators
+        var rules = connector.Element("filter")?.Element("elements")?.Elements().Where(x => T(x, "enabled") != "false").ToList() ?? [];
+        var terms = new List<(string Op, string Expr)>();
+        foreach (var rule in rules)
         {
-            if (rule.Name.LocalName.Contains("JavaScript", StringComparison.OrdinalIgnoreCase)) ruleScripts.Add(T(rule, "script"));
-            else r.Warnings.Add($"{where}: a filter rule of type {rule.Name.LocalName} (\"{T(rule, "name")}\") was not imported. Recreate it as a filter script.");
+            var op = T(rule, "operator").ToUpperInvariant() == "OR" ? "||" : "&&";
+            var kind = rule.Name.LocalName;
+            if (kind.Contains("JavaScript", StringComparison.OrdinalIgnoreCase)) terms.Add((op, $"(function(){{\n{T(rule, "script")}\n}})() !== false"));
+            else if (kind.Contains("RuleBuilder", StringComparison.OrdinalIgnoreCase)) terms.Add((op, RuleExpression(rule)));
+            else r.Warnings.Add($"{where}: a filter rule of type {kind} (\"{T(rule, "name")}\") was not imported. Recreate it as a filter script.");
         }
-        if (ruleScripts.Count > 0)
+        if (terms.Count > 0)
         {
-            var body = string.Join("\n", ruleScripts.Select((s, i) => $"// rule {i + 1}\nvar rule{i + 1} = (function(){{\n{s}\n}})();\nif (rule{i + 1} === false) return false;")) + "\nreturn true;";
-            filter = Port($"{where} filter", body, r, wrapMessage: true, filter: true);
+            var body = "var __ok = " + terms[0].Expr + ";\n" + string.Join("\n", terms.Skip(1).Select(t => $"__ok = __ok {t.Op} {t.Expr};")) + "\nreturn __ok;";
+            filter = Port($"{where} filter", body, r, types, filter: true);
         }
-
-        var steps = connector.Element("transformer")?.Element("elements")?.Elements().ToList() ?? [];
+        // ----- transformer steps in order
+        var steps = connector.Element("transformer")?.Element("elements")?.Elements().Where(x => T(x, "enabled") != "false").ToList() ?? [];
         var parts = new List<string>();
-        foreach (var step in steps.Where(x => T(x, "enabled") != "false"))
+        foreach (var step in steps)
         {
             var cls = step.Name.LocalName;
-            if (cls.Contains("JavaScriptStep", StringComparison.OrdinalIgnoreCase)) parts.Add($"// step: {T(step, "name")}\n{T(step, "script")}");
+            var name = T(step, "name").Replace("\r", " ").Replace("\n", " ");
+            if (cls.Contains("JavaScriptStep", StringComparison.OrdinalIgnoreCase)) parts.Add($"// step: {name}\n{T(step, "script")}");
             else if (cls.Contains("MapperStep", StringComparison.OrdinalIgnoreCase))
-            {
-                var variable = T(step, "variable"); var mapping = T(step, "mapping");
-                var scope = T(step, "scope");
-                parts.Add($"// mapper step: {T(step, "name")}\n{(scope == "GLOBAL" ? "globalMap" : "channelMap")}.put('{variable}', {Regex.Replace(mapping, @"^msg\[.*", "''")});");
-                r.Warnings.Add($"{where}: mapper step \"{T(step, "name")}\" reads message fields with Mirth XML syntax and was converted to a placeholder.");
-            }
+                parts.Add($"// mapper step: {name}\n{MapRef(T(step, "scope"))}.put({Lit(T(step, "variable"))}, {DefaultWrap(T(step, "mapping"), T(step, "defaultValue"))});");
+            else if (cls.Contains("MessageBuilderStep", StringComparison.OrdinalIgnoreCase))
+                parts.Add($"// message builder: {name}\n{T(step, "messageSegment")} = {DefaultWrap(T(step, "mapping"), T(step, "defaultValue"))};");
             else r.Warnings.Add($"{where}: transformer step of type {cls} (\"{T(step, "name")}\") was not imported. Recreate it in the Mapping Studio.");
+            if (step.Element("replacements")?.HasElements == true) r.Warnings.Add($"{where}: step \"{T(step, "name")}\" has regular-expression replacements that were not imported.");
         }
-        if (parts.Count > 0) transformer = Port($"{where} transformer", string.Join("\n\n", parts) + "\nreturn msg;", r, wrapMessage: true);
+        if (parts.Count > 0) transformer = Port($"{where} transformer", string.Join("\n\n", parts), r, types, isTransformer: true);
         return (filter, transformer);
     }
 
     private static readonly Regex E4X = new(@"\bmsg\s*(\[|\.)|\btmp\b|\bXML\s*\(|\bnew\s+XML|\bXMLList|\bPackages\.|\bjava\.|\bSerializerFactory|\bHL7\b|\bresponseMap|\bconnectorMap|\bchannelId\b|\bDatabaseConnectionFactory|\bgetArrayOrXmlLength|\bFileUtil|\bHTTPUtil|\bSMTPConnectionFactory|\bAttachmentUtil", RegexOptions.Compiled);
+    private static readonly Regex MirthOnly = new(@"\$\(|\$gc\(|\$co\(|\$r\(|\bglobalChannelMap\b|\bconnectorMap\b|\bresponseMap\b|\bconfigurationMap\b|\brouter\.|\bfor\s+each\b|\bDateUtil\.(getCurrentDate|formatDate|convertDate|getDate)\b|\bUUIDGenerator\b|\.equals\(|\.equalsIgnoreCase\(|\bimportPackage\b", RegexOptions.Compiled);
 
-    private static ScriptConfig? Port(string what, string code, MirthImportResult r, bool wrapMessage, bool filter = false)
+    private static ScriptConfig? Port(string what, string code, MirthImportResult r, Types types, bool filter = false, bool isTransformer = false)
     {
         if (string.IsNullOrWhiteSpace(code)) return null;
         // Mirth's "return message;" in preprocessors maps to returning msg
         var text = Regex.Replace(code, @"\breturn\s+message\s*;", "return msg;");
         var needsPort = E4X.Matches(text).Select(m => m.Value.Trim()).Distinct().ToList();
-        if (needsPort.Count == 0)
+        var mirthStyle = needsPort.Count > 0 || MirthOnly.IsMatch(text) || isTransformer;
+        if (!mirthStyle) return new ScriptConfig { Language = "javascript", Code = text, Enabled = true };
+        var script = new ScriptConfig
         {
-            return new ScriptConfig { Language = "javascript", Code = text, Enabled = true };
-        }
-        // common HL7 patterns (msg['PID']['PID.5'] and so on) are converted to the HL7 helper
-        var conv = Scripting.E4xConverter.Convert(text);
-        if (conv.Complete)
-        {
-            r.Warnings.Add($"The {what} script was converted automatically from Mirth's XML syntax to the HL7 helper. It is switched on; please read it once to confirm it does what you expect.");
-            return new ScriptConfig { Language = "javascript", Code = conv.Code, Enabled = true };
-        }
-        r.Warnings.Add($"The {what} script uses Mirth-specific objects ({string.Join(", ", needsPort.Take(4))}). It was imported but switched OFF. Port it, or rebuild it in the Mapping Studio, then switch it on.");
-        var commented = string.Join("\n", text.Split('\n').Select(l => "// " + l.TrimEnd('\r')));
-        return new ScriptConfig
-        {
-            Language = "javascript", Enabled = false,
-            Code = "// IMPORTED FROM MIRTH, NOT ACTIVE. Port this code, then enable the step.\n" + commented + "\n" + (filter ? "return true;" : "return msg;")
+            Language = "mirth", Code = text, Enabled = true,
+            InType = types.In, OutType = types.Out, InSeparators = types.InSep, OutSeparators = types.OutSep, OutTemplate = types.OutTemplate
         };
+        var blockers = Scripting.MirthPrelude.Blockers(text);
+        var syntax = Scripting.ScriptRunner.CheckMirthSyntax(text);
+        if (blockers.Count == 0 && syntax is null)
+        {
+            if (needsPort.Count > 0 || isTransformer)
+                r.Warnings.Add($"The {what} script is Mirth-style ({types.In}) and runs as it is. Test it with a real message before switching the channel on.");
+            return script;
+        }
+        var why = blockers.Count > 0 ? "it uses " + string.Join(", ", blockers) : "it does not parse: " + syntax;
+        r.Warnings.Add($"The {what} script was imported but switched OFF because {why}. Port it, or rebuild it in the Mapping Studio, then switch it on.");
+        var commented = string.Join("\n", text.Split('\n').Select(l => "// " + l.TrimEnd('\r')));
+        script.Enabled = false;
+        script.Language = "javascript";
+        script.Code = "// IMPORTED FROM MIRTH, NOT ACTIVE. Port this code, then enable the step.\n" + commented + "\n" + (filter ? "return true;" : "return msg;");
+        return script;
     }
-
     // ---------------- helpers ----------------
 
     private static string? ScriptOf(string? s)
     {
         if (string.IsNullOrWhiteSpace(s)) return null;
         var t = Regex.Replace(s, @"//.*|/\*[\s\S]*?\*/", "").Trim();
-        return Regex.IsMatch(t, @"^return\s+(message\s*)?;?$") || t.Length == 0 ? null : s;
+        return Regex.IsMatch(t, @"^return(\s+message)?\s*;?$") || t.Length == 0 ? null : s;
     }
 
     private static string T(XElement e, string name) => e.Element(name)?.Value ?? "";

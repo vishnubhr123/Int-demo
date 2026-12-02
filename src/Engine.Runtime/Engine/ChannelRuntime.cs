@@ -52,8 +52,15 @@ public sealed class ChannelRuntime : IAsyncDisposable
         _globalMap = tenantGlobalMap;
     }
 
+    private IChannelRouter? _router;
+    private Action<string, string>? RouteFn(CancellationToken ct) => _router is null ? null : (name, text) =>
+    {
+        var res = _router.SubmitAsync(TenantId, name, new InboundMessage(text, new Dictionary<string, string> { ["source"] = "channel", ["sourceChannel"] = Name }, null), ct).GetAwaiter().GetResult();
+        if (res.Failed) throw new InvalidOperationException($"Channel '{name}' failed: {res.Error}");
+    };
     public async Task StartAsync(IChannelRouter router, CancellationToken ct)
     {
+        _router = router;
         var errors = Config.Validate();
         if (errors.Count > 0) throw new InvalidOperationException(string.Join(" ", errors));
         try
@@ -92,7 +99,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
             var library = await _library.GetAsync(TenantId, ct);
             var ctx = new ScriptContext
             {
-                Msg = m.Content, Library = library,
+                Msg = m.Content, Library = library, Route = RouteFn(ct),
                 GlobalMap = _globalMap,
                 SourceMap = m.SourceMap.ToDictionary(k => k.Key, k => (object?)k.Value)
             };
@@ -128,7 +135,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
                 }
                 var dctx = new ScriptContext
                 {
-                    Msg = transformed, Library = library, GlobalMap = _globalMap, SourceMap = ctx.SourceMap, ChannelMap = ctx.ChannelMap
+                    Msg = transformed, Library = library, Route = RouteFn(ct), GlobalMap = _globalMap, SourceMap = ctx.SourceMap, ChannelMap = ctx.ChannelMap
                 };
                 if (d.Filter is { } df && !await _scripts.FilterAsync(df, dctx, ct))
                 {

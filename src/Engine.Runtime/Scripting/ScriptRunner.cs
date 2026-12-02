@@ -35,6 +35,31 @@ public sealed class ScriptUtil
     public string Now(string? format) => DateTime.UtcNow.ToString(string.IsNullOrEmpty(format) ? "yyyy-MM-ddTHH:mm:ss" : format);
     public string Base64Encode(string s) => Convert.ToBase64String(Encoding.UTF8.GetBytes(s));
     public string Base64Decode(string s) => Encoding.UTF8.GetString(Convert.FromBase64String(s));
+    // Mirth DateUtil: patterns are Java SimpleDateFormat style
+    public static string DotNetPattern(string java)
+    {
+        var sb = new StringBuilder(); var q = false;
+        for (var i = 0; i < java.Length; i++)
+        {
+            var c = java[i];
+            if (c == '\'') { q = !q; sb.Append(c); continue; }
+            if (q) { sb.Append(c); continue; }
+            if (c == 'a') { sb.Append("tt"); continue; }
+            if (c == 'S') { sb.Append('f'); continue; }
+            if (c == 'E') { var n = 1; while (i + 1 < java.Length && java[i + 1] == 'E') { n++; i++; } sb.Append(n >= 4 ? "dddd" : "ddd"); continue; }
+            if (c == 'Z') { sb.Append("zzz"); continue; }
+            if (c == 'u') { sb.Append('d'); continue; }
+            sb.Append(c);
+        }
+        return sb.ToString();
+    }
+    private static readonly System.Globalization.CultureInfo Inv = System.Globalization.CultureInfo.InvariantCulture;
+    public string CurrentDate(string pattern) => DateTime.Now.ToString(DotNetPattern(pattern), Inv);
+    public string FormatDate(string pattern, double epochMs) => DateTimeOffset.FromUnixTimeMilliseconds((long)epochMs).LocalDateTime.ToString(DotNetPattern(pattern), Inv);
+    public double ParseDate(string pattern, string text) => new DateTimeOffset(DateTime.ParseExact(text, DotNetPattern(pattern), Inv)).ToUnixTimeMilliseconds();
+    public string ConvertDate(string inPattern, string outPattern, string text)
+        => DateTime.ParseExact(text, DotNetPattern(inPattern), Inv).ToString(DotNetPattern(outPattern), Inv);
+    public string XmlToTree(string xml) => MessageXml.ToTreeJson(xml, "xml");
 }
 
 public sealed class ScriptContext
@@ -44,6 +69,8 @@ public sealed class ScriptContext
     public Dictionary<string, object?> SourceMap { get; init; } = new();
     public IDictionary<string, object?> GlobalMap { get; init; } = new ConcurrentDictionary<string, object?>();
     public List<string> Logs { get; } = new();
+    /// <summary>Sends text to another channel by name (router.routeMessage). Null when routing is not available.</summary>
+    public Action<string, string>? Route { get; set; }
     /// <summary>Shared functions from the tenant code library (JavaScript only).</summary>
     public string Library { get; set; } = "";
 }
@@ -128,6 +155,7 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
         return script.Language.ToLowerInvariant() switch
         {
             "javascript" or "js" => Task.FromResult(RunJs(script.Code, ctx, filter, ct)),
+            "mirth" => Task.FromResult(RunMirth(script, ctx, filter, ct)),
             "csharp" or "c#" or "cs" => RunCSharpAsync(script.Code, ctx, ct),
             _ => throw new ScriptException($"Unsupported script language '{script.Language}'.")
         };
@@ -195,6 +223,69 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
         }
     }
 
+    /// <summary>Runs a Mirth-style script: msg and tmp are XML objects built from the message and its data type.</summary>
+    private object? RunMirth(ScriptConfig script, ScriptContext ctx, bool filter, CancellationToken ct)
+    {
+        try
+        {
+            var engine = new Jint.Engine(o =>
+            {
+                o.TimeoutInterval(TimeSpan.FromSeconds(options.ScriptTimeoutSeconds));
+                o.LimitMemory(64L * 1024 * 1024);
+                o.LimitRecursion(256);
+                o.CancellationToken(ct);
+            });
+            engine.SetValue("__cm", new MapShim(ctx.ChannelMap));
+            engine.SetValue("__gm", new MapShim(ctx.GlobalMap));
+            engine.SetValue("__sm", new MapShim(ctx.SourceMap));
+            engine.SetValue("__log", new ScriptLogger(ctx.Logs, log));
+            engine.SetValue("__util", new ScriptUtil());
+            engine.SetValue("__hl7", new Hl7Factory());
+            engine.SetValue("__route", ctx.Route);
+            engine.Execute(Prelude);
+            engine.Execute(MirthPrelude.Js);
+            if (ctx.Library.Length > 0) engine.Execute(ctx.Library);
+            var inType = MessageXml.Normalize(script.InType);
+            var outType = MessageXml.Normalize(script.OutType == "" ? script.InType : script.OutType);
+            var raw = inType == "raw";
+            engine.SetValue("__inTree", raw ? "" : MessageXml.ToTreeJson(ctx.Msg, inType, script.InSeparators));
+            engine.SetValue("__inRaw", ctx.Msg);
+            engine.SetValue("__tplTree", string.IsNullOrWhiteSpace(script.OutTemplate) || outType == "raw" ? "" : MessageXml.ToTreeJson(script.OutTemplate, outType, script.OutSeparators));
+            var body = MirthPrelude.Rewrite(script.Code);
+            var wrapped = "(function(){ var msg = " + (raw ? "__inRaw" : "__X.fromTree(__inTree)") + "; var tmp = (__tplTree === '' ? undefined : __X.fromTree(__tplTree));\n" +
+                "var r = (function(){\n" + body + "\n})();\n" +
+                "var out = (tmp !== undefined ? tmp : msg);\n" +
+                "return { v: (typeof r === 'boolean' || typeof r === 'number') ? r : null, tree: " + (raw ? "String(out)" : "__X.toTree(out)") + " }; })()";
+            var res = engine.Evaluate(wrapped).AsObject();
+            if (filter)
+            {
+                var v = res.Get("v");
+                return v.IsNull() || v.IsUndefined() ? true : v.ToObject();
+            }
+            var tree = res.Get("tree").AsString();
+            var text = raw ? tree : MessageXml.FromTreeJson(tree, outType, script.OutSeparators);
+            ctx.Msg = text;
+            return text;
+        }
+        catch (Jint.Runtime.JavaScriptException ex)
+        {
+            throw new ScriptException($"JavaScript error: {ex.Message} (line {ex.Location.Start.Line - 2})", ex);
+        }
+        catch (Exception ex) when (ex is Jint.Runtime.ExecutionCanceledException or TimeoutException)
+        {
+            throw new ScriptException($"Script exceeded {options.ScriptTimeoutSeconds}s time limit.", ex);
+        }
+        catch (Exception ex) when (ex is not ScriptException && ex is not OperationCanceledException)
+        {
+            throw new ScriptException($"JavaScript error: {ex.Message}", ex);
+        }
+    }
+    /// <summary>Checks that a Mirth-style script parses once Mirth-only syntax is rewritten. Null when it is fine.</summary>
+    public static string? CheckMirthSyntax(string code)
+    {
+        try { Jint.Engine.PrepareScript("(function(){\n" + MirthPrelude.Rewrite(code) + "\n})"); return null; }
+        catch (Exception ex) { return ex.Message; }
+    }
     private static readonly string[] CsImports =
         ["System", "System.Linq", "System.Text", "System.Collections.Generic", "System.Text.Json", "System.Text.RegularExpressions", "System.Xml.Linq", "System.Globalization"];
 

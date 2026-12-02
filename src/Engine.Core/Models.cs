@@ -37,6 +37,14 @@ public sealed class ScriptConfig
     public string Language { get; set; } = "javascript";
     public string Code { get; set; } = "";
     public bool Enabled { get; set; } = true;
+    /// <summary>Language "mirth": JavaScript that reads msg/tmp as XML, the way Mirth Connect scripts do.</summary>
+    public string InType { get; set; } = "";
+    public string OutType { get; set; } = "";
+    /// <summary>Element, sub-element and segment separator characters, in that order (for example "*:~"). Empty means detect.</summary>
+    public string InSeparators { get; set; } = "";
+    public string OutSeparators { get; set; } = "";
+    /// <summary>Mirth outbound template: tmp starts as this message.</summary>
+    public string OutTemplate { get; set; } = "";
 }
 
 public sealed class MappingRef

@@ -197,7 +197,7 @@ try {
   await setValue('[data-testid=try-text]', sample850)
   await clickText('[data-testid=partner-try] button', 'Who sent this')
   await page.waitForSelector('[data-testid=try-found]', { timeout: 10000 })
-  check(await page.evaluate(n => document.querySelector('[data-testid=try-found]').textContent.includes(n + ': SKU = A100'), medName), 'file is recognised as Medline and SKU is A100')
+  check(await page.evaluate(n => [...document.querySelectorAll('[data-testid=try-found]')].some(e => e.textContent.includes(n + ': SKU = A100')), medName), 'file is recognised as Medline and SKU is A100')
   const onVal = await page.evaluate(n => [...document.querySelectorAll('[data-testid=partner-try] select option')].find(o => o.textContent === n)?.value, onName)
   await setValue('[data-testid=partner-try] select', onVal)
   await clickText('[data-testid=partner-try] button', 'Convert')
@@ -215,6 +215,19 @@ try {
   await page.waitForFunction(() => document.body.innerText.includes('Test') && document.querySelectorAll('.tabs button.active').length > 0 && document.body.innerText.includes('PO109'), { timeout: 10000 })
   check(true, 'mapping built from the two partners shows the SKU line into PO109')
   await shot('11-partner-mapping')
+  // ---- import several Mirth exports together (only when the local Sample folder exists) ----
+  const sampleDir = path.resolve('..', '..', 'Sample')
+  if (fs.existsSync(sampleDir)) {
+    const picks = fs.readdirSync(sampleDir).filter(f => f.endsWith('.xml')).slice(0, 4).map(f => path.join(sampleDir, f))
+    await page.goto(BASE + '/import', { waitUntil: 'networkidle0' })
+    const input = await page.$('[data-testid=import-files]')
+    await input.uploadFile(...picks)
+    await page.waitForFunction(() => document.body.innerText.includes('files chosen'), { timeout: 10000 })
+    await clickText('button', 'Check')
+    await page.waitForFunction(n => document.querySelectorAll('.card.stack strong').length >= n, { timeout: 30000 }, picks.length)
+    check(await page.evaluate(() => document.body.innerText.includes('Source:') && document.body.innerText.includes('Please check')), 'several Mirth exports are checked together')
+    await shot('12-import-batch')
+  }
   for (const p of ['/', '/channels', '/messages', '/schedules', '/alerts', '/assistant', '/import', '/users', '/audit', '/backup', '/partners']) {
     await page.goto(BASE + p, { waitUntil: 'networkidle0' })
     await sleep(900)

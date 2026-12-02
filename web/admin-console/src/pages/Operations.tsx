@@ -177,6 +177,7 @@ interface TemplateResult { templates: { name: string; description: string; enabl
 
 export function ImportMirth() {
   const [xml, setXml] = useState('')
+  const [files, setFiles] = useState<{ name: string; xml: string }[]>([])
   const [res, setRes] = useState<ImportResponse | null>(null)
   const [tpl, setTpl] = useState<TemplateResult | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -187,7 +188,15 @@ export function ImportMirth() {
     setError(null); setBusy(true); setRes(null); setTpl(null)
     try {
       if (isTemplates) { const r = await api<TemplateResult>('/api/import/mirth-code-templates', { body: { xml, create } }); setTpl(r); if (create) toast.success(`${r.created} code template(s) added to the Code library.`) }
-      else { const r = await api<ImportResponse>('/api/import/mirth', { body: { xml, create } }); setRes(r); if (create) toast.success(`${r.created.filter(c => c.created).length} channel(s) created, switched off.`) }
+      else {
+        const list = files.length > 0 ? files : [{ name: 'pasted', xml }]
+        const b = await api<{ files: { file: string; error?: string; channels: ImportChannel[]; created: ImportResponse['created'] }[] }>('/api/import/mirth-batch', { body: { files: list, create } })
+        const r: ImportResponse = { channels: b.files.flatMap(f => f.channels), created: b.files.flatMap(f => f.created) }
+        const bad = b.files.filter(f => f.error)
+        if (bad.length) setError(bad.map(f => `${f.file}: ${f.error}`).join(' '))
+        setRes(r)
+        if (create) toast.success(`${r.created.filter(c => c.created).length} channel(s) created, switched off.`)
+      }
     } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
   }
   return (
@@ -195,10 +204,14 @@ export function ImportMirth() {
       <PageHead title="Import from Mirth Connect" />
       <p className="muted">In Mirth, open <em>Channels</em>, select channels and choose <em>Export Channel</em> (or export a channel group). For shared functions use <em>Settings, Code Templates, Export Library</em>. Upload the file here. First press <strong>Check</strong> to see what would be converted. Nothing is created until you press <strong>Create</strong>, and imported channels start switched off.</p>
       <div className="card stack">
-        <input type="file" accept=".xml,text/xml" onChange={e => { const f = e.target.files?.[0]; if (f) { const r = new FileReader(); r.onload = () => setXml(String(r.result ?? '')); r.readAsText(f) } }} />
+        <input type="file" multiple accept=".xml,text/xml" data-testid="import-files" onChange={async e => {
+          const picked = [...(e.target.files ?? [])]
+          const read = await Promise.all(picked.map(f => f.text().then(t => ({ name: f.name, xml: t }))))
+          setFiles(read); setXml(read.length === 1 ? read[0]!.xml : '')
+        }} />
         <textarea className="code" rows={8} value={xml} onChange={e => setXml(e.target.value)} placeholder="…or paste the XML here" spellCheck={false} />
-        {xml && <div className="small muted">Detected: {isTemplates ? 'a code template library' : 'channel export'}</div>}
-        <div className="row"><button disabled={!xml || busy} onClick={() => go(false)}>Check</button><button className="primary" disabled={!xml || busy} onClick={() => go(true)}>Create {isTemplates ? 'code templates' : 'channels'}</button></div>
+        {(xml || files.length > 0) && <div className="small muted">{files.length > 1 ? `${files.length} files chosen. They are imported together, so channels that send to each other find each other.` : `Detected: ${isTemplates ? 'a code template library' : 'channel export'}`}</div>}
+        <div className="row"><button disabled={(!xml && files.length === 0) || busy} onClick={() => go(false)}>Check</button><button className="primary" disabled={(!xml && files.length === 0) || busy} onClick={() => go(true)}>Create {isTemplates ? 'code templates' : 'channels'}</button></div>
       </div>
       <ErrorText error={error} />
       {tpl && (

@@ -487,3 +487,17 @@ public sealed class ChannelDestination(ConnectorContext ctx) : IDestinationConne
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
+
+/// <summary>Channel Reader: receives messages other channels send with "Another channel" or router.routeMessage. Starts nothing of its own.</summary>
+public sealed class ChannelSource(ConnectorContext ctx) : ISourceConnector
+{
+    public Task StartAsync(MessageSink sink, CancellationToken ct) => Task.CompletedTask;
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+/// <summary>Delivers nothing. The destination's transformer script does the work (for example calling router.routeMessage).</summary>
+public sealed class ScriptDestination(ConnectorContext ctx) : IDestinationConnector
+{
+    public Task SendAsync(OutboundMessage m, CancellationToken ct) => Task.CompletedTask;
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}

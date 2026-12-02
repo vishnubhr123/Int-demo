@@ -497,3 +497,4 @@ api.log
 /samples/mirth/
 import-dryrun*.json
 dry.ps1
+/scratch/
