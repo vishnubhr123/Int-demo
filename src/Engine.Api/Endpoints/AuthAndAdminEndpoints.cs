@@ -1,0 +1,169 @@
+using System.Text.RegularExpressions;
+using Engine.Api.Auth;
+using Engine.Core;
+using Engine.Data;
+using Npgsql;
+
+namespace Engine.Api.Endpoints;
+
+public sealed record LoginRequest(string Email, string Password);
+public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
+public sealed record CreateTenantRequest(string Name, string Slug, string AdminEmail, string AdminPassword);
+public sealed record SetEnabledRequest(bool Enabled);
+public sealed record CreateUserRequest(string Email, string DisplayName, string Role, string Password);
+public sealed record UpdateUserRequest(string DisplayName, string Role, bool Enabled);
+public sealed record ResetPasswordRequest(string Password);
+
+public static class AuthAndAdminEndpoints
+{
+    private static readonly Regex EmailRx = new(@"^[^@\s]+@[^@\s]+\.[^@\s]+$", RegexOptions.Compiled);
+    private static readonly Regex SlugRx = new(@"^[a-z0-9][a-z0-9\-]{1,38}[a-z0-9]$", RegexOptions.Compiled);
+    private const int MaxFailedAttempts = 5;
+    private static readonly TimeSpan LockFor = TimeSpan.FromMinutes(15);
+    private static readonly string DummyHash = PasswordHasher.Hash("not-a-real-password-Aa1!");
+
+    public static void Map(WebApplication app)
+    {
+        var auth = app.MapGroup("/api/auth");
+
+        auth.MapPost("/login", async (LoginRequest req, UserRepo users, TenantRepo tenants, AuditRepo audit, TokenService tokens, HttpContext http) =>
+        {
+            var invalid = Results.Json(new { error = "Invalid credentials, or the account is locked or disabled." }, statusCode: 401);
+            if (string.IsNullOrWhiteSpace(req.Email) || string.IsNullOrEmpty(req.Password)) return invalid;
+            var user = await users.FindByEmailAsync(req.Email.Trim());
+            if (user is null) { PasswordHasher.Verify(req.Password, DummyHash); return invalid; }
+            var locked = user.LockedUntil is { } l && l > DateTime.UtcNow;
+            var ok = PasswordHasher.Verify(req.Password, user.PasswordHash);
+            if (!ok)
+            {
+                await users.RegisterFailureAsync(user.Id, MaxFailedAttempts, LockFor);
+                await audit.WriteAsync(user.TenantId, user.Id, user.Email, "login.failed", "user", user.Id.ToString(), new { locked }, http.Ip());
+                return invalid;
+            }
+            var tenant = await tenants.GetAsync(user.TenantId);
+            if (locked || !user.Enabled || tenant is null || !tenant.Enabled) return invalid;
+            await users.RegisterSuccessAsync(user.Id);
+            await audit.WriteAsync(user.TenantId, user.Id, user.Email, "login.success", "user", user.Id.ToString(), null, http.Ip());
+            var (token, expires) = tokens.Create(user, tenant);
+            return Results.Ok(new { token, expiresAt = expires, user = ToMe(user, tenant) });
+        }).AllowAnonymous().RequireRateLimiting("login");
+
+        auth.MapGet("/me", async (HttpContext http, UserRepo users, TenantRepo tenants) =>
+        {
+            var u = await users.GetAsync(Guid.Parse(http.User.FindFirst("tid")!.Value), http.UserId());
+            if (u is null || !u.Enabled) return Results.Unauthorized();
+            var t = await tenants.GetAsync(u.TenantId);
+            return Results.Ok(ToMe(u, t!));
+        }).RequireAuthorization();
+
+        auth.MapPost("/change-password", async (ChangePasswordRequest req, HttpContext http, UserRepo users, AuditRepo audit) =>
+        {
+            var tid = Guid.Parse(http.User.FindFirst("tid")!.Value);
+            var u = await users.GetAsync(tid, http.UserId());
+            if (u is null || !PasswordHasher.Verify(req.CurrentPassword ?? "", u.PasswordHash))
+                return Results.Json(new { error = "Current password is incorrect." }, statusCode: 400);
+            if (PasswordHasher.Validate(req.NewPassword ?? "") is { } problem) return Results.BadRequest(new { error = problem });
+            if (req.NewPassword == req.CurrentPassword) return Results.BadRequest(new { error = "New password must differ from the current one." });
+            await users.SetPasswordAsync(tid, u.Id, PasswordHasher.Hash(req.NewPassword!), false);
+            await audit.WriteAsync(tid, u.Id, u.Email, "password.changed", "user", u.Id.ToString(), null, http.Ip());
+            return Results.Ok(new { message = "Password changed. Please sign in again." });
+        }).RequireAuthorization();
+
+        // ---- tenants (platform admin) ----
+        var tg = app.MapGroup("/api/tenants").RequireAuthorization(Policies.Super);
+        tg.MapGet("", async (TenantRepo t) => Results.Ok(await t.ListAsync()));
+        tg.MapPost("", async (CreateTenantRequest req, TenantRepo tenants, UserRepo users, AuditRepo audit, HttpContext http) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.Name) || req.Name.Length > 100) return Results.BadRequest(new { error = "Name is required (max 100)." });
+            if (!SlugRx.IsMatch(req.Slug ?? "")) return Results.BadRequest(new { error = "Slug must be 3-40 chars: lower-case letters, digits and dashes." });
+            if (!EmailRx.IsMatch(req.AdminEmail ?? "")) return Results.BadRequest(new { error = "A valid admin email is required." });
+            if (PasswordHasher.Validate(req.AdminPassword ?? "") is { } pw) return Results.BadRequest(new { error = pw });
+            try
+            {
+                var t = await tenants.CreateAsync(req.Name.Trim(), req.Slug!);
+                await users.CreateAsync(t.Id, req.AdminEmail!.Trim(), "Tenant Admin", PasswordHasher.Hash(req.AdminPassword!), Roles.TenantAdmin, true);
+                await audit.WriteAsync(t.Id, http.UserId(), http.Email(), "tenant.created", "tenant", t.Id.ToString(), new { t.Name, t.Slug }, http.Ip());
+                return Results.Created($"/api/tenants/{t.Id}", t);
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+            {
+                return Results.Conflict(new { error = "Tenant slug or admin email already exists." });
+            }
+        });
+        tg.MapPut("/{id:guid}/enabled", async (Guid id, SetEnabledRequest req, TenantRepo tenants, AuditRepo audit, HttpContext http) =>
+        {
+            if (await tenants.GetAsync(id) is null) return Results.NotFound();
+            await tenants.SetEnabledAsync(id, req.Enabled);
+            await audit.WriteAsync(id, http.UserId(), http.Email(), req.Enabled ? "tenant.enabled" : "tenant.disabled", "tenant", id.ToString(), null, http.Ip());
+            return Results.NoContent();
+        });
+
+        // ---- users (tenant admin) ----
+        var ug = app.MapGroup("/api/users").RequireAuthorization(Policies.Admin);
+        ug.MapGet("", async (HttpContext http, UserRepo users) =>
+            Results.Ok((await users.ListAsync(http.TenantId())).Select(ToDto)));
+
+        ug.MapPost("", async (CreateUserRequest req, HttpContext http, UserRepo users, AuditRepo audit) =>
+        {
+            if (!EmailRx.IsMatch(req.Email ?? "")) return Results.BadRequest(new { error = "A valid email is required." });
+            if (!Roles.All.Contains(req.Role)) return Results.BadRequest(new { error = "Unknown role." });
+            if (req.Role == Roles.SuperAdmin && !http.IsSuper()) return Results.Json(new { error = "Only a platform admin can create platform admins." }, statusCode: 403);
+            if (PasswordHasher.Validate(req.Password ?? "") is { } pw) return Results.BadRequest(new { error = pw });
+            var tid = http.TenantId();
+            try
+            {
+                var u = await users.CreateAsync(tid, req.Email!.Trim(), req.DisplayName?.Trim() ?? "", PasswordHasher.Hash(req.Password!), req.Role, true);
+                await audit.WriteAsync(tid, http.UserId(), http.Email(), "user.created", "user", u.Id.ToString(), new { u.Email, u.Role }, http.Ip());
+                return Results.Created($"/api/users/{u.Id}", ToDto(u));
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+            {
+                return Results.Conflict(new { error = "A user with this email already exists." });
+            }
+        });
+
+        ug.MapPut("/{id:guid}", async (Guid id, UpdateUserRequest req, HttpContext http, UserRepo users, AuditRepo audit) =>
+        {
+            var tid = http.TenantId();
+            var u = await users.GetAsync(tid, id);
+            if (u is null) return Results.NotFound();
+            if (!Roles.All.Contains(req.Role)) return Results.BadRequest(new { error = "Unknown role." });
+            if ((u.Role == Roles.SuperAdmin || req.Role == Roles.SuperAdmin) && !http.IsSuper())
+                return Results.Json(new { error = "Only a platform admin can change platform admins." }, statusCode: 403);
+            var losesAdmin = (u.Role is Roles.TenantAdmin or Roles.SuperAdmin) && u.Enabled
+                             && (req.Role is not (Roles.TenantAdmin or Roles.SuperAdmin) || !req.Enabled);
+            if (losesAdmin && await users.CountAdminsAsync(tid) <= 1)
+                return Results.BadRequest(new { error = "The last administrator cannot be demoted or disabled." });
+            await users.UpdateAsync(tid, id, req.DisplayName?.Trim() ?? "", req.Role, req.Enabled);
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "user.updated", "user", id.ToString(), new { req.Role, req.Enabled }, http.Ip());
+            return Results.NoContent();
+        });
+
+        ug.MapPost("/{id:guid}/reset-password", async (Guid id, ResetPasswordRequest req, HttpContext http, UserRepo users, AuditRepo audit) =>
+        {
+            var tid = http.TenantId();
+            var u = await users.GetAsync(tid, id);
+            if (u is null) return Results.NotFound();
+            if (u.Role == Roles.SuperAdmin && !http.IsSuper()) return Results.Json(new { error = "Not allowed." }, statusCode: 403);
+            if (PasswordHasher.Validate(req.Password ?? "") is { } pw) return Results.BadRequest(new { error = pw });
+            await users.SetPasswordAsync(tid, id, PasswordHasher.Hash(req.Password!), true);
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "user.password_reset", "user", id.ToString(), null, http.Ip());
+            return Results.NoContent();
+        });
+
+        app.MapGet("/api/audit", async (HttpContext http, AuditRepo audit, int? limit) =>
+            Results.Ok(await audit.ListAsync(http.TenantId(), limit ?? 100))).RequireAuthorization(Policies.Admin);
+    }
+
+    private static object ToMe(UserRow u, TenantRow t) => new
+    {
+        id = u.Id, email = u.Email, displayName = u.DisplayName, role = u.Role,
+        tenantId = t.Id, tenantName = t.Name, mustChangePassword = u.MustChangePassword
+    };
+
+    private static object ToDto(UserRow u) => new
+    {
+        id = u.Id, email = u.Email, displayName = u.DisplayName, role = u.Role, enabled = u.Enabled,
+        mustChangePassword = u.MustChangePassword, lastLoginAt = u.LastLoginAt, lockedUntil = u.LockedUntil, createdAt = u.CreatedAt
+    };
+}

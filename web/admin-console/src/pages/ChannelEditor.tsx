@@ -1,0 +1,251 @@
+import { useEffect, useState } from 'react'
+import { useNavigate, useParams } from 'react-router-dom'
+import { ApiError, api, emptyConfig, type Channel, type ChannelConfig, type Connector, type ConnectorDef, type Script } from '../api'
+import { useAuth } from '../auth'
+import { Badge, ErrorText, Field, Modal, useAsync } from '../ui'
+
+const SNIPPETS: Record<string, string> = {
+  'Keep as is': 'return msg;',
+  'Upper case': 'return msg.toUpperCase();',
+  'Replace delimiter (* to |)': "return msg.split('*').join('|');",
+  'Remember a value': "channelMap.put('fileName', sourceMap.get('filename'));\nreturn msg;",
+  'JSON: add a field': "var o = JSON.parse(msg);\no.processedAt = DateUtil.now();\nreturn o;",
+  'CSV to JSON (first row = header)': "var lines = msg.split(/\\r?\\n/).filter(function(l){return l.length;});\nvar head = lines.shift().split(',');\nreturn lines.map(function(l){var c=l.split(','),o={};head.forEach(function(h,i){o[h.trim()]=c[i];});return o;});",
+}
+const FILTER_SNIPPETS: Record<string, string> = {
+  'Accept everything': 'return true;',
+  'Only invoices (X12 810)': "return msg.indexOf('ST*810') >= 0;",
+  'Only purchase orders (X12 850)': "return msg.indexOf('ST*850') >= 0;",
+  'Skip empty messages': 'return msg.trim().length > 0;',
+}
+
+function ConnectorForm({ defs, role, value, onChange }: { defs: ConnectorDef[]; role: 'source' | 'destination'; value: Connector; onChange: (c: Connector) => void }) {
+  const list = defs.filter(d => d.role === 'both' || d.role === role)
+  const def = defs.find(d => d.type === value.type)
+  return (
+    <div className="stack">
+      <Field label="Type" help={def?.description}>
+        <select value={value.type} onChange={e => onChange({ ...value, type: e.target.value, settings: {} })}>
+          {list.map(d => <option key={d.type} value={d.type}>{d.label}</option>)}
+        </select>
+      </Field>
+      <div className="grid2">
+        {def?.fields.map(f => {
+          const v = value.settings[f.key] ?? ''
+          const set = (nv: string) => onChange({ ...value, settings: { ...value.settings, [f.key]: nv } })
+          const ph = f.default ?? ''
+          return (
+            <Field key={f.key} label={f.label + (f.required ? ' *' : '')} help={f.help}>
+              {f.kind === 'select' ? (
+                <select value={v || f.default || ''} onChange={e => set(e.target.value)}>{f.options?.map(o => <option key={o}>{o}</option>)}</select>
+              ) : f.kind === 'bool' ? (
+                <select value={v || f.default || 'false'} onChange={e => set(e.target.value)}><option>true</option><option>false</option></select>
+              ) : f.kind === 'textarea' ? (
+                <textarea rows={3} value={v} placeholder={ph} onChange={e => set(e.target.value)} />
+              ) : (
+                <input type={f.kind === 'password' ? 'password' : f.kind === 'number' ? 'number' : 'text'} value={v} placeholder={ph}
+                  autoComplete="off" onChange={e => set(e.target.value)} />
+              )}
+            </Field>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function ScriptEditor({ title, help, value, onChange, kind, snippets, canCs }: {
+  title: string; help: string; value?: Script | null; onChange: (s: Script | null) => void; kind: 'filter' | 'transform'
+  snippets: Record<string, string>; canCs: boolean
+}) {
+  const [testing, setTesting] = useState(false)
+  const s = value ?? { language: 'javascript', code: '', enabled: true }
+  return (
+    <div className="card">
+      <div className="row between">
+        <div><strong>{title}</strong><div className="small muted">{help}</div></div>
+        <div className="row">
+          <select value="" onChange={e => e.target.value && onChange({ ...s, code: snippets[e.target.value] })} aria-label="Insert example">
+            <option value="">Insert example…</option>
+            {Object.keys(snippets).map(k => <option key={k}>{k}</option>)}
+          </select>
+          <select value={s.language} onChange={e => onChange({ ...s, language: e.target.value })} aria-label="Language">
+            <option value="javascript">JavaScript</option>
+            {canCs && <option value="csharp">C#</option>}
+          </select>
+        </div>
+      </div>
+      <textarea className="code" rows={7} spellCheck={false} value={s.code} placeholder="Leave empty to skip this step"
+        onChange={e => onChange(e.target.value.trim() ? { ...s, code: e.target.value } : null)} />
+      <div className="row"><button type="button" onClick={() => setTesting(true)} disabled={!s.code.trim()}>Test with sample data</button></div>
+      {testing && <ScriptTester script={s} kind={kind} onClose={() => setTesting(false)} />}
+    </div>
+  )
+}
+
+function ScriptTester({ script, kind, onClose }: { script: Script; kind: 'filter' | 'transform'; onClose: () => void }) {
+  const [input, setInput] = useState('ISA*00*...~ST*810*0001~')
+  const [filename, setFilename] = useState('sample.edi')
+  const [result, setResult] = useState<{ ok: boolean; output?: string; passed?: boolean; error?: string; logs?: string[]; channelMap?: Record<string, unknown> } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  async function run() {
+    setError(null); setResult(null)
+    try {
+      setResult(await api('/api/scripts/test', { body: { language: script.language, kind, code: script.code, input, sourceMap: { filename } } }))
+    } catch (e) { setError((e as Error).message) }
+  }
+  return (
+    <Modal title="Test script" onClose={onClose} wide>
+      <div className="grid2">
+        <div className="stack">
+          <Field label="Sample message"><textarea className="code" rows={12} value={input} onChange={e => setInput(e.target.value)} /></Field>
+          <Field label="Sample file name"><input value={filename} onChange={e => setFilename(e.target.value)} /></Field>
+          <button className="primary" onClick={run}>Run</button>
+        </div>
+        <div className="stack">
+          <ErrorText error={error} />
+          {result && !result.ok && <div className="error">{result.error}</div>}
+          {result?.ok && kind === 'filter' && <div>{result.passed ? <Badge status="SENT" /> : <Badge status="FILTERED" />} {result.passed ? 'Message passes the filter' : 'Message would be filtered out'}</div>}
+          {result?.ok && kind === 'transform' && <Field label="Result"><textarea className="code" rows={12} readOnly value={result.output ?? ''} /></Field>}
+          {result?.logs && result.logs.length > 0 && <Field label="Log"><pre className="log">{result.logs.join('\n')}</pre></Field>}
+          {result?.channelMap && Object.keys(result.channelMap).length > 0 && <Field label="Values stored in channelMap"><pre className="log">{JSON.stringify(result.channelMap, null, 2)}</pre></Field>}
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+type Tab = 'general' | 'source' | 'steps' | 'destinations' | 'reliability'
+
+export function ChannelEditor() {
+  const { id } = useParams()
+  const isNew = !id || id === 'new'
+  const nav = useNavigate()
+  const { can, me } = useAuth()
+  const editable = can('Editor')
+  const catalog = useAsync(() => api<ConnectorDef[]>('/api/connectors'), [])
+  const [name, setName] = useState('')
+  const [description, setDescription] = useState('')
+  const [config, setConfig] = useState<ChannelConfig>(emptyConfig())
+  const [state, setState] = useState<Channel['state'] | null>(null)
+  const [revision, setRevision] = useState(0)
+  const [tab, setTab] = useState<Tab>('general')
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [loaded, setLoaded] = useState(isNew)
+  const [dirty, setDirty] = useState(false)
+
+  useEffect(() => {
+    if (isNew) return
+    api<Channel>(`/api/channels/${id}`).then(c => {
+      setName(c.name); setDescription(c.description); setConfig(c.config!); setState(c.state); setRevision(c.revision); setLoaded(true)
+    }).catch(e => setError(e.message))
+  }, [id, isNew])
+
+  const edit = (fn: (c: ChannelConfig) => ChannelConfig) => { setConfig(fn); setDirty(true) }
+
+  async function save() {
+    setError(null); setNotice(null)
+    try {
+      if (isNew) {
+        const c = await api<Channel>('/api/channels', { body: { name, description, config } })
+        nav(`/channels/${c.id}`, { replace: true })
+      } else {
+        const r = await api<{ channel: Channel; deployError?: string }>(`/api/channels/${id}`, { method: 'PUT', body: { name, description, config } })
+        setRevision(r.channel.revision); setState(r.channel.state); setConfig(r.channel.config!); setDirty(false)
+        setNotice(r.deployError ? `Saved, but redeploy failed: ${r.deployError}` : 'Saved.')
+      }
+    } catch (e) { setError(e instanceof ApiError ? e.message : String(e)) }
+  }
+
+  async function toggle() {
+    setError(null)
+    try {
+      const what = state?.state === 'DEPLOYED' ? 'undeploy' : 'deploy'
+      setState(await api(`/api/channels/${id}/${what}`, { method: 'POST' }))
+    } catch (e) { setError((e as Error).message) }
+  }
+
+  async function remove() {
+    if (!confirm(`Delete channel "${name}" and all of its messages? This cannot be undone.`)) return
+    try { await api(`/api/channels/${id}`, { method: 'DELETE' }); nav('/channels') } catch (e) { setError((e as Error).message) }
+  }
+
+  if (!loaded || !catalog.data) return error ? <div className="error">{error}</div> : <p className="muted">Loading…</p>
+  const defs = catalog.data
+  const canCs = me?.role === 'SuperAdmin'
+  const tabs: [Tab, string][] = [['general', 'General'], ['source', 'Source'], ['steps', 'Filter & transform'], ['destinations', 'Destinations'], ['reliability', 'Retries']]
+
+  return (
+    <>
+      <div className="row between">
+        <h2>{isNew ? 'New channel' : name} {state && <Badge status={state.state} />}</h2>
+        <div className="row">
+          {!isNew && editable && <button onClick={toggle}>{state?.state === 'DEPLOYED' ? 'Stop' : 'Start'}</button>}
+          {editable && <button className="primary" onClick={save} disabled={!name.trim() || (!isNew && !dirty && !name)}>Save{dirty ? ' *' : ''}</button>}
+          {!isNew && can('Admin') && <button className="danger" onClick={remove}>Delete</button>}
+        </div>
+      </div>
+      {state?.error && <div className="error">Last deploy failed: {state.error}</div>}
+      <ErrorText error={error} />
+      {notice && <div className="notice">{notice}</div>}
+      <div className="tabs">{tabs.map(([k, l]) => <button key={k} className={tab === k ? 'active' : ''} onClick={() => setTab(k)}>{l}</button>)}</div>
+      <fieldset disabled={!editable} className="plain">
+        {tab === 'general' && (
+          <div className="stack card">
+            <Field label="Channel name *"><input value={name} onChange={e => { setName(e.target.value); setDirty(true) }} maxLength={100} /></Field>
+            <Field label="Description"><textarea rows={3} value={description} onChange={e => { setDescription(e.target.value); setDirty(true) }} /></Field>
+            {!isNew && <p className="small muted">Revision {revision}. Every save keeps a copy of the previous settings.</p>}
+          </div>
+        )}
+        {tab === 'source' && (
+          <div className="card"><h3>Where does the data come from?</h3>
+            <ConnectorForm defs={defs} role="source" value={config.source} onChange={s => edit(c => ({ ...c, source: s }))} />
+            {config.source.type === 'http' && !isNew && <p className="small muted">Send data with <code>POST /ingest/{id}</code> and the header <code>X-Api-Key</code>.</p>}
+          </div>
+        )}
+        {tab === 'steps' && (
+          <div className="stack">
+            <ScriptEditor title="Preprocessor" help="Runs first on the raw message." kind="transform" snippets={SNIPPETS} canCs={canCs}
+              value={config.preprocessor} onChange={s => edit(c => ({ ...c, preprocessor: s }))} />
+            <ScriptEditor title="Filter" help="Return true to continue, false to drop the message." kind="filter" snippets={FILTER_SNIPPETS} canCs={canCs}
+              value={config.filter} onChange={s => edit(c => ({ ...c, filter: s }))} />
+            <ScriptEditor title="Transformer" help="Return the new message. Use channelMap.put(key, value) to pass values to destinations." kind="transform" snippets={SNIPPETS} canCs={canCs}
+              value={config.transformer} onChange={s => edit(c => ({ ...c, transformer: s }))} />
+          </div>
+        )}
+        {tab === 'destinations' && (
+          <div className="stack">
+            {config.destinations.map((d, i) => {
+              const upd = (nd: Connector) => edit(c => ({ ...c, destinations: c.destinations.map((x, j) => (j === i ? nd : x)) }))
+              return (
+                <div className="card" key={i}>
+                  <div className="row between">
+                    <Field label="Destination name *"><input value={d.name ?? ''} onChange={e => upd({ ...d, name: e.target.value })} /></Field>
+                    <div className="row">
+                      <label className="check"><input type="checkbox" checked={d.enabled !== false} onChange={e => upd({ ...d, enabled: e.target.checked })} /> Enabled</label>
+                      {config.destinations.length > 1 && <button className="danger" onClick={() => edit(c => ({ ...c, destinations: c.destinations.filter((_, j) => j !== i) }))}>Remove</button>}
+                    </div>
+                  </div>
+                  <ConnectorForm defs={defs} role="destination" value={d} onChange={upd} />
+                  <ScriptEditor title="Destination filter" help="Optional. Return false to skip this destination." kind="filter" snippets={FILTER_SNIPPETS} canCs={canCs}
+                    value={d.filter} onChange={s => upd({ ...d, filter: s })} />
+                  <ScriptEditor title="Destination transformer" help="Optional. Change the message only for this destination." kind="transform" snippets={SNIPPETS} canCs={canCs}
+                    value={d.transformer} onChange={s => upd({ ...d, transformer: s })} />
+                </div>
+              )
+            })}
+            <button onClick={() => edit(c => ({ ...c, destinations: [...c.destinations, { name: `Destination ${c.destinations.length + 1}`, type: 'file', enabled: true, settings: { directory: 'outbox' } }] }))}>Add destination</button>
+          </div>
+        )}
+        {tab === 'reliability' && (
+          <div className="card stack">
+            <p className="muted">If a destination is down, the message is kept and sent again, waiting longer each time (up to 15 minutes).</p>
+            <Field label="Maximum retries"><input type="number" min={0} max={100} value={config.maxRetries} onChange={e => edit(c => ({ ...c, maxRetries: Number(e.target.value) }))} /></Field>
+            <Field label="First wait (seconds)"><input type="number" min={1} max={3600} value={config.retryBackoffSeconds} onChange={e => edit(c => ({ ...c, retryBackoffSeconds: Number(e.target.value) }))} /></Field>
+          </div>
+        )}
+      </fieldset>
+    </>
+  )
+}

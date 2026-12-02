@@ -1,0 +1,492 @@
+using Dapper;
+using Engine.Core;
+using Npgsql;
+
+namespace Engine.Data;
+
+public sealed class TenantRow
+{
+    public Guid Id { get; set; }
+    public string Name { get; set; } = "";
+    public string Slug { get; set; } = "";
+    public bool Enabled { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+public sealed class UserRow
+{
+    public Guid Id { get; set; }
+    public Guid TenantId { get; set; }
+    public string Email { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public string PasswordHash { get; set; } = "";
+    public string Role { get; set; } = "";
+    public bool Enabled { get; set; }
+    public bool MustChangePassword { get; set; }
+    public int FailedAttempts { get; set; }
+    public DateTime? LockedUntil { get; set; }
+    public DateTime? LastLoginAt { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+public sealed class ChannelRow
+{
+    public Guid Id { get; set; }
+    public Guid TenantId { get; set; }
+    public string Name { get; set; } = "";
+    public string Description { get; set; } = "";
+    public bool Enabled { get; set; }
+    public string Config { get; set; } = "{}";
+    public int Revision { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
+    public ChannelConfig ParseConfig() => ChannelConfig.FromJson(Config);
+}
+
+public sealed class ChannelVersionRow
+{
+    public int Revision { get; set; }
+    public string Config { get; set; } = "{}";
+    public string ChangedBy { get; set; } = "";
+    public DateTime ChangedAt { get; set; }
+}
+
+public sealed class MessageRow
+{
+    public Guid Id { get; set; }
+    public Guid ChannelId { get; set; }
+    public string? ChannelName { get; set; }
+    public DateTime ReceivedAt { get; set; }
+    public DateTime? ProcessedAt { get; set; }
+    public string Status { get; set; } = "";
+    public string? CorrelationId { get; set; }
+    public string SourceMap { get; set; } = "{}";
+    public string? Error { get; set; }
+    public Guid? OriginalMessageId { get; set; }
+}
+
+public sealed class DestinationRow
+{
+    public Guid Id { get; set; }
+    public string DestinationName { get; set; } = "";
+    public string Status { get; set; } = "";
+    public int Attempts { get; set; }
+    public DateTime NextAttemptAt { get; set; }
+    public string? LastError { get; set; }
+    public string Payload { get; set; } = "";
+    public DateTime? SentAt { get; set; }
+}
+
+public sealed class DueDestination
+{
+    public Guid Id { get; set; }
+    public Guid TenantId { get; set; }
+    public Guid MessageId { get; set; }
+    public Guid ChannelId { get; set; }
+    public string DestinationName { get; set; } = "";
+    public string Payload { get; set; } = "";
+    public int Attempts { get; set; }
+    public string Map { get; set; } = "{}";
+    public string SourceMap { get; set; } = "{}";
+}
+
+public sealed class AuditRow
+{
+    public long Id { get; set; }
+    public string UserEmail { get; set; } = "";
+    public string Action { get; set; } = "";
+    public string EntityType { get; set; } = "";
+    public string EntityId { get; set; } = "";
+    public string Detail { get; set; } = "{}";
+    public string Ip { get; set; } = "";
+    public DateTime At { get; set; }
+}
+
+public sealed record NewDestination(string Name, string Status, string Payload, string MapJson);
+
+public sealed class MessageQuery
+{
+    public Guid? ChannelId { get; set; }
+    public string? Status { get; set; }
+    public string? Text { get; set; }
+    public DateTime? From { get; set; }
+    public DateTime? To { get; set; }
+    public int Limit { get; set; } = 50;
+    public int Offset { get; set; }
+}
+
+public sealed class TenantRepo(Db db)
+{
+    public async Task<List<TenantRow>> ListAsync(CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        return (await c.QueryAsync<TenantRow>("select * from tenants order by name")).ToList();
+    }
+
+    public async Task<TenantRow?> GetAsync(Guid id, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        return await c.QuerySingleOrDefaultAsync<TenantRow>("select * from tenants where id=@id", new { id });
+    }
+
+    public async Task<TenantRow?> GetBySlugAsync(string slug, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        return await c.QuerySingleOrDefaultAsync<TenantRow>("select * from tenants where slug=@slug", new { slug });
+    }
+
+    public async Task<TenantRow> CreateAsync(string name, string slug, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        return await c.QuerySingleAsync<TenantRow>(
+            "insert into tenants(name, slug) values (@name, @slug) returning *", new { name, slug });
+    }
+
+    public async Task SetEnabledAsync(Guid id, bool enabled, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        await c.ExecuteAsync("update tenants set enabled=@enabled where id=@id", new { id, enabled });
+    }
+}
+
+public sealed class UserRepo(Db db)
+{
+    public async Task<UserRow?> FindByEmailAsync(string email, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        return await c.QuerySingleOrDefaultAsync<UserRow>("select * from users where lower(email)=lower(@email)", new { email });
+    }
+
+    public async Task<UserRow?> GetAsync(Guid tenantId, Guid id, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return await c.QuerySingleOrDefaultAsync<UserRow>("select * from users where id=@id", new { id });
+    }
+
+    public async Task<List<UserRow>> ListAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return (await c.QueryAsync<UserRow>("select * from users order by email")).ToList();
+    }
+
+    public async Task<UserRow> CreateAsync(Guid tenantId, string email, string displayName, string passwordHash, string role, bool mustChange, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return await c.QuerySingleAsync<UserRow>(
+            """
+            insert into users(tenant_id, email, display_name, password_hash, role, must_change_password)
+            values (@tenantId, @email, @displayName, @passwordHash, @role, @mustChange) returning *
+            """, new { tenantId, email, displayName, passwordHash, role, mustChange });
+    }
+
+    public async Task UpdateAsync(Guid tenantId, Guid id, string displayName, string role, bool enabled, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        await c.ExecuteAsync("update users set display_name=@displayName, role=@role, enabled=@enabled where id=@id",
+            new { id, displayName, role, enabled });
+    }
+
+    public async Task SetPasswordAsync(Guid tenantId, Guid id, string hash, bool mustChange, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        await c.ExecuteAsync(
+            "update users set password_hash=@hash, must_change_password=@mustChange, failed_attempts=0, locked_until=null where id=@id",
+            new { id, hash, mustChange });
+    }
+
+    public async Task RegisterFailureAsync(Guid id, int maxAttempts, TimeSpan lockFor, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        await c.ExecuteAsync(
+            """
+            update users set failed_attempts = failed_attempts + 1,
+                locked_until = case when failed_attempts + 1 >= @maxAttempts then now() + @lockFor else locked_until end
+            where id=@id
+            """, new { id, maxAttempts, lockFor });
+    }
+
+    public async Task RegisterSuccessAsync(Guid id, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        await c.ExecuteAsync("update users set failed_attempts=0, locked_until=null, last_login_at=now() where id=@id", new { id });
+    }
+
+    public async Task<int> CountAdminsAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return await c.ExecuteScalarAsync<int>("select count(*) from users where role in ('TenantAdmin','SuperAdmin') and enabled");
+    }
+}
+
+public sealed class ChannelRepo(Db db)
+{
+    public async Task<List<ChannelRow>> ListAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return (await c.QueryAsync<ChannelRow>("select id, tenant_id, name, description, enabled, config::text as config, revision, created_at, updated_at from channels order by name")).ToList();
+    }
+
+    public async Task<ChannelRow?> GetAsync(Guid tenantId, Guid id, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return await c.QuerySingleOrDefaultAsync<ChannelRow>(
+            "select id, tenant_id, name, description, enabled, config::text as config, revision, created_at, updated_at from channels where id=@id", new { id });
+    }
+
+    public async Task<List<ChannelRow>> ListEnabledAllTenantsAsync(CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        return (await c.QueryAsync<ChannelRow>(
+            "select id, tenant_id, name, description, enabled, config::text as config, revision, created_at, updated_at from channels where enabled")).ToList();
+    }
+
+    public async Task<ChannelRow> CreateAsync(Guid tenantId, string name, string description, ChannelConfig cfg, string by, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        await using var tx = await c.BeginTransactionAsync(ct);
+        var row = await c.QuerySingleAsync<ChannelRow>(
+            """
+            insert into channels(tenant_id, name, description, config) values (@tenantId, @name, @description, @cfg::jsonb)
+            returning id, tenant_id, name, description, enabled, config::text as config, revision, created_at, updated_at
+            """, new { tenantId, name, description, cfg = cfg.ToJson() }, tx);
+        await c.ExecuteAsync(
+            "insert into channel_versions(tenant_id, channel_id, revision, config, changed_by) values (@tenantId, @id, 1, @cfg::jsonb, @by)",
+            new { tenantId, id = row.Id, cfg = cfg.ToJson(), by }, tx);
+        await tx.CommitAsync(ct);
+        return row;
+    }
+
+    public async Task<ChannelRow?> UpdateAsync(Guid tenantId, Guid id, string name, string description, ChannelConfig cfg, string by, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        await using var tx = await c.BeginTransactionAsync(ct);
+        var row = await c.QuerySingleOrDefaultAsync<ChannelRow>(
+            """
+            update channels set name=@name, description=@description, config=@cfg::jsonb, revision=revision+1, updated_at=now()
+            where id=@id
+            returning id, tenant_id, name, description, enabled, config::text as config, revision, created_at, updated_at
+            """, new { id, name, description, cfg = cfg.ToJson() }, tx);
+        if (row is null) return null;
+        await c.ExecuteAsync(
+            "insert into channel_versions(tenant_id, channel_id, revision, config, changed_by) values (@tenantId, @id, @rev, @cfg::jsonb, @by)",
+            new { tenantId, id, rev = row.Revision, cfg = cfg.ToJson(), by }, tx);
+        await tx.CommitAsync(ct);
+        return row;
+    }
+
+    public async Task SetEnabledAsync(Guid tenantId, Guid id, bool enabled, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        await c.ExecuteAsync("update channels set enabled=@enabled where id=@id", new { id, enabled });
+    }
+
+    public async Task<bool> DeleteAsync(Guid tenantId, Guid id, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return await c.ExecuteAsync("delete from channels where id=@id", new { id }) > 0;
+    }
+
+    public async Task<List<ChannelVersionRow>> VersionsAsync(Guid tenantId, Guid id, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return (await c.QueryAsync<ChannelVersionRow>(
+            "select revision, config::text as config, changed_by, changed_at from channel_versions where channel_id=@id order by revision desc limit 100", new { id })).ToList();
+    }
+}
+
+public sealed class MessageRepo(Db db)
+{
+    public async Task<Guid> CreateAsync(Guid tenantId, Guid channelId, string? correlationId,
+        IReadOnlyDictionary<string, string> sourceMap, string content, Guid? originalId, CancellationToken ct = default)
+    {
+        var id = Guid.NewGuid();
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        await using var tx = await c.BeginTransactionAsync(ct);
+        await c.ExecuteAsync(
+            """
+            insert into messages(id, tenant_id, channel_id, status, correlation_id, source_map, original_message_id)
+            values (@id, @tenantId, @channelId, 'RECEIVED', @correlationId, @map::jsonb, @originalId)
+            """, new { id, tenantId, channelId, correlationId, map = System.Text.Json.JsonSerializer.Serialize(sourceMap), originalId }, tx);
+        await c.ExecuteAsync("insert into message_content(message_id, tenant_id, kind, content) values (@id, @tenantId, 'raw', @content)",
+            new { id, tenantId, content }, tx);
+        await tx.CommitAsync(ct);
+        return id;
+    }
+
+    public async Task CompleteAsync(Guid tenantId, Guid messageId, string? transformed, string status, string? error,
+        IReadOnlyList<NewDestination> dests, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        await using var tx = await c.BeginTransactionAsync(ct);
+        if (transformed is not null)
+            await c.ExecuteAsync(
+                """
+                insert into message_content(message_id, tenant_id, kind, content) values (@messageId, @tenantId, 'transformed', @transformed)
+                on conflict (message_id, kind) do update set content = excluded.content
+                """, new { messageId, tenantId, transformed }, tx);
+        foreach (var d in dests)
+            await c.ExecuteAsync(
+                """
+                insert into message_destinations(tenant_id, message_id, destination_name, status, payload, map)
+                values (@tenantId, @messageId, @name, @status, @payload, @map::jsonb)
+                """, new { tenantId, messageId, name = d.Name, status = d.Status, payload = d.Payload, map = d.MapJson }, tx);
+        await c.ExecuteAsync("update messages set status=@status, error=@error, processed_at=now() where id=@messageId",
+            new { messageId, status, error }, tx);
+        await tx.CommitAsync(ct);
+    }
+
+    public async Task<(List<MessageRow> Items, long Total)> SearchAsync(Guid tenantId, MessageQuery q, CancellationToken ct = default)
+    {
+        var where = new List<string> { "1=1" };
+        var p = new DynamicParameters();
+        if (q.ChannelId is { } ch) { where.Add("m.channel_id=@ch"); p.Add("ch", ch); }
+        if (!string.IsNullOrWhiteSpace(q.Status)) { where.Add("m.status=@st"); p.Add("st", q.Status.ToUpperInvariant()); }
+        if (q.From is { } f) { where.Add("m.received_at>=@f"); p.Add("f", f); }
+        if (q.To is { } t) { where.Add("m.received_at<=@t"); p.Add("t", t); }
+        if (!string.IsNullOrWhiteSpace(q.Text))
+        {
+            where.Add("(m.correlation_id ilike @txt or m.id::text = @exact or exists (select 1 from message_content mc where mc.message_id=m.id and mc.content ilike @txt))");
+            p.Add("txt", "%" + q.Text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%");
+            p.Add("exact", q.Text.Trim());
+        }
+        p.Add("limit", Math.Clamp(q.Limit, 1, 200));
+        p.Add("offset", Math.Max(0, q.Offset));
+        var w = string.Join(" and ", where);
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        var total = await c.ExecuteScalarAsync<long>($"select count(*) from messages m where {w}", p);
+        var items = (await c.QueryAsync<MessageRow>(
+            $"""
+            select m.id, m.channel_id, ch.name as channel_name, m.received_at, m.processed_at, m.status, m.correlation_id,
+                   m.source_map::text as source_map, m.error, m.original_message_id
+            from messages m join channels ch on ch.id=m.channel_id
+            where {w} order by m.received_at desc limit @limit offset @offset
+            """, p)).ToList();
+        return (items, total);
+    }
+
+    public async Task<(MessageRow? Message, Dictionary<string, string> Content, List<DestinationRow> Destinations)> GetAsync(Guid tenantId, Guid id, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        var m = await c.QuerySingleOrDefaultAsync<MessageRow>(
+            """
+            select m.id, m.channel_id, ch.name as channel_name, m.received_at, m.processed_at, m.status, m.correlation_id,
+                   m.source_map::text as source_map, m.error, m.original_message_id
+            from messages m join channels ch on ch.id=m.channel_id where m.id=@id
+            """, new { id });
+        if (m is null) return (null, new(), new());
+        var content = (await c.QueryAsync<(string Kind, string Content)>("select kind, content from message_content where message_id=@id", new { id }))
+            .ToDictionary(x => x.Kind, x => x.Content);
+        var dests = (await c.QueryAsync<DestinationRow>(
+            "select id, destination_name, status, attempts, next_attempt_at, last_error, payload, sent_at from message_destinations where message_id=@id order by created_at", new { id })).ToList();
+        return (m, content, dests);
+    }
+
+    public async Task<bool> RequeueDestinationAsync(Guid tenantId, Guid messageId, Guid destinationId, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        await using var tx = await c.BeginTransactionAsync(ct);
+        var n = await c.ExecuteAsync(
+            "update message_destinations set status='QUEUED', attempts=0, next_attempt_at=now(), locked_until=null, last_error=null where id=@destinationId and message_id=@messageId and status in ('ERROR','SENT','RETRY')",
+            new { destinationId, messageId }, tx);
+        if (n > 0) await c.ExecuteAsync("update messages set status='QUEUED' where id=@messageId", new { messageId }, tx);
+        await tx.CommitAsync(ct);
+        return n > 0;
+    }
+
+    public async Task<Dictionary<(Guid ChannelId, string Status), long>> CountsAsync(Guid tenantId, DateTime since, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        var rows = await c.QueryAsync<(Guid ChannelId, string Status, long N)>(
+            "select channel_id, status, count(*) from messages where received_at>=@since group by 1,2", new { since });
+        return rows.ToDictionary(r => (r.ChannelId, r.Status), r => r.N);
+    }
+
+    // ---- dispatcher (system level) ----
+
+    public async Task<List<DueDestination>> ClaimDueAsync(Guid[] channelIds, int limit, CancellationToken ct = default)
+    {
+        if (channelIds.Length == 0) return [];
+        await using var c = await db.OpenSystemAsync(ct);
+        return (await c.QueryAsync<DueDestination>(
+            """
+            with claimed as (
+                update message_destinations d set status='SENDING', locked_until = now() + interval '5 minutes'
+                from (
+                    select md.id from message_destinations md join messages m on m.id = md.message_id
+                    where m.channel_id = any(@ids)
+                      and ((md.status in ('QUEUED','RETRY') and md.next_attempt_at <= now())
+                           or (md.status = 'SENDING' and md.locked_until < now()))
+                    order by md.next_attempt_at limit @limit
+                    for update of md skip locked
+                ) x
+                where d.id = x.id
+                returning d.id, d.tenant_id, d.message_id, d.destination_name, d.payload, d.attempts, d.map
+            )
+            select c.id, c.tenant_id, c.message_id, m.channel_id, c.destination_name, c.payload, c.attempts,
+                   c.map::text as map, m.source_map::text as source_map
+            from claimed c join messages m on m.id = c.message_id
+            """, new { ids = channelIds, limit })).ToList();
+    }
+
+    public async Task MarkSentAsync(DueDestination d, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        await c.ExecuteAsync(
+            "update message_destinations set status='SENT', sent_at=now(), attempts=attempts+1, locked_until=null, last_error=null where id=@id", new { d.Id });
+        await RecomputeAsync(c, d.MessageId);
+    }
+
+    public async Task MarkFailedAsync(DueDestination d, string error, bool final, DateTime nextAttempt, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        await c.ExecuteAsync(
+            """
+            update message_destinations set status=@status, attempts=attempts+1, last_error=@error, next_attempt_at=@next, locked_until=null
+            where id=@id
+            """, new { d.Id, status = final ? DestStatus.Error : DestStatus.Retry, error = error.Length > 2000 ? error[..2000] : error, next = nextAttempt });
+        await RecomputeAsync(c, d.MessageId);
+    }
+
+    private static Task RecomputeAsync(NpgsqlConnection c, Guid messageId) => c.ExecuteAsync(
+        """
+        update messages m set processed_at = now(), status = case
+            when exists (select 1 from message_destinations where message_id=m.id and status='ERROR') then 'ERROR'
+            when exists (select 1 from message_destinations where message_id=m.id and status in ('QUEUED','RETRY','SENDING')) then 'QUEUED'
+            when exists (select 1 from message_destinations where message_id=m.id and status='SENT') then 'SENT'
+            else 'FILTERED' end
+        where m.id=@messageId
+        """, new { messageId });
+
+    public async Task<int> PruneAsync(int retentionDays, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        return await c.ExecuteAsync(
+            "delete from messages where received_at < now() - make_interval(days => @d) and status in ('SENT','FILTERED','PROCESSED','ERROR')",
+            new { d = retentionDays });
+    }
+}
+
+public sealed class AuditRepo(Db db)
+{
+    public async Task WriteAsync(Guid tenantId, Guid? userId, string email, string action, string entityType, string entityId, object? detail, string ip, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        await c.ExecuteAsync(
+            """
+            insert into audit_log(tenant_id, user_id, user_email, action, entity_type, entity_id, detail, ip)
+            values (@tenantId, @userId, @email, @action, @entityType, @entityId, @detail::jsonb, @ip)
+            """, new
+            {
+                tenantId, userId, email, action, entityType, entityId, ip,
+                detail = System.Text.Json.JsonSerializer.Serialize(detail ?? new { })
+            });
+    }
+
+    public async Task<List<AuditRow>> ListAsync(Guid tenantId, int limit, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return (await c.QueryAsync<AuditRow>(
+            "select id, user_email, action, entity_type, entity_id, detail::text as detail, ip, at from audit_log order by at desc limit @limit",
+            new { limit = Math.Clamp(limit, 1, 500) })).ToList();
+    }
+}

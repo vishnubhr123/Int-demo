@@ -1,0 +1,228 @@
+using System.Collections.Concurrent;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Engine.Core;
+using Jint;
+using Microsoft.CodeAnalysis.CSharp.Scripting;
+using Microsoft.CodeAnalysis.Scripting;
+using Microsoft.Extensions.Logging;
+
+namespace Engine.Runtime.Scripting;
+
+public sealed class ScriptException(string message, Exception? inner = null) : Exception(message, inner);
+
+/// <summary>Thin wrapper over a dictionary, exposed to scripts as channelMap / globalMap / sourceMap.</summary>
+public sealed class MapShim(IDictionary<string, object?> d)
+{
+    public object? Get(string key) => d.TryGetValue(key, out var v) ? v : null;
+    public void Put(string key, object? value) => d[key] = value;
+    public bool Contains(string key) => d.ContainsKey(key);
+}
+
+public sealed class ScriptLogger(List<string> sink, ILogger log)
+{
+    public void Info(string m) { sink.Add("INFO " + m); log.LogInformation("script: {M}", m); }
+    public void Warn(string m) { sink.Add("WARN " + m); log.LogWarning("script: {M}", m); }
+    public void Error(string m) { sink.Add("ERROR " + m); log.LogError("script: {M}", m); }
+    public void Debug(string m) { sink.Add("DEBUG " + m); log.LogDebug("script: {M}", m); }
+}
+
+public sealed class ScriptUtil
+{
+    public string Uuid() => Guid.NewGuid().ToString();
+    public string Now(string? format) => DateTime.UtcNow.ToString(string.IsNullOrEmpty(format) ? "yyyy-MM-ddTHH:mm:ss" : format);
+    public string Base64Encode(string s) => Convert.ToBase64String(Encoding.UTF8.GetBytes(s));
+    public string Base64Decode(string s) => Encoding.UTF8.GetString(Convert.FromBase64String(s));
+}
+
+public sealed class ScriptContext
+{
+    public string Msg { get; set; } = "";
+    public Dictionary<string, object?> ChannelMap { get; init; } = new();
+    public Dictionary<string, object?> SourceMap { get; init; } = new();
+    public IDictionary<string, object?> GlobalMap { get; init; } = new ConcurrentDictionary<string, object?>();
+    public List<string> Logs { get; } = new();
+}
+
+/// <summary>Globals available to C# scripts (lower-case names mirror the JavaScript API).</summary>
+public sealed class CsGlobals
+{
+    public string msg = "";
+    public MapShim channelMap = null!;
+    public MapShim globalMap = null!;
+    public MapShim sourceMap = null!;
+    public ScriptLogger logger = null!;
+    public ScriptUtil util = new();
+}
+
+public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> log)
+{
+    private readonly ConcurrentDictionary<string, Script<object>> _csCache = new();
+
+    private const string Prelude = """
+        var channelMap = { get: function(k){ return __cm.Get(k); }, put: function(k,v){ __cm.Put(k,v); }, containsKey: function(k){ return __cm.Contains(k); } };
+        var globalMap  = { get: function(k){ return __gm.Get(k); }, put: function(k,v){ __gm.Put(k,v); }, containsKey: function(k){ return __gm.Contains(k); } };
+        var sourceMap  = { get: function(k){ return __sm.Get(k); }, containsKey: function(k){ return __sm.Contains(k); } };
+        var $c = function(k,v){ if (arguments.length > 1) { __cm.Put(k,v); return; } return __cm.Get(k); };
+        var $g = function(k,v){ if (arguments.length > 1) { __gm.Put(k,v); return; } return __gm.Get(k); };
+        var $s = function(k){ return __sm.Get(k); };
+        var logger = { info: function(m){ __log.Info(String(m)); }, warn: function(m){ __log.Warn(String(m)); },
+                       error: function(m){ __log.Error(String(m)); }, debug: function(m){ __log.Debug(String(m)); } };
+        function uuid(){ return __util.Uuid(); }
+        var DateUtil = { now: function(f){ return __util.Now(f); } };
+        var Base64 = { encode: function(s){ return __util.Base64Encode(s); }, decode: function(s){ return __util.Base64Decode(s); } };
+        """;
+
+    /// <summary>Runs a transformer or preprocessor. Returns the new message text.</summary>
+    public async Task<string> TransformAsync(ScriptConfig script, ScriptContext ctx, CancellationToken ct)
+    {
+        var result = await ExecuteAsync(script, ctx, filter: false, ct);
+        return result switch
+        {
+            null => ctx.Msg,
+            string s => s,
+            _ => JsonSerializer.Serialize(result)
+        };
+    }
+
+    /// <summary>Returns true when the message should continue, false when it is filtered out.</summary>
+    public async Task<bool> FilterAsync(ScriptConfig script, ScriptContext ctx, CancellationToken ct)
+    {
+        var result = await ExecuteAsync(script, ctx, filter: true, ct);
+        return result switch
+        {
+            null => true,
+            bool b => b,
+            string s => !(s.Equals("false", StringComparison.OrdinalIgnoreCase) || s == "0" || s == ""),
+            double d => d != 0,
+            _ => true
+        };
+    }
+
+    private Task<object?> ExecuteAsync(ScriptConfig script, ScriptContext ctx, bool filter, CancellationToken ct)
+    {
+        if (!script.Enabled || string.IsNullOrWhiteSpace(script.Code)) return Task.FromResult<object?>(null);
+        return script.Language.ToLowerInvariant() switch
+        {
+            "javascript" or "js" => Task.FromResult(RunJs(script.Code, ctx, filter, ct)),
+            "csharp" or "c#" or "cs" => RunCSharpAsync(script.Code, ctx, ct),
+            _ => throw new ScriptException($"Unsupported script language '{script.Language}'.")
+        };
+    }
+
+    private object? RunJs(string code, ScriptContext ctx, bool filter, CancellationToken ct)
+    {
+        try
+        {
+            var logger = new ScriptLogger(ctx.Logs, log);
+            var engine = new Jint.Engine(o =>
+            {
+                o.TimeoutInterval(TimeSpan.FromSeconds(options.ScriptTimeoutSeconds));
+                o.LimitMemory(64L * 1024 * 1024);
+                o.LimitRecursion(256);
+                o.CancellationToken(ct);
+            });
+            engine.SetValue("__cm", new MapShim(ctx.ChannelMap));
+            engine.SetValue("__gm", new MapShim(ctx.GlobalMap));
+            engine.SetValue("__sm", new MapShim(ctx.SourceMap));
+            engine.SetValue("__log", logger);
+            engine.SetValue("__util", new ScriptUtil());
+            engine.SetValue("__input", ctx.Msg);
+            engine.Execute(Prelude);
+
+            var defaultUndefined = filter ? "true" : "msg";
+            var wrapped = "(function(msg){ var r = (function(){\n" + code + "\n})(); if (r === undefined) r = " + defaultUndefined +
+                          "; var t = typeof r; return { t: t, v: (t === 'object' && r !== null) ? JSON.stringify(r) : r }; })(__input)";
+            var res = engine.Evaluate(wrapped).AsObject();
+            var v = res.Get("v");
+            if (v.IsNull() || v.IsUndefined()) return null;
+            var value = v.ToObject();
+            if (!filter && value is string s) ctx.Msg = s;
+            return value;
+        }
+        catch (Jint.Runtime.JavaScriptException ex)
+        {
+            throw new ScriptException($"JavaScript error: {ex.Message} (line {ex.Location.Start.Line - 1})", ex);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new ScriptException($"Script exceeded {options.ScriptTimeoutSeconds}s time limit.", ex);
+        }
+        catch (Jint.Runtime.ExecutionCanceledException ex)
+        {
+            throw new ScriptException("Script was cancelled.", ex);
+        }
+        catch (Jint.Runtime.MemoryLimitExceededException ex)
+        {
+            throw new ScriptException("Script exceeded the memory limit.", ex);
+        }
+        catch (Jint.Runtime.RecursionDepthOverflowException ex)
+        {
+            throw new ScriptException("Script exceeded the recursion limit.", ex);
+        }
+        catch (Jint.Runtime.StatementsCountOverflowException ex)
+        {
+            throw new ScriptException("Script exceeded the statement limit.", ex);
+        }
+        catch (Exception ex) when (ex is not ScriptException && ex is not OperationCanceledException)
+        {
+            throw new ScriptException($"JavaScript error: {ex.Message}", ex);
+        }
+    }
+
+    private static readonly string[] CsImports =
+        ["System", "System.Linq", "System.Text", "System.Collections.Generic", "System.Text.Json", "System.Text.RegularExpressions", "System.Xml.Linq", "System.Globalization"];
+
+    private async Task<object?> RunCSharpAsync(string code, ScriptContext ctx, CancellationToken ct)
+    {
+        if (!options.AllowCSharpScripts) throw new ScriptException("C# scripts are disabled on this server.");
+        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(code)));
+        Script<object> script;
+        try
+        {
+            script = _csCache.GetOrAdd(key, _ =>
+            {
+                var opts = ScriptOptions.Default
+                    .WithReferences(
+                        typeof(object).Assembly, typeof(Enumerable).Assembly, typeof(JsonSerializer).Assembly,
+                        typeof(System.Text.RegularExpressions.Regex).Assembly, typeof(System.Xml.Linq.XDocument).Assembly,
+                        typeof(CsGlobals).Assembly, typeof(List<>).Assembly, Assembly.Load("System.Runtime"),
+                        Assembly.Load("System.Collections"), Assembly.Load("System.Linq"))
+                    .WithImports(CsImports);
+                var s = CSharpScript.Create<object>(code, opts, typeof(CsGlobals));
+                var errors = s.Compile().Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).Select(d => d.ToString()).ToList();
+                if (errors.Count > 0) throw new ScriptException("C# compile error: " + string.Join("; ", errors.Take(5)));
+                return s;
+            });
+        }
+        catch (ScriptException) { throw; }
+        catch (Exception ex) { throw new ScriptException("C# compile error: " + ex.Message, ex); }
+
+        var globals = new CsGlobals
+        {
+            msg = ctx.Msg,
+            channelMap = new MapShim(ctx.ChannelMap),
+            globalMap = new MapShim(ctx.GlobalMap),
+            sourceMap = new MapShim(ctx.SourceMap),
+            logger = new ScriptLogger(ctx.Logs, log)
+        };
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(options.ScriptTimeoutSeconds));
+            var state = await script.RunAsync(globals, cts.Token);
+            ctx.Msg = globals.msg;
+            return state.ReturnValue;
+        }
+        catch (OperationCanceledException ex)
+        {
+            throw new ScriptException($"Script exceeded {options.ScriptTimeoutSeconds}s time limit.", ex);
+        }
+        catch (Exception ex) when (ex is not ScriptException)
+        {
+            throw new ScriptException($"C# runtime error: {ex.Message}", ex);
+        }
+    }
+}

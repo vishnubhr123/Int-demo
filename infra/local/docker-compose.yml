@@ -18,16 +18,9 @@ services:
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-  minio:
-    image: minio/minio
-    command: server /data --console-address ":9001"
-    environment: { MINIO_ROOT_USER: nexbridge, MINIO_ROOT_PASSWORD: nexbridge_dev }
-    ports: ["9000:9000", "9001:9001"]
-    volumes: [miniodata:/data]
   sftp:
     image: atmoz/sftp
     command: partner1:partner1pw:1001:100:upload
     ports: ["2222:22"]
 volumes:
   pgdata:
-  miniodata:

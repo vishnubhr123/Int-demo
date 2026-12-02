@@ -480,3 +480,9 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+src/Engine.Api/wwwroot/
+web/admin-console/node_modules/
+web/admin-console/dist/
+**/data/
+*.log

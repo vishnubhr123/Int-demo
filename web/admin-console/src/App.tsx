@@ -1,122 +1,77 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router-dom'
+import { api } from './api'
+import { AuthProvider, useAuth } from './auth'
+import { AuditLog, Tenants, Users } from './pages/Admin'
+import { ChannelEditor } from './pages/ChannelEditor'
+import { Channels } from './pages/Channels'
+import { Dashboard } from './pages/Dashboard'
+import { ChangePassword, Login } from './pages/Login'
+import { Messages } from './pages/Messages'
+import { useAsync } from './ui'
 
-function App() {
-  const [count, setCount] = useState(0)
-
+function TenantSwitcher() {
+  const { me, tenantOverride, setTenantOverride } = useAuth()
+  const { data } = useAsync(() => (me?.role === 'SuperAdmin' ? api<{ id: string; name: string }[]>('/api/tenants') : Promise.resolve([])), [me?.role])
+  if (me?.role !== 'SuperAdmin' || !data) return null
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
-
-      <div className="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
+    <select value={tenantOverride ?? ''} onChange={e => { setTenantOverride(e.target.value || null); location.reload() }} aria-label="Working tenant" className="tenant-select">
+      <option value="">My tenant ({me.tenantName})</option>
+      {data.filter(t => t.id !== me.tenantId).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+    </select>
   )
 }
 
-export default App
+function Shell() {
+  const { me, logout, can } = useAuth()
+  return (
+    <div className="shell">
+      <aside>
+        <div className="brand">NexBridge</div>
+        <nav>
+          <NavLink to="/" end>Dashboard</NavLink>
+          <NavLink to="/channels">Channels</NavLink>
+          <NavLink to="/messages">Messages</NavLink>
+          {can('Admin') && <NavLink to="/users">Users</NavLink>}
+          {can('Admin') && <NavLink to="/audit">Audit log</NavLink>}
+          {can('Super') && <NavLink to="/tenants">Tenants</NavLink>}
+        </nav>
+        <div className="who">
+          <TenantSwitcher />
+          <div className="small">{me?.displayName || me?.email}</div>
+          <div className="small muted">{me?.role} · {me?.tenantName}</div>
+          <button onClick={logout}>Sign out</button>
+        </div>
+      </aside>
+      <main>
+        <Routes>
+          <Route path="/" element={<Dashboard />} />
+          <Route path="/channels" element={<Channels />} />
+          <Route path="/channels/:id" element={<ChannelEditor />} />
+          <Route path="/messages" element={<Messages />} />
+          {can('Admin') && <Route path="/users" element={<Users />} />}
+          {can('Admin') && <Route path="/audit" element={<AuditLog />} />}
+          {can('Super') && <Route path="/tenants" element={<Tenants />} />}
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </main>
+    </div>
+  )
+}
+
+function Gate() {
+  const { me, loading } = useAuth()
+  if (loading) return <p className="muted pad">Loading…</p>
+  if (!me) return <Login />
+  if (me.mustChangePassword) return <ChangePassword />
+  return <Shell />
+}
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <AuthProvider>
+        <Gate />
+      </AuthProvider>
+    </BrowserRouter>
+  )
+}

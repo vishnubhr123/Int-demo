@@ -1,0 +1,427 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Confluent.Kafka;
+using Engine.Core;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+
+namespace Engine.Runtime.Connectors;
+
+/// <summary>Passive source. The API endpoint POST /ingest/{channelId} hands messages to it.</summary>
+public sealed class HttpSource(ConnectorContext ctx) : ISourceConnector
+{
+    private MessageSink? _sink;
+    public Task StartAsync(MessageSink sink, CancellationToken ct) { _sink = sink; return Task.CompletedTask; }
+
+    public bool CheckKey(string? presented)
+    {
+        var expected = ctx.Config.Get("apiKey");
+        if (string.IsNullOrEmpty(expected) || string.IsNullOrEmpty(presented)) return false;
+        var a = SHA256.HashData(Encoding.UTF8.GetBytes(expected));
+        var b = SHA256.HashData(Encoding.UTF8.GetBytes(presented));
+        return CryptographicOperations.FixedTimeEquals(a, b);
+    }
+
+    public Task<SinkResult> ReceiveAsync(InboundMessage m, CancellationToken ct)
+        => _sink is null ? throw new InvalidOperationException("Channel is not started.") : _sink(m, ct);
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+public sealed class HttpDestination : IDestinationConnector
+{
+    private readonly ConnectorContext _ctx;
+    private readonly HttpClient _http;
+
+    public HttpDestination(ConnectorContext ctx)
+    {
+        _ctx = ctx;
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            ConnectTimeout = TimeSpan.FromSeconds(15),
+            ConnectCallback = async (context, ct) =>
+            {
+                var host = context.DnsEndPoint.Host;
+                await NetworkGuard.EnsureAllowedAsync(host, ctx.Options, ct);
+                var addrs = await Dns.GetHostAddressesAsync(host, ct);
+                var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+                try
+                {
+                    await socket.ConnectAsync(addrs, context.DnsEndPoint.Port, ct);
+                    return new NetworkStream(socket, ownsSocket: true);
+                }
+                catch { socket.Dispose(); throw; }
+            }
+        };
+        _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(ctx.Config.GetInt("timeoutSeconds", 30)) };
+    }
+
+    public async Task SendAsync(OutboundMessage m, CancellationToken ct)
+    {
+        var cfg = _ctx.Config;
+        var url = Templates.Render(cfg.Require("url"), m, _ctx.ChannelName);
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https"))
+            throw new ArgumentException("Destination url must be an absolute http(s) URL.");
+        using var req = new HttpRequestMessage(new HttpMethod(cfg.Get("method", "POST").ToUpperInvariant()), uri);
+        var contentType = cfg.Get("contentType", "text/plain");
+        req.Content = new StringContent(m.Content, Encoding.UTF8);
+        req.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(contentType);
+        foreach (var line in cfg.Get("headers").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var i = line.IndexOf(':');
+            if (i > 0) req.Headers.TryAddWithoutValidation(line[..i].Trim(), Templates.Render(line[(i + 1)..].Trim(), m, _ctx.ChannelName));
+        }
+        switch (cfg.Get("authType", "none").ToLowerInvariant())
+        {
+            case "basic":
+                req.Headers.Authorization = new AuthenticationHeaderValue("Basic",
+                    Convert.ToBase64String(Encoding.UTF8.GetBytes($"{cfg.Get("username")}:{cfg.Get("password")}")));
+                break;
+            case "bearer":
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.Get("token"));
+                break;
+        }
+        using var resp = await _http.SendAsync(req, ct);
+        if (!resp.IsSuccessStatusCode)
+        {
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            throw new HttpRequestException($"HTTP {(int)resp.StatusCode} from destination: {(body.Length > 300 ? body[..300] : body)}");
+        }
+    }
+
+    public ValueTask DisposeAsync() { _http.Dispose(); return ValueTask.CompletedTask; }
+}
+
+public static class Mllp
+{
+    public const byte StartBlock = 0x0B, EndBlock = 0x1C, CarriageReturn = 0x0D;
+
+    public static async Task<string?> ReadFrameAsync(NetworkStream s, int maxBytes, CancellationToken ct)
+    {
+        var buf = new byte[4096];
+        var ms = new MemoryStream();
+        var started = false;
+        while (true)
+        {
+            var n = await s.ReadAsync(buf, ct);
+            if (n == 0) return null;
+            for (var i = 0; i < n; i++)
+            {
+                var b = buf[i];
+                if (!started) { if (b == StartBlock) started = true; continue; }
+                if (b == EndBlock) { return Encoding.UTF8.GetString(ms.ToArray()); }
+                if (b == CarriageReturn && ms.Length > 0 && i > 0 && buf[i - 1] == EndBlock) continue;
+                ms.WriteByte(b);
+                if (ms.Length > maxBytes) throw new InvalidDataException("MLLP frame too large.");
+            }
+        }
+    }
+
+    public static async Task WriteFrameAsync(NetworkStream s, string message, CancellationToken ct)
+    {
+        var body = Encoding.UTF8.GetBytes(message);
+        var frame = new byte[body.Length + 3];
+        frame[0] = StartBlock;
+        Buffer.BlockCopy(body, 0, frame, 1, body.Length);
+        frame[^2] = EndBlock;
+        frame[^1] = CarriageReturn;
+        await s.WriteAsync(frame, ct);
+        await s.FlushAsync(ct);
+    }
+
+    public static string BuildAck(string msg, string code, string? text)
+    {
+        var first = msg.Replace("\r\n", "\r").Replace('\n', '\r').Split('\r')[0];
+        var sep = first.Length > 3 && first.StartsWith("MSH") ? first[3] : '|';
+        var f = first.Split(sep);
+        string F(int i) => i < f.Length ? f[i] : "";
+        var version = F(11) is { Length: > 0 } v ? v : "2.5";
+        var ts = DateTime.UtcNow.ToString("yyyyMMddHHmmss");
+        var s = sep.ToString();
+        return $"MSH{s}^~\\&{s}{F(5)}{s}{F(6)}{s}{F(3)}{s}{F(4)}{s}{ts}{s}{s}ACK{s}{Guid.NewGuid():N}{s}P{s}{version}\r" +
+               $"MSA{s}{code}{s}{F(9)}{s}{text}\r";
+    }
+
+    public static string AckCode(string ack)
+    {
+        foreach (var seg in ack.Replace("\r\n", "\r").Replace('\n', '\r').Split('\r'))
+            if (seg.StartsWith("MSA")) { var p = seg.Split(seg.Length > 3 ? seg[3] : '|'); return p.Length > 1 ? p[1] : ""; }
+        return "";
+    }
+}
+
+public sealed class MllpSource(ConnectorContext ctx) : ISourceConnector
+{
+    private TcpListener? _listener;
+    private CancellationTokenSource? _cts;
+    private Task? _accept;
+
+    public Task StartAsync(MessageSink sink, CancellationToken ct)
+    {
+        var cfg = ctx.Config;
+        var bind = IPAddress.Parse(cfg.Get("bindAddress", "0.0.0.0"));
+        _listener = new TcpListener(bind, cfg.GetInt("port", 6661));
+        _listener.Start();
+        _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var token = _cts.Token;
+        _accept = Task.Run(async () =>
+        {
+            while (!token.IsCancellationRequested)
+            {
+                TcpClient client;
+                try { client = await _listener.AcceptTcpClientAsync(token); }
+                catch (OperationCanceledException) { break; }
+                catch (Exception ex) { ctx.Logger.LogWarning(ex, "MLLP accept failed"); continue; }
+                _ = Task.Run(() => HandleAsync(client, sink, token), token);
+            }
+        }, token);
+        return Task.CompletedTask;
+    }
+
+    private async Task HandleAsync(TcpClient client, MessageSink sink, CancellationToken ct)
+    {
+        using (client)
+        {
+            try
+            {
+                var remote = client.Client.RemoteEndPoint?.ToString() ?? "";
+                var stream = client.GetStream();
+                while (!ct.IsCancellationRequested)
+                {
+                    var frame = await Mllp.ReadFrameAsync(stream, ctx.Options.MaxMessageBytes, ct);
+                    if (frame is null) break;
+                    string ack;
+                    try
+                    {
+                        var res = await sink(new InboundMessage(frame, new Dictionary<string, string> { ["remoteAddress"] = remote, ["source"] = "mllp" }), ct);
+                        ack = res.Failed ? Mllp.BuildAck(frame, "AE", "Processing error") : Mllp.BuildAck(frame, "AA", null);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        ctx.Logger.LogError(ex, "MLLP processing failed");
+                        ack = Mllp.BuildAck(frame, "AR", "Internal error");
+                    }
+                    await Mllp.WriteFrameAsync(stream, ack, ct);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { ctx.Logger.LogDebug(ex, "MLLP connection ended"); }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _cts?.Cancel();
+        _listener?.Stop();
+        if (_accept is not null) { try { await _accept; } catch { /* stopping */ } }
+        _cts?.Dispose();
+    }
+}
+
+public sealed class MllpDestination(ConnectorContext ctx) : IDestinationConnector
+{
+    public async Task SendAsync(OutboundMessage m, CancellationToken ct)
+    {
+        var cfg = ctx.Config;
+        var host = cfg.Require("host");
+        await NetworkGuard.EnsureAllowedAsync(host, ctx.Options, ct);
+        using var client = new TcpClient();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(cfg.GetInt("timeoutSeconds", 30)));
+        await client.ConnectAsync(host, cfg.GetInt("port", 2575), timeout.Token);
+        var stream = client.GetStream();
+        await Mllp.WriteFrameAsync(stream, m.Content.Replace("\r\n", "\r").Replace('\n', '\r'), timeout.Token);
+        if (!cfg.GetBool("waitForAck", true)) return;
+        var ack = await Mllp.ReadFrameAsync(stream, 1024 * 1024, timeout.Token) ?? throw new IOException("Connection closed before ACK.");
+        var code = Mllp.AckCode(ack);
+        if (code is not ("AA" or "CA")) throw new IOException($"Receiver rejected message with ACK code '{code}'.");
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+internal static class KafkaCfg
+{
+    public static T Apply<T>(T c, ConnectorConfig cfg) where T : ClientConfig
+    {
+        c.BootstrapServers = cfg.Require("bootstrapServers");
+        var user = cfg.Get("username");
+        if (!string.IsNullOrEmpty(user))
+        {
+            c.SecurityProtocol = SecurityProtocol.SaslSsl;
+            c.SaslMechanism = SaslMechanism.Plain;
+            c.SaslUsername = user;
+            c.SaslPassword = cfg.Get("password");
+        }
+        return c;
+    }
+}
+
+public sealed class KafkaSource(ConnectorContext ctx) : ISourceConnector
+{
+    private CancellationTokenSource? _cts;
+    private Task? _loop;
+
+    public Task StartAsync(MessageSink sink, CancellationToken ct)
+    {
+        var cfg = ctx.Config;
+        var topic = cfg.Require("topic");
+        var conf = KafkaCfg.Apply(new ConsumerConfig
+        {
+            GroupId = cfg.Get("groupId", $"nexbridge-{ctx.ChannelId:N}"),
+            EnableAutoCommit = false,
+            AutoOffsetReset = cfg.Get("offsetReset", "earliest").Equals("latest", StringComparison.OrdinalIgnoreCase) ? AutoOffsetReset.Latest : AutoOffsetReset.Earliest
+        }, cfg);
+        _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var token = _cts.Token;
+        _loop = Task.Run(async () =>
+        {
+            using var consumer = new ConsumerBuilder<string, string>(conf).Build();
+            consumer.Subscribe(topic);
+            try
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    ConsumeResult<string, string>? r = null;
+                    try
+                    {
+                        r = consumer.Consume(TimeSpan.FromSeconds(1));
+                        if (r?.Message is null) continue;
+                        var map = new Dictionary<string, string>
+                        {
+                            ["source"] = "kafka", ["topic"] = r.Topic, ["partition"] = r.Partition.Value.ToString(),
+                            ["offset"] = r.Offset.Value.ToString(), ["key"] = r.Message.Key ?? ""
+                        };
+                        await sink(new InboundMessage(r.Message.Value ?? "", map, r.Message.Key), token);
+                        consumer.Commit(r);
+                    }
+                    catch (OperationCanceledException) { break; }
+                    catch (Exception ex)
+                    {
+                        ctx.Logger.LogWarning(ex, "Kafka consume failed, will retry");
+                        if (r is not null) { try { consumer.Seek(r.TopicPartitionOffset); } catch { /* ignore */ } }
+                        try { await Task.Delay(TimeSpan.FromSeconds(5), token); } catch (OperationCanceledException) { break; }
+                    }
+                }
+            }
+            finally { consumer.Close(); }
+        }, token);
+        return Task.CompletedTask;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _cts?.Cancel();
+        if (_loop is not null) { try { await _loop; } catch { /* stopping */ } }
+        _cts?.Dispose();
+    }
+}
+
+public sealed class KafkaDestination : IDestinationConnector
+{
+    private readonly ConnectorContext _ctx;
+    private readonly IProducer<string, string> _producer;
+
+    public KafkaDestination(ConnectorContext ctx)
+    {
+        _ctx = ctx;
+        var conf = KafkaCfg.Apply(new ProducerConfig { Acks = Acks.All, EnableIdempotence = true, MessageTimeoutMs = 30000 }, ctx.Config);
+        _producer = new ProducerBuilder<string, string>(conf).Build();
+    }
+
+    public async Task SendAsync(OutboundMessage m, CancellationToken ct)
+    {
+        var topic = Templates.Render(_ctx.Config.Require("topic"), m, _ctx.ChannelName);
+        var key = Templates.Render(_ctx.Config.Get("key", "{{messageId}}"), m, _ctx.ChannelName);
+        await _producer.ProduceAsync(topic, new Message<string, string> { Key = key, Value = m.Content }, ct);
+    }
+
+    public ValueTask DisposeAsync() { _producer.Flush(TimeSpan.FromSeconds(5)); _producer.Dispose(); return ValueTask.CompletedTask; }
+}
+
+internal static class DbGuard
+{
+    public static async Task EnsureAsync(string connectionString, EngineOptions o, CancellationToken ct)
+    {
+        var b = new NpgsqlConnectionStringBuilder(connectionString);
+        foreach (var host in (b.Host ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            await NetworkGuard.EnsureAllowedAsync(host, o, ct);
+    }
+}
+
+public sealed class DbSource(ConnectorContext ctx) : PollingSource(ctx)
+{
+    protected override async Task PollAsync(MessageSink sink, CancellationToken ct)
+    {
+        var cfg = Ctx.Config;
+        var cs = cfg.Require("connectionString");
+        await DbGuard.EnsureAsync(cs, Ctx.Options, ct);
+        await using var conn = new NpgsqlConnection(cs);
+        await conn.OpenAsync(ct);
+        var rows = new List<Dictionary<string, object?>>();
+        await using (var cmd = new NpgsqlCommand(cfg.Require("query"), conn) { CommandTimeout = 60 })
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
+        {
+            while (await r.ReadAsync(ct) && rows.Count < 500)
+            {
+                var row = new Dictionary<string, object?>();
+                for (var i = 0; i < r.FieldCount; i++) row[r.GetName(i)] = r.IsDBNull(i) ? null : r.GetValue(i);
+                rows.Add(row);
+            }
+        }
+        var update = cfg.Get("updateStatement");
+        foreach (var row in rows)
+        {
+            var res = await sink(new InboundMessage(JsonSerializer.Serialize(row), new Dictionary<string, string> { ["source"] = "db" }), ct);
+            if (string.IsNullOrWhiteSpace(update)) continue;
+            await using var up = new NpgsqlCommand(update, conn);
+            foreach (var (k, v) in row)
+                if (update.Contains("@" + k, StringComparison.OrdinalIgnoreCase)) up.Parameters.AddWithValue(k, v ?? DBNull.Value);
+            await up.ExecuteNonQueryAsync(ct);
+        }
+    }
+}
+
+public sealed class DbDestination(ConnectorContext ctx) : IDestinationConnector
+{
+    public async Task SendAsync(OutboundMessage m, CancellationToken ct)
+    {
+        var cfg = ctx.Config;
+        var cs = cfg.Require("connectionString");
+        var sql = cfg.Require("statement");
+        await DbGuard.EnsureAsync(cs, ctx.Options, ct);
+        await using var conn = new NpgsqlConnection(cs);
+        await conn.OpenAsync(ct);
+        await using var cmd = new NpgsqlCommand(sql, conn) { CommandTimeout = 60 };
+        void Add(string name, object? v) { if (sql.Contains("@" + name, StringComparison.OrdinalIgnoreCase)) cmd.Parameters.AddWithValue(name, v ?? DBNull.Value); }
+        Add("msg", m.Content);
+        Add("messageId", m.MessageId);
+        Add("channel", ctx.ChannelName);
+        foreach (var (k, v) in m.ChannelMap) Add("map_" + k, v);
+        foreach (var (k, v) in m.SourceMap) Add("source_" + k, v);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+public sealed class ChannelDestination(ConnectorContext ctx) : IDestinationConnector
+{
+    public async Task SendAsync(OutboundMessage m, CancellationToken ct)
+    {
+        var target = ctx.Config.Require("targetChannel");
+        var map = new Dictionary<string, string>
+        {
+            ["source"] = "channel", ["sourceChannel"] = ctx.ChannelName, ["sourceMessageId"] = m.MessageId.ToString()
+        };
+        var res = await ctx.Router.SubmitAsync(ctx.TenantId, target, new InboundMessage(m.Content, map, m.MessageId.ToString()), ct);
+        if (res.Failed) throw new InvalidOperationException($"Target channel '{target}' failed: {res.Error}");
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}

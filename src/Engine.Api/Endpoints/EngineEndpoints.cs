@@ -1,0 +1,259 @@
+using System.Text;
+using Engine.Api.Auth;
+using Engine.Core;
+using Engine.Data;
+using Engine.Runtime.Connectors;
+using Engine.Runtime.Engine;
+using Engine.Runtime.Scripting;
+using Npgsql;
+
+namespace Engine.Api.Endpoints;
+
+public sealed record SaveChannelRequest(string Name, string? Description, ChannelConfig Config);
+public sealed record TestScriptRequest(string Language, string Kind, string Code, string Input, Dictionary<string, string>? SourceMap);
+
+public static class EngineEndpoints
+{
+    public static void Map(WebApplication app)
+    {
+        app.MapGet("/api/connectors", () => Results.Ok(ConnectorCatalog.All)).RequireAuthorization(Policies.Viewer);
+
+        var cg = app.MapGroup("/api/channels").RequireAuthorization(Policies.Viewer);
+
+        cg.MapGet("", async (HttpContext http, ChannelRepo repo, EngineManager engine) =>
+            Results.Ok((await repo.ListAsync(http.TenantId())).Select(r => ToDto(r, engine, includeConfig: false))));
+
+        cg.MapGet("/{id:guid}", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine) =>
+            await repo.GetAsync(http.TenantId(), id) is { } r ? Results.Ok(ToDto(r, engine, true)) : Results.NotFound());
+
+        cg.MapPost("", async (SaveChannelRequest req, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit) =>
+        {
+            if (Validate(req, http, null) is { } bad) return bad;
+            var tid = http.TenantId();
+            try
+            {
+                var row = await repo.CreateAsync(tid, req.Name.Trim(), req.Description ?? "", req.Config, http.Email());
+                await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.created", "channel", row.Id.ToString(), new { row.Name }, http.Ip());
+                return Results.Created($"/api/channels/{row.Id}", ToDto(row, engine, true));
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+            {
+                return Results.Conflict(new { error = "A channel with this name already exists." });
+            }
+        }).RequireAuthorization(Policies.Editor);
+
+        cg.MapPut("/{id:guid}", async (Guid id, SaveChannelRequest req, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit) =>
+        {
+            var tid = http.TenantId();
+            var existing = await repo.GetAsync(tid, id);
+            if (existing is null) return Results.NotFound();
+            SecretMasker.RestoreMasked(req.Config, existing.ParseConfig());
+            if (Validate(req, http, existing.ParseConfig()) is { } bad) return bad;
+            ChannelRow? row;
+            try { row = await repo.UpdateAsync(tid, id, req.Name.Trim(), req.Description ?? "", req.Config, http.Email()); }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+            {
+                return Results.Conflict(new { error = "A channel with this name already exists." });
+            }
+            if (row is null) return Results.NotFound();
+            string? deployError = null;
+            if (row.Enabled)
+            {
+                try { await engine.DeployAsync(row); } catch (Exception ex) { deployError = ex.Message; }
+            }
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.updated", "channel", id.ToString(), new { row.Name, row.Revision }, http.Ip());
+            return Results.Ok(new { channel = ToDto(row, engine, true), deployError });
+        }).RequireAuthorization(Policies.Editor);
+
+        cg.MapDelete("/{id:guid}", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit) =>
+        {
+            var tid = http.TenantId();
+            await engine.UndeployAsync(id);
+            if (!await repo.DeleteAsync(tid, id)) return Results.NotFound();
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.deleted", "channel", id.ToString(), null, http.Ip());
+            return Results.NoContent();
+        }).RequireAuthorization(Policies.Admin);
+
+        cg.MapPost("/{id:guid}/deploy", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit) =>
+        {
+            var tid = http.TenantId();
+            var row = await repo.GetAsync(tid, id);
+            if (row is null) return Results.NotFound();
+            try { await engine.DeployAsync(row); }
+            catch (Exception ex) { return Results.Json(new { error = "Deploy failed: " + ex.Message }, statusCode: 422); }
+            await repo.SetEnabledAsync(tid, id, true);
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.deployed", "channel", id.ToString(), null, http.Ip());
+            return Results.Ok(engine.StateOf(id));
+        }).RequireAuthorization(Policies.Editor);
+
+        cg.MapPost("/{id:guid}/undeploy", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit) =>
+        {
+            var tid = http.TenantId();
+            if (await repo.GetAsync(tid, id) is null) return Results.NotFound();
+            await engine.UndeployAsync(id);
+            await repo.SetEnabledAsync(tid, id, false);
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.undeployed", "channel", id.ToString(), null, http.Ip());
+            return Results.Ok(engine.StateOf(id));
+        }).RequireAuthorization(Policies.Editor);
+
+        cg.MapGet("/{id:guid}/versions", async (Guid id, HttpContext http, ChannelRepo repo) =>
+            Results.Ok((await repo.VersionsAsync(http.TenantId(), id)).Select(v =>
+                new { v.Revision, v.ChangedBy, v.ChangedAt, config = SecretMasker.MaskCopy(ChannelConfig.FromJson(v.Config)) })));
+
+        // ---- messages ----
+        var mg = app.MapGroup("/api/messages").RequireAuthorization(Policies.Viewer);
+
+        mg.MapGet("", async (HttpContext http, MessageRepo repo, Guid? channelId, string? status, string? q, DateTime? from, DateTime? to, int? limit, int? offset) =>
+        {
+            var (items, total) = await repo.SearchAsync(http.TenantId(), new MessageQuery
+            {
+                ChannelId = channelId, Status = status, Text = q, From = from?.ToUniversalTime(), To = to?.ToUniversalTime(),
+                Limit = limit ?? 50, Offset = offset ?? 0
+            });
+            return Results.Ok(new { total, items });
+        });
+
+        mg.MapGet("/{id:guid}", async (Guid id, HttpContext http, MessageRepo repo, AuditRepo audit) =>
+        {
+            var tid = http.TenantId();
+            var (m, content, dests) = await repo.GetAsync(tid, id);
+            if (m is null) return Results.NotFound();
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "message.viewed", "message", id.ToString(), null, http.Ip());
+            return Results.Ok(new
+            {
+                message = m,
+                raw = content.GetValueOrDefault("raw"),
+                transformed = content.GetValueOrDefault("transformed"),
+                destinations = dests
+            });
+        });
+
+        mg.MapPost("/{id:guid}/reprocess", async (Guid id, HttpContext http, MessageRepo repo, EngineManager engine, AuditRepo audit, CancellationToken ct) =>
+        {
+            var tid = http.TenantId();
+            var (m, content, _) = await repo.GetAsync(tid, id);
+            if (m is null) return Results.NotFound();
+            var rt = engine.Get(m.ChannelId);
+            if (rt is null) return Results.Conflict(new { error = "Channel is not deployed." });
+            var src = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(m.SourceMap) ?? new();
+            var res = await rt.ReceiveAsync(new InboundMessage(content.GetValueOrDefault("raw") ?? "", src, m.CorrelationId), id, ct);
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "message.reprocessed", "message", id.ToString(), new { newMessageId = res.MessageId }, http.Ip());
+            return Results.Ok(res);
+        }).RequireAuthorization(Policies.Editor);
+
+        mg.MapPost("/{id:guid}/destinations/{destId:guid}/resend", async (Guid id, Guid destId, HttpContext http, MessageRepo repo, AuditRepo audit) =>
+        {
+            var tid = http.TenantId();
+            if (!await repo.RequeueDestinationAsync(tid, id, destId)) return Results.NotFound();
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "message.resent", "message", id.ToString(), new { destId }, http.Ip());
+            return Results.Accepted();
+        }).RequireAuthorization(Policies.Editor);
+
+        // ---- dashboard ----
+        app.MapGet("/api/dashboard", async (HttpContext http, ChannelRepo channels, MessageRepo messages, EngineManager engine, int? hours) =>
+        {
+            var tid = http.TenantId();
+            var since = DateTime.UtcNow.AddHours(-Math.Clamp(hours ?? 24, 1, 720));
+            var counts = await messages.CountsAsync(tid, since);
+            var rows = await channels.ListAsync(tid);
+            var list = rows.Select(r =>
+            {
+                long Of(string s) => counts.GetValueOrDefault((r.Id, s));
+                var st = engine.StateOf(r.Id);
+                return new
+                {
+                    id = r.Id, name = r.Name, enabled = r.Enabled, state = st.State, error = st.Error,
+                    received = counts.Where(c => c.Key.ChannelId == r.Id).Sum(c => c.Value),
+                    sent = Of("SENT"), queued = Of("QUEUED"), filtered = Of("FILTERED"), errors = Of("ERROR")
+                };
+            }).ToList();
+            return Results.Ok(new
+            {
+                since,
+                totals = new
+                {
+                    channels = list.Count,
+                    deployed = list.Count(c => c.state == "DEPLOYED"),
+                    received = list.Sum(c => c.received), sent = list.Sum(c => c.sent),
+                    queued = list.Sum(c => c.queued), errors = list.Sum(c => c.errors)
+                },
+                channels = list
+            });
+        }).RequireAuthorization(Policies.Viewer);
+
+        // ---- script tester ----
+        app.MapPost("/api/scripts/test", async (TestScriptRequest req, HttpContext http, ScriptRunner runner, CancellationToken ct) =>
+        {
+            if (IsCSharp(req.Language) && !http.IsSuper())
+                return Results.Json(new { error = CSharpNotAllowed }, statusCode: 403);
+            if ((req.Input?.Length ?? 0) > 1_000_000) return Results.BadRequest(new { error = "Input too large for the tester (1 MB)." });
+            var ctx = new ScriptContext { Msg = req.Input ?? "" };
+            foreach (var kv in req.SourceMap ?? new()) ctx.SourceMap[kv.Key] = kv.Value;
+            var script = new ScriptConfig { Language = req.Language, Code = req.Code };
+            try
+            {
+                if (req.Kind == "filter")
+                {
+                    var pass = await runner.FilterAsync(script, ctx, ct);
+                    return Results.Ok(new { ok = true, passed = pass, output = (string?)null, logs = ctx.Logs, channelMap = ctx.ChannelMap });
+                }
+                var output = await runner.TransformAsync(script, ctx, ct);
+                return Results.Ok(new { ok = true, passed = true, output, logs = ctx.Logs, channelMap = ctx.ChannelMap });
+            }
+            catch (ScriptException ex)
+            {
+                return Results.Ok(new { ok = false, error = ex.Message, logs = ctx.Logs });
+            }
+        }).RequireAuthorization(Policies.Editor);
+
+        // ---- HTTP ingest (API-key authenticated, no login) ----
+        app.MapPost("/ingest/{channelId:guid}", async (Guid channelId, HttpRequest req, EngineManager engine, EngineOptions opts, CancellationToken ct) =>
+        {
+            var rt = engine.Get(channelId);
+            if (rt?.Source is not HttpSource src) return Results.NotFound();
+            if (!src.CheckKey(req.Headers["X-Api-Key"].FirstOrDefault())) return Results.Json(new { error = "Invalid API key." }, statusCode: 401);
+            if (req.ContentLength > opts.MaxMessageBytes) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+            using var ms = new MemoryStream();
+            await req.Body.CopyToAsync(ms, ct);
+            if (ms.Length > opts.MaxMessageBytes) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+            var map = new Dictionary<string, string>
+            {
+                ["source"] = "http", ["contentType"] = req.ContentType ?? "", ["remoteAddress"] = req.HttpContext.Connection.RemoteIpAddress?.ToString() ?? ""
+            };
+            var res = await src.ReceiveAsync(new InboundMessage(Encoding.UTF8.GetString(ms.ToArray()), map, req.Headers["X-Correlation-Id"].FirstOrDefault()), ct);
+            return res.Failed
+                ? Results.Json(new { messageId = res.MessageId, status = res.Status, error = res.Error }, statusCode: 422)
+                : Results.Json(new { messageId = res.MessageId, status = res.Status }, statusCode: 202);
+        }).AllowAnonymous().RequireRateLimiting("ingest");
+    }
+
+    private const string CSharpNotAllowed = "C# scripts run inside the server process, so only platform administrators can create or test them. Use JavaScript, which is sandboxed.";
+    private static bool IsCSharp(string lang) => lang.ToLowerInvariant() is "csharp" or "c#" or "cs";
+
+    private static IResult? Validate(SaveChannelRequest req, HttpContext http, ChannelConfig? existing)
+    {
+        if (string.IsNullOrWhiteSpace(req.Name) || req.Name.Trim().Length > 100) return Results.BadRequest(new { error = "Channel name is required (max 100 characters)." });
+        if (req.Config is null) return Results.BadRequest(new { error = "Config is required." });
+        var errors = req.Config.Validate();
+        foreach (var s in req.Config.AllScripts())
+            if (s.Code.Length > 200_000) errors.Add("A script is larger than 200 KB.");
+        if (errors.Count > 0) return Results.BadRequest(new { error = string.Join(" ", errors), errors });
+        var usesCs = req.Config.AllScripts().Any(s => s.Enabled && IsCSharp(s.Language) && !string.IsNullOrWhiteSpace(s.Code));
+        if (usesCs && !http.IsSuper())
+        {
+            var oldCs = existing?.AllScripts().Where(s => IsCSharp(s.Language)).Select(s => s.Code).ToHashSet() ?? new();
+            var newCs = req.Config.AllScripts().Where(s => IsCSharp(s.Language)).Select(s => s.Code);
+            if (newCs.Any(c => !oldCs.Contains(c))) return Results.Json(new { error = CSharpNotAllowed }, statusCode: 403);
+        }
+        return null;
+    }
+
+    private static object ToDto(ChannelRow r, EngineManager engine, bool includeConfig) => new
+    {
+        id = r.Id, name = r.Name, description = r.Description, enabled = r.Enabled, revision = r.Revision,
+        createdAt = r.CreatedAt, updatedAt = r.UpdatedAt, state = engine.StateOf(r.Id),
+        sourceType = r.ParseConfig().Source.Type,
+        destinationCount = r.ParseConfig().Destinations.Count,
+        config = includeConfig ? SecretMasker.MaskCopy(r.ParseConfig()) : null
+    };
+}

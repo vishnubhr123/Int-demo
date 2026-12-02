@@ -1,0 +1,166 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Engine.Core;
+
+public static class Roles
+{
+    public const string SuperAdmin = "SuperAdmin";
+    public const string TenantAdmin = "TenantAdmin";
+    public const string Editor = "Editor";
+    public const string Viewer = "Viewer";
+    public static readonly string[] All = [SuperAdmin, TenantAdmin, Editor, Viewer];
+}
+
+public static class MessageStatus
+{
+    public const string Received = "RECEIVED";
+    public const string Filtered = "FILTERED";
+    public const string Queued = "QUEUED";
+    public const string Sent = "SENT";
+    public const string Error = "ERROR";
+    public const string Processed = "PROCESSED";
+}
+
+public static class DestStatus
+{
+    public const string Queued = "QUEUED";
+    public const string Sending = "SENDING";
+    public const string Retry = "RETRY";
+    public const string Sent = "SENT";
+    public const string Error = "ERROR";
+    public const string Filtered = "FILTERED";
+}
+
+public sealed class ScriptConfig
+{
+    public string Language { get; set; } = "javascript";
+    public string Code { get; set; } = "";
+    public bool Enabled { get; set; } = true;
+}
+
+public class ConnectorConfig
+{
+    public string Type { get; set; } = "";
+    public Dictionary<string, string> Settings { get; set; } = new();
+
+    public string Get(string key, string fallback = "")
+    {
+        if (Settings.TryGetValue(key, out var v)) return v;
+        foreach (var kv in Settings)
+            if (string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase)) return kv.Value;
+        return fallback;
+    }
+
+    public int GetInt(string key, int fallback)
+        => int.TryParse(Get(key), out var n) ? n : fallback;
+
+    public bool GetBool(string key, bool fallback)
+        => bool.TryParse(Get(key), out var b) ? b : fallback;
+
+    public string Require(string key)
+    {
+        var v = Get(key);
+        if (string.IsNullOrWhiteSpace(v)) throw new ArgumentException($"Setting '{key}' is required for connector type '{Type}'.");
+        return v;
+    }
+}
+
+public sealed class DestinationConfig : ConnectorConfig
+{
+    public string Name { get; set; } = "";
+    public bool Enabled { get; set; } = true;
+    public ScriptConfig? Filter { get; set; }
+    public ScriptConfig? Transformer { get; set; }
+}
+
+public sealed class ChannelConfig
+{
+    public ConnectorConfig Source { get; set; } = new();
+    public ScriptConfig? Preprocessor { get; set; }
+    public ScriptConfig? Filter { get; set; }
+    public ScriptConfig? Transformer { get; set; }
+    public List<DestinationConfig> Destinations { get; set; } = new();
+    public int MaxRetries { get; set; } = 5;
+    public int RetryBackoffSeconds { get; set; } = 5;
+
+    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
+    public string ToJson() => JsonSerializer.Serialize(this, Json);
+    public static ChannelConfig FromJson(string json) => JsonSerializer.Deserialize<ChannelConfig>(json, Json) ?? new();
+
+    /// <summary>Returns validation errors, empty when the config is usable.</summary>
+    public List<string> Validate()
+    {
+        var errors = new List<string>();
+        if (string.IsNullOrWhiteSpace(Source.Type)) errors.Add("Source connector type is required.");
+        if (Destinations.Count == 0) errors.Add("At least one destination is required.");
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var d in Destinations)
+        {
+            if (string.IsNullOrWhiteSpace(d.Name)) errors.Add("Every destination needs a name.");
+            else if (!names.Add(d.Name)) errors.Add($"Duplicate destination name '{d.Name}'.");
+            if (string.IsNullOrWhiteSpace(d.Type)) errors.Add($"Destination '{d.Name}' needs a type.");
+        }
+        if (MaxRetries is < 0 or > 100) errors.Add("MaxRetries must be between 0 and 100.");
+        if (RetryBackoffSeconds is < 1 or > 3600) errors.Add("RetryBackoffSeconds must be between 1 and 3600.");
+        return errors;
+    }
+
+    public IEnumerable<ScriptConfig> AllScripts()
+    {
+        foreach (var s in new[] { Preprocessor, Filter, Transformer }) if (s is not null) yield return s;
+        foreach (var d in Destinations)
+        {
+            if (d.Filter is not null) yield return d.Filter;
+            if (d.Transformer is not null) yield return d.Transformer;
+        }
+    }
+}
+
+/// <summary>Masks and restores secret-looking connector settings so they never leave the server in clear text.</summary>
+public static class SecretMasker
+{
+    public const string Mask = "********";
+    private static readonly string[] SecretKeys = ["password", "privatekey", "apikey", "connectionstring", "token", "secret", "passphrase"];
+
+    public static bool IsSecret(string key)
+        => SecretKeys.Any(s => key.Contains(s, StringComparison.OrdinalIgnoreCase));
+
+    public static ChannelConfig MaskCopy(ChannelConfig cfg)
+    {
+        var copy = ChannelConfig.FromJson(cfg.ToJson());
+        foreach (var c in Connectors(copy))
+            foreach (var k in c.Settings.Keys.ToList())
+                if (IsSecret(k) && !string.IsNullOrEmpty(c.Settings[k])) c.Settings[k] = Mask;
+        return copy;
+    }
+
+    /// <summary>Where the client sent the mask back unchanged, keep the stored secret.</summary>
+    public static void RestoreMasked(ChannelConfig incoming, ChannelConfig? existing)
+    {
+        if (existing is null) return;
+        var oldSource = existing.Source;
+        Restore(incoming.Source, oldSource);
+        foreach (var d in incoming.Destinations)
+        {
+            var old = existing.Destinations.FirstOrDefault(x => string.Equals(x.Name, d.Name, StringComparison.OrdinalIgnoreCase));
+            if (old is not null) Restore(d, old);
+        }
+    }
+
+    private static void Restore(ConnectorConfig now, ConnectorConfig old)
+    {
+        foreach (var k in now.Settings.Keys.ToList())
+            if (now.Settings[k] == Mask && old.Settings.TryGetValue(k, out var v)) now.Settings[k] = v;
+    }
+
+    private static IEnumerable<ConnectorConfig> Connectors(ChannelConfig c)
+    {
+        yield return c.Source;
+        foreach (var d in c.Destinations) yield return d;
+    }
+}

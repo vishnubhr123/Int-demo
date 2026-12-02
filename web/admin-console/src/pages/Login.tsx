@@ -1,0 +1,68 @@
+import { useState, type FormEvent } from 'react'
+import { api, session } from '../api'
+import { useAuth } from '../auth'
+import { ErrorText, Field } from '../ui'
+
+export function Login() {
+  const { login } = useAuth()
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  async function submit(e: FormEvent) {
+    e.preventDefault()
+    setBusy(true); setError(null)
+    try { await login(email, password) } catch (err) { setError((err as Error).message) } finally { setBusy(false) }
+  }
+
+  return (
+    <div className="login-wrap">
+      <form className="card login" onSubmit={submit}>
+        <div className="brand big">NexBridge</div>
+        <p className="muted">Integration platform</p>
+        <Field label="Email"><input type="email" autoFocus required value={email} onChange={e => setEmail(e.target.value)} autoComplete="username" /></Field>
+        <Field label="Password"><input type="password" required value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" /></Field>
+        <ErrorText error={error} />
+        <button className="primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+      </form>
+    </div>
+  )
+}
+
+export function ChangePassword() {
+  const { logout } = useAuth()
+  const [current, setCurrent] = useState('')
+  const [next, setNext] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  async function submit(e: FormEvent) {
+    e.preventDefault()
+    if (next !== confirm) { setError('The new passwords do not match.'); return }
+    setBusy(true); setError(null)
+    try {
+      await api('/api/auth/change-password', { body: { currentPassword: current, newPassword: next } })
+      session.token = null
+      logout()
+    } catch (err) { setError((err as Error).message) } finally { setBusy(false) }
+  }
+
+  return (
+    <div className="login-wrap">
+      <form className="card login" onSubmit={submit}>
+        <h2>Choose a new password</h2>
+        <p className="muted">Your password was set by an administrator. Pick your own to continue. Use at least 12 characters with upper case, lower case, a digit and a symbol.</p>
+        <Field label="Current password"><input type="password" required value={current} onChange={e => setCurrent(e.target.value)} autoComplete="current-password" /></Field>
+        <Field label="New password"><input type="password" required value={next} onChange={e => setNext(e.target.value)} autoComplete="new-password" /></Field>
+        <Field label="Repeat new password"><input type="password" required value={confirm} onChange={e => setConfirm(e.target.value)} autoComplete="new-password" /></Field>
+        <ErrorText error={error} />
+        <div className="row">
+          <button className="primary" disabled={busy}>Change password</button>
+          <button type="button" onClick={logout}>Cancel</button>
+        </div>
+      </form>
+    </div>
+  )
+}
