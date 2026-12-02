@@ -97,7 +97,7 @@ export const emptyConfig = (): ChannelConfig => ({
 export interface Step { op: string; args: Record<string, string> }
 export interface Condition { source: string; op: string; value: string }
 export interface FormatOptions {
-  delimiter: string; hasHeader: boolean; rowsPath: string; eachRowIsDocument: boolean; rootName: string; pretty: boolean
+  delimiter: string; sheet?: string; hasHeader: boolean; rowsPath: string; eachRowIsDocument: boolean; rootName: string; pretty: boolean
   setId: string; senderQualifier: string; senderId: string; receiverQualifier: string; receiverId: string
   usage: string; version: string; groupVersion: string; newLines: boolean
 }

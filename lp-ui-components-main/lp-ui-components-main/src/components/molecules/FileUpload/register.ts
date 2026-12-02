@@ -1,0 +1,1 @@
+export { registerFileUploadElement } from './FileUploadWebComponent';

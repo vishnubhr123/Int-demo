@@ -113,6 +113,9 @@ public sealed class MessageQuery
     public DateTime? To { get; set; }
     public int Limit { get; set; } = 50;
     public int Offset { get; set; }
+    /// <summary>received, status, channel or reference</summary>
+    public string? Sort { get; set; }
+    public bool Desc { get; set; } = true;
 }
 
 public sealed class TenantRepo(Db db)
@@ -366,9 +369,25 @@ public sealed class MessageRepo(Db db)
             select m.id, m.channel_id, ch.name as channel_name, m.received_at, m.processed_at, m.status, m.correlation_id,
                    m.source_map::text as source_map, m.error, m.original_message_id
             from messages m join channels ch on ch.id=m.channel_id
-            where {w} order by m.received_at desc limit @limit offset @offset
+            where {w} order by {OrderBy(q)} limit @limit offset @offset
             """, p)).ToList();
         return (items, total);
+    }
+
+    private static string OrderBy(MessageQuery q)
+    {
+        var col = (q.Sort ?? "received").ToLowerInvariant() switch
+        {
+            "status" => "m.status", "channel" => "ch.name", "reference" => "m.correlation_id", _ => "m.received_at"
+        };
+        return $"{col} {(q.Desc ? "desc" : "asc")}, m.id";
+    }
+
+    public async Task<Dictionary<string, long>> StatusCountsAsync(Guid tenantId, Guid? channelId, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        var rows = await c.QueryAsync<(string Status, long N)>("select status, count(*) from messages where (@channelId::uuid is null or channel_id=@channelId) group by 1", new { channelId });
+        return rows.ToDictionary(r => r.Status, r => r.N);
     }
 
     public async Task<(MessageRow? Message, Dictionary<string, string> Content, List<DestinationRow> Destinations)> GetAsync(Guid tenantId, Guid id, CancellationToken ct = default)

@@ -700,4 +700,70 @@ public partial class ApiIntegrationTests
         var e = await Post(t.Http, "/api/ai/explain-error", new { messageId = mid });
         Assert.Contains("script", e.GetProperty("text").GetString(), StringComparison.OrdinalIgnoreCase);
     }
-}
+
+    // ---------- code library, counts, bulk ----------
+
+    [Fact]
+    public async Task Code_library_functions_are_available_in_scripts_and_bad_code_is_refused()
+    {
+        var t = await NewTenantAsync();
+        var bad = await t.Http.PostAsJsonAsync("/api/code-library", new { name = "broken", code = "function (", enabled = true });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        var ok = await Post(t.Http, "/api/code-library", new { name = "math", description = "helpers", code = "function dbl(x){ return x * 2; }", enabled = true });
+        var tested = await Post(t.Http, "/api/scripts/test", new { language = "javascript", kind = "transform", code = "return String(dbl(21));", input = "x" });
+        Assert.Equal("42", tested.GetProperty("output").GetString());
+
+        // and inside a running channel
+        var id = await CreateAndDeploy(t, FileToFileChannel(UniqueName("lib"), "lib-in", "lib-out", transform: "return String(dbl(Number(msg)));"));
+        Directory.CreateDirectory(TenantPath(t.TenantId, "lib-in"));
+        await File.WriteAllTextAsync(TenantPath(t.TenantId, "lib-in/n.txt"), "8");
+        var text = await Eventually(async () => File.Exists(TenantPath(t.TenantId, "lib-out/n.txt")) ? await File.ReadAllTextAsync(TenantPath(t.TenantId, "lib-out/n.txt")) : null);
+        Assert.Equal("16", text);
+
+        var libId = ok.GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.OK, (await t.Http.DeleteAsync($"/api/code-library/{libId}")).StatusCode == HttpStatusCode.NoContent ? HttpStatusCode.OK : HttpStatusCode.BadRequest);
+        // another company never sees it
+        Assert.Empty((await Body(await (await NewTenantAsync()).Http.GetAsync("/api/code-library"))).EnumerateArray());
+        _ = id;
+    }
+
+    [Fact]
+    public async Task Message_counts_sorting_and_bulk_reprocess()
+    {
+        var t = await NewTenantAsync();
+        var id = await CreateAndDeploy(t, new
+        {
+            name = UniqueName("bulk"),
+            config = new
+            {
+                source = new { type = "http", settings = new Dictionary<string, string> { ["apiKey"] = "k-bulk" } },
+                destinations = new[] { new { name = "o", type = "file", settings = new Dictionary<string, string> { ["directory"] = "bulk-out", ["fileName"] = "{{messageId}}.txt" } } }
+            }
+        });
+        var ids = new List<Guid>();
+        foreach (var refId in new[] { "ccc", "aaa", "bbb" })
+        {
+            var req = new HttpRequestMessage(HttpMethod.Post, $"/ingest/{id}") { Content = new StringContent("m-" + refId) };
+            req.Headers.Add("X-Api-Key", "k-bulk"); req.Headers.Add("X-Correlation-Id", refId);
+            ids.Add((await Body(await NewClient().SendAsync(req))).GetProperty("messageId").GetGuid());
+        }
+        await EventuallyV(async () =>
+        {
+            var c = await Body(await t.Http.GetAsync($"/api/messages/counts?channelId={id}"));
+            return c.GetProperty("byStatus").TryGetProperty("SENT", out var s) && s.GetInt32() == 3 ? c : (JsonElement?)null;
+        });
+        var counts = await Body(await t.Http.GetAsync($"/api/messages/counts?channelId={id}"));
+        Assert.Equal(3, counts.GetProperty("all").GetInt32());
+
+        var asc = await Body(await t.Http.GetAsync($"/api/messages?channelId={id}&sort=reference&desc=false"));
+        Assert.Equal(new[] { "aaa", "bbb", "ccc" }, asc.GetProperty("items").EnumerateArray().Select(x => x.GetProperty("correlationId").GetString()).ToArray());
+        var desc = await Body(await t.Http.GetAsync($"/api/messages?channelId={id}&sort=reference&desc=true&limit=1&offset=1"));
+        Assert.Equal("bbb", desc.GetProperty("items")[0].GetProperty("correlationId").GetString());
+        Assert.Equal(3, desc.GetProperty("total").GetInt32());
+
+        var bulk = await Post(t.Http, "/api/messages/bulk-reprocess", new { ids });
+        Assert.Equal(3, bulk.GetProperty("done").GetInt32());
+        var viewer = await NewTenantAsync("Viewer");
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.Http.PostAsJsonAsync("/api/messages/bulk-reprocess", new { ids })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await t.Http.PostAsJsonAsync("/api/messages/bulk-reprocess", new { ids = new Guid[0] })).StatusCode);
+    }}

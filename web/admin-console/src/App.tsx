@@ -1,23 +1,53 @@
+import { useState, type FormEvent, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router-dom'
-import { api } from './api'
+import { api, session } from './api'
 import { AuthProvider, useAuth } from './auth'
+import { Icon } from './components/Icon'
 import { AuditLog, Tenants, Users } from './pages/Admin'
 import { ChannelEditor } from './pages/ChannelEditor'
 import { Channels } from './pages/Channels'
+import { CodeLibrary } from './pages/CodeLibrary'
 import { Dashboard } from './pages/Dashboard'
 import { ChangePassword, Login } from './pages/Login'
-import { Messages } from './pages/Messages'
 import { Mappings } from './pages/Mappings'
 import { MappingStudio } from './pages/MappingStudio'
+import { Messages } from './pages/Messages'
 import { Alerts, Assistant, ImportMirth, Schedules } from './pages/Operations'
-import { useAsync } from './ui'
+import { ErrorText, Field, Modal, useAsync } from './ui'
+
+function Item({ to, icon, label, end }: { to: string; icon: string; label: string; end?: boolean }) {
+  return <NavLink to={to} end={end} title={label}><Icon name={icon} /><span className="nav-label">{label}</span></NavLink>
+}
+
+function ChangeOwnPassword({ onClose }: { onClose: () => void }) {
+  const { logout } = useAuth()
+  const [f, setF] = useState({ currentPassword: '', newPassword: '', again: '' })
+  const [error, setError] = useState<string | null>(null)
+  async function submit(e: FormEvent) {
+    e.preventDefault()
+    if (f.newPassword !== f.again) { setError('The new passwords do not match.'); return }
+    try { await api('/api/auth/change-password', { body: { currentPassword: f.currentPassword, newPassword: f.newPassword } }); logout() } catch (err) { setError((err as Error).message) }
+  }
+  return (
+    <Modal title="Change password" onClose={onClose}>
+      <form className="stack" onSubmit={submit}>
+        <p className="muted small">Use at least 12 characters with upper case, lower case, a digit and a symbol. You will sign in again afterwards.</p>
+        <Field label="Current password"><input type="password" required value={f.currentPassword} onChange={e => setF({ ...f, currentPassword: e.target.value })} autoComplete="current-password" /></Field>
+        <Field label="New password"><input type="password" required value={f.newPassword} onChange={e => setF({ ...f, newPassword: e.target.value })} autoComplete="new-password" /></Field>
+        <Field label="Repeat new password"><input type="password" required value={f.again} onChange={e => setF({ ...f, again: e.target.value })} autoComplete="new-password" /></Field>
+        <ErrorText error={error} />
+        <button className="primary">Change password</button>
+      </form>
+    </Modal>
+  )
+}
 
 function TenantSwitcher() {
   const { me, tenantOverride, setTenantOverride } = useAuth()
   const { data } = useAsync(() => (me?.role === 'SuperAdmin' ? api<{ id: string; name: string }[]>('/api/tenants') : Promise.resolve([])), [me?.role])
   if (me?.role !== 'SuperAdmin' || !data) return null
   return (
-    <select value={tenantOverride ?? ''} onChange={e => { setTenantOverride(e.target.value || null); location.reload() }} aria-label="Working tenant" className="tenant-select">
+    <select value={tenantOverride ?? ''} onChange={e => { setTenantOverride(e.target.value || null); location.reload() }} aria-label="Working tenant">
       <option value="">My tenant ({me.tenantName})</option>
       {data.filter(t => t.id !== me.tenantId).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
     </select>
@@ -26,48 +56,73 @@ function TenantSwitcher() {
 
 function Shell() {
   const { me, logout, can } = useAuth()
+  const [collapsed, setCollapsed] = useState(localStorage.getItem('nb.collapsed') === '1')
+  const [menu, setMenu] = useState(false)
+  const [pw, setPw] = useState(false)
+  const toggle = () => { const n = !collapsed; setCollapsed(n); localStorage.setItem('nb.collapsed', n ? '1' : '0') }
+  const initials = (me?.displayName || me?.email || '?').split(/[\s@.]+/).filter(Boolean).slice(0, 2).map(s => s[0]!.toUpperCase()).join('')
+  const sub = me?.role === 'SuperAdmin' ? 'Platform Administration' : me?.tenantName
+  const page = (el: ReactNode, fill = false) => <div className={`page ${fill ? 'fill' : ''}`}>{el}</div>
+
   return (
     <div className="shell">
-      <aside>
-        <div className="brand">NexBridge</div>
+      <aside className={collapsed ? 'collapsed' : ''}>
+        <div className="side-head">
+          <div className="logo">NB</div>
+          <div className="side-title"><strong>NexBridge</strong><span>{sub}</span></div>
+          <button className="collapse" onClick={toggle} aria-label={collapsed ? 'Expand menu' : 'Collapse menu'}><Icon name={collapsed ? 'chevronRight' : 'chevronLeft'} size={18} /></button>
+        </div>
         <nav>
-          <NavLink to="/" end>Dashboard</NavLink>
-          <NavLink to="/channels">Channels</NavLink>
-          <NavLink to="/messages">Messages</NavLink>
-          <NavLink to="/mappings">Mapping Studio</NavLink>
-          <NavLink to="/schedules">Schedules</NavLink>
-          <NavLink to="/alerts">Alerts</NavLink>
-          <NavLink to="/assistant">Assistant</NavLink>
-          {can('Editor') && <NavLink to="/import">Import from Mirth</NavLink>}
-          {can('Admin') && <NavLink to="/users">Users</NavLink>}
-          {can('Admin') && <NavLink to="/audit">Audit log</NavLink>}
-          {can('Super') && <NavLink to="/tenants">Tenants</NavLink>}
+          <div className="section">Operations</div>
+          <Item to="/" icon="dashboard" label="Dashboard" end />
+          <Item to="/channels" icon="channels" label="Channels" />
+          <Item to="/messages" icon="messages" label="Messages" />
+          <Item to="/alerts" icon="alerts" label="Alerts" />
+          <Item to="/schedules" icon="schedule" label="Schedules" />
+          <div className="section">Design</div>
+          <Item to="/mappings" icon="mapping" label="Mapping Studio" />
+          <Item to="/code-library" icon="code" label="Code library" />
+          {can('Editor') && <Item to="/import" icon="import" label="Import from Mirth" />}
+          <div className="section">Help</div>
+          <Item to="/assistant" icon="assistant" label="Assistant" />
+          {can('Admin') && <div className="section">Administration</div>}
+          {can('Admin') && <Item to="/users" icon="users" label="Users" />}
+          {can('Admin') && <Item to="/audit" icon="audit" label="Audit log" />}
+          {can('Super') && <Item to="/tenants" icon="tenants" label="Tenants" />}
         </nav>
         <div className="who">
-          <TenantSwitcher />
-          <div className="small">{me?.displayName || me?.email}</div>
-          <div className="small muted">{me?.role} · {me?.tenantName}</div>
-          <button onClick={logout}>Sign out</button>
+          <div className="avatar" title={me?.email}>{initials}</div>
+          <div className="who-text"><strong>{me?.displayName || me?.email}</strong><span>{me?.role} · {me?.tenantName}</span></div>
+          <button className="gear" onClick={() => setMenu(m => !m)} aria-label="Account menu"><Icon name="gear" size={20} /></button>
+          {menu && (
+            <div className="usermenu" onMouseLeave={() => setMenu(false)}>
+              <TenantSwitcher />
+              <button onClick={() => { setMenu(false); setPw(true) }}><Icon name="key" size={16} /> Change password</button>
+              <button onClick={() => { session.token = null; logout() }}><Icon name="logout" size={16} /> Sign out</button>
+            </div>
+          )}
         </div>
       </aside>
       <main>
         <Routes>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/channels" element={<Channels />} />
-          <Route path="/channels/:id" element={<ChannelEditor />} />
-          <Route path="/messages" element={<Messages />} />
-          <Route path="/mappings" element={<Mappings />} />
-          <Route path="/mappings/:id" element={<MappingStudio />} />
-          <Route path="/schedules" element={<Schedules />} />
-          <Route path="/alerts" element={<Alerts />} />
-          <Route path="/assistant" element={<Assistant />} />
-          {can('Editor') && <Route path="/import" element={<ImportMirth />} />}
-          {can('Admin') && <Route path="/users" element={<Users />} />}
-          {can('Admin') && <Route path="/audit" element={<AuditLog />} />}
-          {can('Super') && <Route path="/tenants" element={<Tenants />} />}
+          <Route path="/" element={page(<Dashboard />, true)} />
+          <Route path="/channels" element={page(<Channels />, true)} />
+          <Route path="/channels/:id" element={page(<ChannelEditor />)} />
+          <Route path="/messages" element={page(<Messages />, true)} />
+          <Route path="/mappings" element={page(<Mappings />, true)} />
+          <Route path="/mappings/:id" element={page(<MappingStudio />)} />
+          <Route path="/code-library" element={page(<CodeLibrary />, true)} />
+          <Route path="/schedules" element={page(<Schedules />, true)} />
+          <Route path="/alerts" element={page(<Alerts />, true)} />
+          <Route path="/assistant" element={page(<Assistant />)} />
+          {can('Editor') && <Route path="/import" element={page(<ImportMirth />)} />}
+          {can('Admin') && <Route path="/users" element={page(<Users />, true)} />}
+          {can('Admin') && <Route path="/audit" element={page(<AuditLog />, true)} />}
+          {can('Super') && <Route path="/tenants" element={page(<Tenants />, true)} />}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>
+      {pw && <ChangeOwnPassword onClose={() => setPw(false)} />}
     </div>
   )
 }

@@ -1,9 +1,19 @@
 import type { FormatOptions, MappingCatalog, MappingDef } from '../api'
 import { Field } from '../ui'
 
-const LABELS: Record<string, string> = { x12: 'EDI (X12)', json: 'JSON', csv: 'CSV / Excel export', xml: 'XML', hl7: 'HL7 v2' }
+const LABELS: Record<string, string> = { x12: 'EDI (X12)', json: 'JSON', csv: 'CSV / Excel export', xml: 'XML', hl7: 'HL7 v2', xlsx: 'Excel (.xlsx), reading only' }
 
 function Options({ side, format, o, set, catalog }: { side: 'source' | 'target'; format: string; o: FormatOptions; set: (p: Partial<FormatOptions>) => void; catalog: MappingCatalog }) {
+  if (format === 'xlsx') return (
+    <div className="stack">
+      <div className="grid2">
+        <Field label="Sheet name" help="Leave empty for the first sheet."><input value={o.sheet ?? ''} onChange={e => set({ sheet: e.target.value })} /></Field>
+        <Field label="First row"><select value={o.hasHeader ? 'h' : 'n'} onChange={e => set({ hasHeader: e.target.value === 'h' })}><option value="h">has column names</option><option value="n">is data</option></select></Field>
+      </div>
+      <label className="check"><input type="checkbox" checked={o.eachRowIsDocument} onChange={e => set({ eachRowIsDocument: e.target.checked })} /> Treat every row as its own record</label>
+      <p className="small muted">Upload the workbook below. It is kept with the mapping as encoded text.</p>
+    </div>
+  )
   if (format === 'csv') return (
     <div className="stack">
       <div className="grid2">
@@ -52,11 +62,11 @@ interface Props {
   error: string | null
 }
 
-function upload(file: File | undefined, cb: (t: string) => void) {
+function upload(file: File | undefined, cb: (t: string) => void, binary = false) {
   if (!file) return
   const r = new FileReader()
-  r.onload = () => cb(String(r.result ?? ''))
-  r.readAsText(file)
+  r.onload = () => cb(binary ? String(r.result ?? '').replace(/^data:[^,]*,/, '') : String(r.result ?? ''))
+  if (binary) r.readAsDataURL(file); else r.readAsText(file)
 }
 
 export function Setup({ def, catalog, disabled, sourceText, targetText, onDef, onSource, onTarget, onRead, info, error }: Props) {
@@ -72,11 +82,11 @@ export function Setup({ def, catalog, disabled, sourceText, targetText, onDef, o
           <Field label="Sample file" help="Paste a real example, or upload one. It stays with this mapping.">
             <textarea className="code" rows={10} value={sourceText} onChange={e => onSource(e.target.value)} spellCheck={false} />
           </Field>
-          <input type="file" onChange={e => upload(e.target.files?.[0], onSource)} aria-label="Upload source sample" />
+          <input type="file" onChange={e => upload(e.target.files?.[0], onSource, def.sourceFormat === 'xlsx')} aria-label="Upload source sample" />
         </div>
         <div className="card stack">
           <h3>2. Data going out</h3>
-          <Field label="Format"><select value={def.targetFormat} onChange={e => onDef({ ...def, targetFormat: e.target.value })}>{catalog.formats.map(f => <option key={f} value={f}>{LABELS[f] ?? f}</option>)}</select></Field>
+          <Field label="Format"><select value={def.targetFormat} onChange={e => onDef({ ...def, targetFormat: e.target.value })}>{catalog.formats.filter(f => f !== 'xlsx').map(f => <option key={f} value={f}>{LABELS[f] ?? f}</option>)}</select></Field>
           <Options side="target" format={def.targetFormat} o={def.target} set={setTgt} catalog={catalog} />
           <Field label={def.targetFormat === 'x12' ? 'Sample of the result (optional)' : 'Sample of the result'} help={def.targetFormat === 'x12' ? 'Not needed: the fields of the chosen transaction set are used.' : 'An example of what the output should look like. Its fields appear on the right of the mapper.'}>
             <textarea className="code" rows={10} value={targetText} onChange={e => onTarget(e.target.value)} spellCheck={false} />

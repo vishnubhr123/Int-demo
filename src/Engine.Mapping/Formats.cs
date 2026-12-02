@@ -10,7 +10,7 @@ public sealed class FormatException2(string message) : Exception(message);
 
 public static class FormatIO
 {
-    public static readonly string[] Supported = ["x12", "json", "csv", "xml", "hl7"];
+    public static readonly string[] Supported = ["x12", "json", "csv", "xml", "hl7", "xlsx"];
 
     // ================= parse: text -> documents =================
 
@@ -43,6 +43,11 @@ public static class FormatIO
                     }
                 case "hl7":
                     return ParseHl7(text);
+                case "xlsx":
+                    {
+                        var rows = ParseXlsx(text, o);
+                        return o.EachRowIsDocument ? rows.Cast<JsonNode>().ToList() : [new JsonObject { ["rows"] = new JsonArray(rows.Select(r => (JsonNode?)r).ToArray()) }];
+                    }
                 default:
                     throw new FormatException2($"Unknown format '{format}'.");
             }
@@ -84,8 +89,48 @@ public static class FormatIO
                     }, schemas, nextControl);
                 }
             case "hl7": return string.Join("\r", docs.Select(WriteHl7));
+            case "xlsx": throw new FormatException2("Excel files can be read but not written. Choose CSV as the output; it opens in Excel.");
             default: throw new FormatException2($"Unknown format '{format}'.");
         }
+    }
+
+    // ================= Excel =================
+
+    /// <summary>Reads the first (or named) worksheet of an .xlsx file given as base64 text. The first row holds the column names unless HasHeader is off.</summary>
+    public static List<JsonObject> ParseXlsx(string base64, FormatOptions o)
+    {
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(base64.Trim()); }
+        catch (System.FormatException) { throw new FormatException2("The Excel file must be supplied as base64 text. Upload the file in the sample box, or set the file source to base64 content."); }
+        try
+        {
+            using var ms = new MemoryStream(bytes);
+            using var wb = new ClosedXML.Excel.XLWorkbook(ms);
+            var ws = string.IsNullOrWhiteSpace(o.Sheet) ? wb.Worksheets.First() : wb.Worksheets.TryGetWorksheet(o.Sheet, out var named) ? named : throw new FormatException2($"There is no sheet called \"{o.Sheet}\" in the workbook.");
+            var used = ws.RangeUsed();
+            if (used is null) return [];
+            var firstRow = used.FirstRow().RowNumber();
+            var cols = used.ColumnCount();
+            var firstCol = used.FirstColumn().ColumnNumber();
+            string Cell(int r, int c)
+            {
+                var cell = ws.Cell(r, c);
+                if (cell.IsEmpty()) return "";
+                return cell.DataType == ClosedXML.Excel.XLDataType.DateTime ? cell.GetDateTime().ToString("yyyy-MM-dd") : cell.GetFormattedString();
+            }
+            var names = Enumerable.Range(0, cols).Select(i => o.HasHeader && Cell(firstRow, firstCol + i) is { Length: > 0 } h ? h.Trim() : $"column{i + 1}").ToList();
+            var result = new List<JsonObject>();
+            for (var r = firstRow + (o.HasHeader ? 1 : 0); r <= used.LastRow().RowNumber(); r++)
+            {
+                var row = new JsonObject();
+                var any = false;
+                for (var i = 0; i < cols; i++) { var v = Cell(r, firstCol + i); if (v.Length > 0) any = true; row[names[i]] = v; }
+                if (any) result.Add(row);
+            }
+            return result;
+        }
+        catch (FormatException2) { throw; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { throw new FormatException2("The Excel file could not be read: " + ex.Message); }
     }
 
     // ================= CSV =================

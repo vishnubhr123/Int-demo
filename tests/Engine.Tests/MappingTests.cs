@@ -282,4 +282,31 @@ public class MappingTests
     {
         var def = MappingOps.AddMany(new MappingDef(), [("a", "x", null), ("a", "x", null), ("b", "y", null)]);
         Assert.Equal(2, MappingOps.Links(def).Count);
+    }
+    [Fact]
+    public void Excel_workbook_is_read_and_mapped_to_json()
+    {
+        using var wb = new ClosedXML.Excel.XLWorkbook();
+        var ws = wb.AddWorksheet("Orders");
+        ws.Cell(1, 1).Value = "sku"; ws.Cell(1, 2).Value = "qty"; ws.Cell(1, 3).Value = "date";
+        ws.Cell(2, 1).Value = "A100"; ws.Cell(2, 2).Value = 3; ws.Cell(2, 3).Value = new DateTime(2026, 2, 3);
+        ws.Cell(3, 1).Value = "B200"; ws.Cell(3, 2).Value = 7;
+        using var ms = new MemoryStream(); wb.SaveAs(ms);
+        var b64 = Convert.ToBase64String(ms.ToArray());
+
+        var m = new MappingDef { SourceFormat = "xlsx", TargetFormat = "json", Source = new() { EachRowIsDocument = true, Sheet = "Orders" } };
+        m.Rules.Add(new MapRule { Target = "sku", Sources = ["sku"] });
+        m.Rules.Add(new MapRule { Target = "qty", Sources = ["qty"], Steps = [new Step { Op = "toNumber" }] });
+        m.Rules.Add(new MapRule { Target = "date", Sources = ["date"] });
+        var arr = JsonNode.Parse(MappingEngine.Run(m, b64, Run).Output)!.AsArray();
+        Assert.Equal(2, arr.Count);
+        Assert.Equal("B200", arr[1]!["sku"]!.ToString());
+        Assert.Equal(3m, arr[0]!["qty"]!.GetValue<decimal>());
+        Assert.Equal("2026-02-03", arr[0]!["date"]!.ToString());
+
+        m.Source.Sheet = "Missing";
+        Assert.Throws<FormatException2>(() => MappingEngine.Run(m, b64, Run));
+        Assert.Throws<FormatException2>(() => MappingEngine.Run(m, "not base64!!", Run));
+        // Excel is not an output format
+        Assert.Contains(new MappingDef { SourceFormat = "json", TargetFormat = "xlsx" }.Validate(), e => e.Contains("Excel"));
     }}

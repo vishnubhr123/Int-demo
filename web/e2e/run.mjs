@@ -156,6 +156,8 @@ try {
     await sleep(900)
     const text = await page.evaluate(() => document.body.innerText)
     check(!/Request failed|Unexpected|is not defined|undefined/i.test(text) && text.length > 40, `page ${p} loads`)
+    await shot('page' + (p === '/' ? '-dashboard' : p.replace('/', '-')))
+    if (['/channels', '/messages', '/mappings', '/users', '/audit'].includes(p)) check(await page.$('table.grid') !== null && (await page.$('.grid-foot')) !== null, `grid with footer on ${p}`)
   }
   await shot('07-assistant')
 } finally {

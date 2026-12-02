@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from 'react'
 import { api } from '../api'
 import { useAuth } from '../auth'
-import { Badge, ErrorText, Field, Modal, fmt, useAsync } from '../ui'
+import { DataGrid, Tabs, type Col } from '../components/DataGrid'
+import { Icon } from '../components/Icon'
+import { Badge, ErrorText, Field, Modal, PageHead, fmt, useAsync } from '../ui'
 
 interface User { id: string; email: string; displayName: string; role: string; enabled: boolean; lastLoginAt?: string; lockedUntil?: string }
 interface Tenant { id: string; name: string; slug: string; enabled: boolean; createdAt: string }
@@ -9,39 +11,43 @@ interface Audit { id: number; userEmail: string; action: string; entityType: str
 
 export function Users() {
   const { me } = useAuth()
-  const { data, error, reload } = useAsync(() => api<User[]>('/api/users'), [])
+  const { data, error, reload, loading } = useAsync(() => api<User[]>('/api/users'), [])
   const [creating, setCreating] = useState(false)
   const [resetFor, setResetFor] = useState<User | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [tab, setTab] = useState('all')
+  const [filters, setFilters] = useState(true)
   const roles = me?.role === 'SuperAdmin' ? ['Viewer', 'Editor', 'TenantAdmin', 'SuperAdmin'] : ['Viewer', 'Editor', 'TenantAdmin']
+  const all = data ?? []
+  const locked = (u: User) => !!u.lockedUntil && new Date(u.lockedUntil) > new Date()
+  const rows = tab === 'active' ? all.filter(u => u.enabled && !locked(u)) : tab === 'disabled' ? all.filter(u => !u.enabled) : tab === 'locked' ? all.filter(locked) : all
 
   async function update(u: User, patch: Partial<User>) {
     setActionError(null)
     try { await api(`/api/users/${u.id}`, { method: 'PUT', body: { displayName: u.displayName, role: u.role, enabled: u.enabled, ...patch } }); reload() }
     catch (e) { setActionError((e as Error).message) }
   }
-
+  const cols: Col<User>[] = [
+    { key: 'name', header: 'Name', filter: 'text', sort: r => r.displayName, text: r => r.displayName, render: r => <strong>{r.displayName}</strong> },
+    { key: 'email', header: 'Email', filter: 'text', sort: r => r.email, text: r => r.email, render: r => r.email },
+    { key: 'role', header: 'Role', filter: { options: roles }, sort: r => r.role, text: r => r.role, render: r => (
+      <select value={r.role} disabled={r.id === me?.id} onClick={e => e.stopPropagation()} onChange={e => update(r, { role: e.target.value })}>{roles.map(x => <option key={x}>{x}</option>)}</select>) },
+    { key: 'status', header: 'Status', sort: r => (locked(r) ? 'locked' : r.enabled ? 'active' : 'disabled'), render: r => (locked(r) ? <Badge status="LOCKED" /> : <Badge status={r.enabled ? 'ACTIVE' : 'DISABLED'} />) },
+    { key: 'last', header: 'Last sign-in', sort: r => r.lastLoginAt ?? '', render: r => <span className="small">{fmt(r.lastLoginAt)}</span> },
+    { key: 'actions', header: '', width: 230, render: r => (
+      <span className="row" onClick={e => e.stopPropagation()}>
+        {r.id !== me?.id && <button onClick={() => update(r, { enabled: !r.enabled })}>{r.enabled ? 'Disable' : 'Enable'}</button>}
+        <button onClick={() => setResetFor(r)}>Reset password</button>
+      </span>) },
+  ]
   return (
     <>
-      <div className="row between"><h2>Users</h2><button className="primary" onClick={() => setCreating(true)}>Add user</button></div>
+      <PageHead title="Users"><button className="primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} /> Add user</button></PageHead>
       <ErrorText error={error ?? actionError} />
-      <table>
-        <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Last sign-in</th><th></th></tr></thead>
-        <tbody>
-          {data?.map(u => (
-            <tr key={u.id}>
-              <td>{u.displayName}</td><td>{u.email}</td>
-              <td><select value={u.role} disabled={u.id === me?.id} onChange={e => update(u, { role: e.target.value })}>{roles.map(r => <option key={r}>{r}</option>)}</select></td>
-              <td>{u.lockedUntil && new Date(u.lockedUntil) > new Date() ? <Badge status="LOCKED" /> : <Badge status={u.enabled ? 'DEPLOYED' : 'DISABLED'} />}</td>
-              <td className="small">{fmt(u.lastLoginAt)}</td>
-              <td className="actions">
-                {u.id !== me?.id && <button onClick={() => update(u, { enabled: !u.enabled })}>{u.enabled ? 'Disable' : 'Enable'}</button>}
-                <button onClick={() => setResetFor(u)}>Reset password</button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <Tabs active={tab} onChange={setTab} filtersOn={filters} onToggleFilters={() => setFilters(f => !f)}
+        tabs={[{ key: 'all', label: 'All Users', count: all.length }, { key: 'active', label: 'Active', count: all.filter(u => u.enabled && !locked(u)).length },
+          { key: 'locked', label: 'Locked', count: all.filter(locked).length }, { key: 'disabled', label: 'Disabled', count: all.filter(u => !u.enabled).length }]} />
+      <DataGrid columns={cols} rows={rows} rowKey={r => r.id} showFilters={filters} loading={loading} empty="No users." storageKey="users" />
       {creating && <CreateUser roles={roles} onClose={() => setCreating(false)} onDone={() => { setCreating(false); reload() }} />}
       {resetFor && <ResetPassword user={resetFor} onClose={() => setResetFor(null)} />}
     </>
@@ -60,7 +66,7 @@ function CreateUser({ roles, onClose, onDone }: { roles: string[]; onClose: () =
       <form className="stack" onSubmit={submit}>
         <Field label="Name"><input value={f.displayName} onChange={e => setF({ ...f, displayName: e.target.value })} /></Field>
         <Field label="Email *"><input type="email" required value={f.email} onChange={e => setF({ ...f, email: e.target.value })} /></Field>
-        <Field label="Role" help="Viewer: read only. Editor: can build and run channels. TenantAdmin: also manages users."><select value={f.role} onChange={e => setF({ ...f, role: e.target.value })}>{roles.map(r => <option key={r}>{r}</option>)}</select></Field>
+        <Field label="Role" help="Viewer: read only. Editor: can build and run channels and mappings. TenantAdmin: also publishes mappings and manages users."><select value={f.role} onChange={e => setF({ ...f, role: e.target.value })}>{roles.map(r => <option key={r}>{r}</option>)}</select></Field>
         <Field label="Temporary password *" help="12+ characters with upper, lower, digit and symbol. The user must change it at first sign-in."><input type="text" required value={f.password} onChange={e => setF({ ...f, password: e.target.value })} autoComplete="off" /></Field>
         <ErrorText error={error} />
         <button className="primary">Create user</button>
@@ -92,34 +98,32 @@ function ResetPassword({ user, onClose }: { user: User; onClose: () => void }) {
 
 export function Tenants() {
   const { setTenantOverride, tenantOverride } = useAuth()
-  const { data, error, reload } = useAsync(() => api<Tenant[]>('/api/tenants'), [])
+  const { data, error, reload, loading } = useAsync(() => api<Tenant[]>('/api/tenants'), [])
   const [creating, setCreating] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [filters, setFilters] = useState(true)
 
   async function toggle(t: Tenant) {
     setActionError(null)
     try { await api(`/api/tenants/${t.id}/enabled`, { method: 'PUT', body: { enabled: !t.enabled } }); reload() } catch (e) { setActionError((e as Error).message) }
   }
-
+  const cols: Col<Tenant>[] = [
+    { key: 'name', header: 'Company', filter: 'text', sort: r => r.name, text: r => r.name, render: r => <strong>{r.name}</strong> },
+    { key: 'slug', header: 'Short name', filter: 'text', sort: r => r.slug, text: r => r.slug, render: r => r.slug },
+    { key: 'status', header: 'Status', sort: r => (r.enabled ? 'active' : 'disabled'), render: r => <Badge status={r.enabled ? 'ACTIVE' : 'DISABLED'} /> },
+    { key: 'created', header: 'Created', sort: r => r.createdAt, render: r => <span className="small">{fmt(r.createdAt)}</span> },
+    { key: 'actions', header: '', width: 260, render: r => (
+      <span className="row">
+        <button className={tenantOverride === r.id ? 'primary' : ''} onClick={() => setTenantOverride(tenantOverride === r.id ? null : r.id)}>{tenantOverride === r.id ? 'Working in this tenant' : 'Work in'}</button>
+        {r.slug !== 'system' && <button onClick={() => toggle(r)}>{r.enabled ? 'Disable' : 'Enable'}</button>}
+      </span>) },
+  ]
   return (
     <>
-      <div className="row between"><h2>Tenants</h2><button className="primary" onClick={() => setCreating(true)}>New tenant</button></div>
-      <p className="muted">Each tenant has its own users, channels, messages and files. Use "Work in" to manage another tenant's data as platform admin.</p>
+      <PageHead title="Tenants"><button className="primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} /> New tenant</button></PageHead>
       <ErrorText error={error ?? actionError} />
-      <table>
-        <thead><tr><th>Name</th><th>Slug</th><th>Status</th><th>Created</th><th></th></tr></thead>
-        <tbody>
-          {data?.map(t => (
-            <tr key={t.id}>
-              <td>{t.name}</td><td>{t.slug}</td><td><Badge status={t.enabled ? 'DEPLOYED' : 'DISABLED'} /></td><td className="small">{fmt(t.createdAt)}</td>
-              <td className="actions">
-                <button className={tenantOverride === t.id ? 'primary' : ''} onClick={() => setTenantOverride(tenantOverride === t.id ? null : t.id)}>{tenantOverride === t.id ? 'Working in this tenant' : 'Work in'}</button>
-                {t.slug !== 'system' && <button onClick={() => toggle(t)}>{t.enabled ? 'Disable' : 'Enable'}</button>}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <Tabs active="all" onChange={() => {}} filtersOn={filters} onToggleFilters={() => setFilters(f => !f)} tabs={[{ key: 'all', label: 'All Tenants', count: data?.length ?? null }]} />
+      <DataGrid columns={cols} rows={data ?? []} rowKey={r => r.id} showFilters={filters} loading={loading} empty="No tenants." storageKey="tenants" />
       {creating && <CreateTenant onClose={() => setCreating(false)} onDone={() => { setCreating(false); reload() }} />}
     </>
   )
@@ -147,18 +151,22 @@ function CreateTenant({ onClose, onDone }: { onClose: () => void; onDone: () => 
 }
 
 export function AuditLog() {
-  const { data, error } = useAsync(() => api<Audit[]>('/api/audit?limit=200'), [])
+  const { data, error, loading, reload } = useAsync(() => api<Audit[]>('/api/audit?limit=500'), [])
+  const [filters, setFilters] = useState(true)
+  const actions = [...new Set((data ?? []).map(a => a.action))].sort()
+  const cols: Col<Audit>[] = [
+    { key: 'at', header: 'When', width: 190, sort: r => r.at, render: r => <span className="small">{fmt(r.at)}</span> },
+    { key: 'who', header: 'Who', filter: 'text', sort: r => r.userEmail, text: r => r.userEmail, render: r => r.userEmail },
+    { key: 'action', header: 'Action', filter: { options: actions }, sort: r => r.action, text: r => r.action, render: r => r.action },
+    { key: 'item', header: 'Item', filter: 'text', sort: r => r.entityType, text: r => `${r.entityType} ${r.entityId}`, render: r => <span className="small">{r.entityType} {r.entityId.slice(0, 8)}</span> },
+    { key: 'ip', header: 'From', sort: r => r.ip, render: r => <span className="small">{r.ip}</span> },
+  ]
   return (
     <>
-      <h2>Audit log</h2>
-      <p className="muted">Every sign-in, configuration change and message view is recorded here and cannot be edited.</p>
+      <PageHead title="Audit log"><button onClick={reload}><Icon name="refresh" size={15} /> Refresh</button></PageHead>
       <ErrorText error={error} />
-      <table>
-        <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Item</th><th>From</th></tr></thead>
-        <tbody>
-          {data?.map(a => <tr key={a.id}><td className="small">{fmt(a.at)}</td><td>{a.userEmail}</td><td>{a.action}</td><td className="small">{a.entityType} {a.entityId.slice(0, 8)}</td><td className="small">{a.ip}</td></tr>)}
-        </tbody>
-      </table>
+      <Tabs active="all" onChange={() => {}} filtersOn={filters} onToggleFilters={() => setFilters(f => !f)} tabs={[{ key: 'all', label: 'Recent activity', count: data?.length ?? null }]} />
+      <DataGrid columns={cols} rows={data ?? []} rowKey={r => String(r.id)} showFilters={filters} loading={loading} empty="Nothing recorded yet." defaultSize={50} storageKey="audit" />
     </>
   )
 }

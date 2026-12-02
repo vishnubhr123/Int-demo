@@ -44,6 +44,8 @@ public sealed class ScriptContext
     public Dictionary<string, object?> SourceMap { get; init; } = new();
     public IDictionary<string, object?> GlobalMap { get; init; } = new ConcurrentDictionary<string, object?>();
     public List<string> Logs { get; } = new();
+    /// <summary>Shared functions from the tenant code library (JavaScript only).</summary>
+    public string Library { get; set; } = "";
 }
 
 /// <summary>Globals available to C# scripts (lower-case names mirror the JavaScript API).</summary>
@@ -74,6 +76,21 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
         var DateUtil = { now: function(f){ return __util.Now(f); } };
         var Base64 = { encode: function(s){ return __util.Base64Encode(s); }, decode: function(s){ return __util.Base64Decode(s); } };
         """;
+
+    /// <summary>Checks that library code loads (syntax and top-level code). Returns an error message, or null when it is fine.</summary>
+    public string? CheckLibrary(string code)
+    {
+        try
+        {
+            var engine = new Jint.Engine(o => { o.TimeoutInterval(TimeSpan.FromSeconds(2)); o.LimitMemory(32L * 1024 * 1024); o.LimitRecursion(128); });
+            engine.SetValue("__cm", new MapShim(new Dictionary<string, object?>())); engine.SetValue("__gm", new MapShim(new Dictionary<string, object?>()));
+            engine.SetValue("__sm", new MapShim(new Dictionary<string, object?>())); engine.SetValue("__log", new ScriptLogger(new List<string>(), log)); engine.SetValue("__util", new ScriptUtil());
+            engine.Execute(Prelude);
+            engine.Execute(code);
+            return null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return ex.Message; }
+    }
 
     /// <summary>Runs a transformer or preprocessor. Returns the new message text.</summary>
     public async Task<string> TransformAsync(ScriptConfig script, ScriptContext ctx, CancellationToken ct)
@@ -131,6 +148,7 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
             engine.SetValue("__util", new ScriptUtil());
             engine.SetValue("__input", ctx.Msg);
             engine.Execute(Prelude);
+            if (ctx.Library.Length > 0) engine.Execute(ctx.Library);
 
             var defaultUndefined = filter ? "true" : "msg";
             var wrapped = "(function(msg){ var r = (function(){\n" + code + "\n})(); if (r === undefined) r = " + defaultUndefined +

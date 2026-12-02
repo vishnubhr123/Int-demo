@@ -2,10 +2,14 @@ import { useEffect, useState, type ReactNode } from 'react'
 
 export function Badge({ status }: { status: string }) {
   const s = status.toUpperCase()
-  const cls = ['SENT', 'DEPLOYED', 'PROCESSED'].includes(s) ? 'ok'
+  const cls = ['SENT', 'DEPLOYED', 'PROCESSED', 'PUBLISHED', 'ACTIVE'].includes(s) ? 'ok'
     : ['ERROR', 'FAILED'].includes(s) ? 'bad'
     : ['QUEUED', 'RETRY', 'SENDING', 'RECEIVED'].includes(s) ? 'warn' : 'muted'
   return <span className={`badge ${cls}`}>{s}</span>
+}
+
+export function PageHead({ title, children }: { title: string; children?: ReactNode }) {
+  return <div className="page-head"><h2>{title}</h2><span className="grow" />{children}</div>
 }
 
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {

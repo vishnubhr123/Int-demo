@@ -10,6 +10,8 @@ using Npgsql;
 namespace Engine.Api.Endpoints;
 
 public sealed record SaveChannelRequest(string Name, string? Description, ChannelConfig Config);
+public sealed record BulkIds(List<Guid>? Ids);
+public sealed record CodeTemplateRequest(string Name, string? Description, string Code, bool Enabled);
 public sealed record TestScriptRequest(string Language, string Kind, string Code, string Input, Dictionary<string, string>? SourceMap);
 
 public static class EngineEndpoints
@@ -107,15 +109,41 @@ public static class EngineEndpoints
         // ---- messages ----
         var mg = app.MapGroup("/api/messages").RequireAuthorization(Policies.Viewer);
 
-        mg.MapGet("", async (HttpContext http, MessageRepo repo, Guid? channelId, string? status, string? q, DateTime? from, DateTime? to, int? limit, int? offset) =>
+        mg.MapGet("", async (HttpContext http, MessageRepo repo, Guid? channelId, string? status, string? q, DateTime? from, DateTime? to, int? limit, int? offset, string? sort, bool? desc) =>
         {
             var (items, total) = await repo.SearchAsync(http.TenantId(), new MessageQuery
             {
                 ChannelId = channelId, Status = status, Text = q, From = from?.ToUniversalTime(), To = to?.ToUniversalTime(),
-                Limit = limit ?? 50, Offset = offset ?? 0
+                Limit = limit ?? 50, Offset = offset ?? 0, Sort = sort, Desc = desc ?? true
             });
             return Results.Ok(new { total, items });
         });
+
+        mg.MapGet("/counts", async (HttpContext http, MessageRepo repo, Guid? channelId) =>
+        {
+            var c = await repo.StatusCountsAsync(http.TenantId(), channelId);
+            return Results.Ok(new { all = c.Values.Sum(), byStatus = c });
+        });
+
+        mg.MapPost("/bulk-reprocess", async (BulkIds req, HttpContext http, MessageRepo repo, EngineManager engine, AuditRepo audit, CancellationToken ct) =>
+        {
+            var tid = http.TenantId();
+            var ids = (req.Ids ?? []).Distinct().Take(100).ToList();
+            if (ids.Count == 0) return Results.BadRequest(new { error = "Select at least one message." });
+            var done = 0; var skipped = new List<string>();
+            foreach (var id in ids)
+            {
+                var (m, content, _) = await repo.GetAsync(tid, id, ct);
+                if (m is null) { skipped.Add($"{id.ToString()[..8]}: not found"); continue; }
+                var rt = engine.Get(m.ChannelId);
+                if (rt is null) { skipped.Add($"{id.ToString()[..8]}: channel {m.ChannelName} is not running"); continue; }
+                var src = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(m.SourceMap) ?? new();
+                await rt.ReceiveAsync(new InboundMessage(content.GetValueOrDefault("raw") ?? "", src, m.CorrelationId), id, ct);
+                done++;
+            }
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "message.bulk_reprocessed", "message", "", new { done, skipped = skipped.Count }, http.Ip());
+            return Results.Ok(new { done, skipped });
+        }).RequireAuthorization(Policies.Editor);
 
         mg.MapGet("/{id:guid}", async (Guid id, HttpContext http, MessageRepo repo, AuditRepo audit) =>
         {
@@ -188,12 +216,12 @@ public static class EngineEndpoints
         }).RequireAuthorization(Policies.Viewer);
 
         // ---- script tester ----
-        app.MapPost("/api/scripts/test", async (TestScriptRequest req, HttpContext http, ScriptRunner runner, CancellationToken ct) =>
+        app.MapPost("/api/scripts/test", async (TestScriptRequest req, HttpContext http, ScriptRunner runner, TemplateLibrary library, CancellationToken ct) =>
         {
             if (IsCSharp(req.Language) && !http.IsSuper())
                 return Results.Json(new { error = CSharpNotAllowed }, statusCode: 403);
             if ((req.Input?.Length ?? 0) > 1_000_000) return Results.BadRequest(new { error = "Input too large for the tester (1 MB)." });
-            var ctx = new ScriptContext { Msg = req.Input ?? "" };
+            var ctx = new ScriptContext { Msg = req.Input ?? "", Library = await library.GetAsync(http.TenantId(), ct) };
             foreach (var kv in req.SourceMap ?? new()) ctx.SourceMap[kv.Key] = kv.Value;
             var script = new ScriptConfig { Language = req.Language, Code = req.Code };
             try
@@ -211,6 +239,20 @@ public static class EngineEndpoints
                 return Results.Ok(new { ok = false, error = ex.Message, logs = ctx.Logs });
             }
         }).RequireAuthorization(Policies.Editor);
+
+        // ---- code library: shared JavaScript functions ----
+        var lib = app.MapGroup("/api/code-library").RequireAuthorization(Policies.Viewer);
+        lib.MapGet("", async (HttpContext http, CodeTemplateRepo repo) => Results.Ok(await repo.ListAsync(http.TenantId())));
+        lib.MapPost("", (CodeTemplateRequest req, HttpContext http, CodeTemplateRepo repo, ScriptRunner runner, TemplateLibrary cache, AuditRepo audit) => SaveTemplate(Guid.Empty, req, http, repo, runner, cache, audit)).RequireAuthorization(Policies.Editor);
+        lib.MapPut("/{id:guid}", (Guid id, CodeTemplateRequest req, HttpContext http, CodeTemplateRepo repo, ScriptRunner runner, TemplateLibrary cache, AuditRepo audit) => SaveTemplate(id, req, http, repo, runner, cache, audit)).RequireAuthorization(Policies.Editor);
+        lib.MapDelete("/{id:guid}", async (Guid id, HttpContext http, CodeTemplateRepo repo, TemplateLibrary cache, AuditRepo audit) =>
+        {
+            var tid = http.TenantId();
+            if (!await repo.DeleteAsync(tid, id)) return Results.NotFound();
+            cache.Invalidate(tid);
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "library.deleted", "code-template", id.ToString(), null, http.Ip());
+            return Results.NoContent();
+        }).RequireAuthorization(Policies.Admin);
 
         // ---- HTTP ingest (API-key authenticated, no login) ----
         app.MapPost("/ingest/{channelId:guid}", async (Guid channelId, HttpRequest req, EngineManager engine, EngineOptions opts, CancellationToken ct) =>
@@ -231,6 +273,22 @@ public static class EngineEndpoints
                 ? Results.Json(new { messageId = res.MessageId, status = res.Status, error = res.Error }, statusCode: 422)
                 : Results.Json(new { messageId = res.MessageId, status = res.Status }, statusCode: 202);
         }).AllowAnonymous().RequireRateLimiting("ingest");
+    }
+
+    private static async Task<IResult> SaveTemplate(Guid id, CodeTemplateRequest req, HttpContext http, CodeTemplateRepo repo, ScriptRunner runner, TemplateLibrary cache, AuditRepo audit)
+    {
+        if (string.IsNullOrWhiteSpace(req.Name) || req.Name.Length > 100) return Results.BadRequest(new { error = "Name is required (max 100 characters)." });
+        if (string.IsNullOrWhiteSpace(req.Code) || req.Code.Length > 200_000) return Results.BadRequest(new { error = "Code is required (max 200 KB)." });
+        if (runner.CheckLibrary(req.Code) is { } problem) return Results.BadRequest(new { error = "The code has an error: " + problem });
+        var tid = http.TenantId();
+        try
+        {
+            var row = await repo.SaveAsync(tid, id, req.Name.Trim(), req.Description ?? "", req.Code, req.Enabled, http.Email());
+            cache.Invalidate(tid);
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), id == Guid.Empty ? "library.created" : "library.updated", "code-template", row.Id.ToString(), new { row.Name }, http.Ip());
+            return Results.Ok(row);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation) { return Results.Conflict(new { error = "A library entry with this name already exists." }); }
     }
 
     private const string CSharpNotAllowed = "C# scripts run inside the server process, so only platform administrators can create or test them. Use JavaScript, which is sandboxed.";

@@ -12,6 +12,8 @@ public sealed class FormatOptions
     public string RowsPath { get; set; } = "";
     /// <summary>CSV/JSON source: treat every row (or array item) as its own document.</summary>
     public bool EachRowIsDocument { get; set; }
+    // Excel
+    public string Sheet { get; set; } = "";
     // XML
     public string RootName { get; set; } = "root";
     // JSON
@@ -104,9 +106,10 @@ public sealed class MappingDef
     public List<string> Validate()
     {
         var errors = new List<string>();
-        string[] formats = ["x12", "json", "csv", "xml", "hl7"];
+        string[] formats = ["x12", "json", "csv", "xml", "hl7", "xlsx"];
         if (!formats.Contains(SourceFormat)) errors.Add($"Unknown source format '{SourceFormat}'.");
         if (!formats.Contains(TargetFormat)) errors.Add($"Unknown target format '{TargetFormat}'.");
+        if (TargetFormat == "xlsx") errors.Add("Excel can only be used as the incoming format. Choose CSV for the output; it opens in Excel.");
         if (TargetFormat == "x12" && string.IsNullOrWhiteSpace(Target.SetId)) errors.Add("An X12 target needs a transaction set (for example 810).");
         foreach (var r in AllRules())
         {

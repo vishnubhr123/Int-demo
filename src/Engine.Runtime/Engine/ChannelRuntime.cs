@@ -17,6 +17,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
     private readonly ScriptRunner _scripts;
     private readonly MappingResolver _mappings;
     private readonly ControlNumberRepo _controls;
+    private readonly TemplateLibrary _library;
     private readonly EngineOptions _options;
     private readonly ILogger _log;
     private readonly IDictionary<string, object?> _globalMap;
@@ -33,7 +34,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
     public long Received => Interlocked.Read(ref _received);
     public long Errors => Interlocked.Read(ref _errors);
 
-    public ChannelRuntime(ChannelRow row, MessageRepo messages, ScriptRunner scripts, MappingResolver mappings, ControlNumberRepo controls,
+    public ChannelRuntime(ChannelRow row, MessageRepo messages, ScriptRunner scripts, MappingResolver mappings, ControlNumberRepo controls, TemplateLibrary library,
         EngineOptions options, ILogger log, IDictionary<string, object?> tenantGlobalMap)
     {
         TenantId = row.TenantId;
@@ -45,6 +46,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
         _scripts = scripts;
         _mappings = mappings;
         _controls = controls;
+        _library = library;
         _options = options;
         _log = log;
         _globalMap = tenantGlobalMap;
@@ -87,9 +89,10 @@ public sealed class ChannelRuntime : IAsyncDisposable
         string? ackText = null;
         try
         {
+            var library = await _library.GetAsync(TenantId, ct);
             var ctx = new ScriptContext
             {
-                Msg = m.Content,
+                Msg = m.Content, Library = library,
                 GlobalMap = _globalMap,
                 SourceMap = m.SourceMap.ToDictionary(k => k.Key, k => (object?)k.Value)
             };
@@ -125,7 +128,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
                 }
                 var dctx = new ScriptContext
                 {
-                    Msg = transformed, GlobalMap = _globalMap, SourceMap = ctx.SourceMap, ChannelMap = ctx.ChannelMap
+                    Msg = transformed, Library = library, GlobalMap = _globalMap, SourceMap = ctx.SourceMap, ChannelMap = ctx.ChannelMap
                 };
                 if (d.Filter is { } df && !await _scripts.FilterAsync(df, dctx, ct))
                 {
