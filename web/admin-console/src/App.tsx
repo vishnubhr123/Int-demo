@@ -1,19 +1,26 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { Suspense, lazy, useState, type FormEvent, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router-dom'
 import { api, session } from './api'
 import { AuthProvider, useAuth } from './auth'
 import { Icon } from './components/Icon'
-import { AuditLog, Tenants, Users } from './pages/Admin'
-import { ChannelEditor } from './pages/ChannelEditor'
-import { Channels } from './pages/Channels'
-import { CodeLibrary } from './pages/CodeLibrary'
-import { Dashboard } from './pages/Dashboard'
 import { ChangePassword, Login } from './pages/Login'
-import { Mappings } from './pages/Mappings'
-import { MappingStudio } from './pages/MappingStudio'
-import { Messages } from './pages/Messages'
-import { Alerts, Assistant, ImportMirth, Schedules } from './pages/Operations'
+import { ToastContainer } from './components/Toast'
 import { ErrorText, Field, Modal, useAsync } from './ui'
+
+const AuditLog = lazy(() => import('./pages/Admin').then(m => ({ default: m.AuditLog })))
+const Tenants = lazy(() => import('./pages/Admin').then(m => ({ default: m.Tenants })))
+const Users = lazy(() => import('./pages/Admin').then(m => ({ default: m.Users })))
+const ChannelEditor = lazy(() => import('./pages/ChannelEditor').then(m => ({ default: m.ChannelEditor })))
+const Channels = lazy(() => import('./pages/Channels').then(m => ({ default: m.Channels })))
+const CodeLibrary = lazy(() => import('./pages/CodeLibrary').then(m => ({ default: m.CodeLibrary })))
+const Dashboard = lazy(() => import('./pages/Dashboard').then(m => ({ default: m.Dashboard })))
+const Mappings = lazy(() => import('./pages/Mappings').then(m => ({ default: m.Mappings })))
+const MappingStudio = lazy(() => import('./pages/MappingStudio').then(m => ({ default: m.MappingStudio })))
+const Messages = lazy(() => import('./pages/Messages').then(m => ({ default: m.Messages })))
+const Alerts = lazy(() => import('./pages/Operations').then(m => ({ default: m.Alerts })))
+const Assistant = lazy(() => import('./pages/Operations').then(m => ({ default: m.Assistant })))
+const ImportMirth = lazy(() => import('./pages/Operations').then(m => ({ default: m.ImportMirth })))
+const Schedules = lazy(() => import('./pages/Operations').then(m => ({ default: m.Schedules })))
 
 function Item({ to, icon, label, end }: { to: string; icon: string; label: string; end?: boolean }) {
   return <NavLink to={to} end={end} title={label}><Icon name={icon} /><span className="nav-label">{label}</span></NavLink>
@@ -62,7 +69,7 @@ function Shell() {
   const toggle = () => { const n = !collapsed; setCollapsed(n); localStorage.setItem('nb.collapsed', n ? '1' : '0') }
   const initials = (me?.displayName || me?.email || '?').split(/[\s@.]+/).filter(Boolean).slice(0, 2).map(s => s[0]!.toUpperCase()).join('')
   const sub = me?.role === 'SuperAdmin' ? 'Platform Administration' : me?.tenantName
-  const page = (el: ReactNode, fill = false) => <div className={`page ${fill ? 'fill' : ''}`}>{el}</div>
+  const page = (el: ReactNode, fill = false) => <div className={`page ${fill ? 'fill' : ''}`}><Suspense fallback={<p className="muted pad">Loading…</p>}>{el}</Suspense></div>
 
   return (
     <div className="shell">
@@ -123,6 +130,7 @@ function Shell() {
         </Routes>
       </main>
       {pw && <ChangeOwnPassword onClose={() => setPw(false)} />}
+      <ToastContainer />
     </div>
   )
 }

@@ -1,9 +1,13 @@
-import { useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
+import type { ColDef } from 'ag-grid-community'
 import { api } from '../api'
 import { useAuth } from '../auth'
-import { DataGrid, Tabs, type Col } from '../components/DataGrid'
+import { dateCol, linkCol, plainCol, tagCol, textCol } from '../components/grid/columns'
+import { LpGrid } from '../components/grid/LpGrid'
 import { Icon } from '../components/Icon'
-import { Badge, ErrorText, Field, Modal, PageHead, fmt, useAsync } from '../ui'
+import { Tabs } from '../components/Tabs'
+import { toast } from '../components/Toast'
+import { ErrorText, Field, Modal, PageHead, useAsync } from '../ui'
 
 interface Template { id: string; name: string; description: string; code: string; enabled: boolean; updatedBy: string; updatedAt: string }
 
@@ -18,26 +22,25 @@ export function CodeLibrary() {
   const { data, error, reload, loading } = useAsync(() => api<Template[]>('/api/code-library'), [])
   const [editing, setEditing] = useState<Partial<Template> | null>(null)
   const [filters, setFilters] = useState(true)
-  const cols: Col<Template>[] = [
-    { key: 'name', header: 'Name', width: 260, filter: 'text', sort: r => r.name, text: r => r.name, render: r => <span className="idlink">{r.name}</span> },
-    { key: 'desc', header: 'What it does', filter: 'text', text: r => r.description, render: r => r.description },
-    { key: 'status', header: 'Status', filter: { options: ['ACTIVE', 'DISABLED'] }, sort: r => (r.enabled ? 'ACTIVE' : 'DISABLED'), text: r => (r.enabled ? 'ACTIVE' : 'DISABLED'), render: r => <Badge status={r.enabled ? 'ACTIVE' : 'DISABLED'} /> },
-    { key: 'by', header: 'Changed by', sort: r => r.updatedBy, render: r => <span className="small">{r.updatedBy}</span> },
-    { key: 'at', header: 'Changed', sort: r => r.updatedAt, render: r => <span className="small">{fmt(r.updatedAt)}</span> },
-  ]
+  const cols = useMemo<ColDef<Template>[]>(() => [
+    linkCol<Template>({ colId: 'name', headerName: 'Name', field: 'name', onOpen: r => setEditing(r), minWidth: 240 }),
+    textCol<Template>({ colId: 'desc', headerName: 'What it does', field: 'description', flex: 2 }),
+    tagCol<Template>({ colId: 'status', headerName: 'Status', valueGetter: p => (p.data?.enabled ? 'ACTIVE' : 'DISABLED'), options: ['ACTIVE', 'DISABLED'] }),
+    plainCol<Template>({ colId: 'by', headerName: 'Changed by', field: 'updatedBy' }),
+    dateCol<Template>({ colId: 'at', headerName: 'Changed', field: 'updatedAt' }),
+  ], [])
   return (
     <>
       <PageHead title="Code library">{can('Editor') && <button className="primary" onClick={() => setEditing({ code: STARTER, enabled: true })}><Icon name="plus" size={16} /> New function set</button>}</PageHead>
       <ErrorText error={error} />
       <Tabs active="all" onChange={() => {}} filtersOn={filters} onToggleFilters={() => setFilters(f => !f)} tabs={[{ key: 'all', label: 'Shared JavaScript', count: data?.length ?? null }]}
-        right={<span className="small muted" style={{ padding: '0 8px 8px' }}>Write a function once, use it in every filter and transformer. Changes apply within a few seconds.</span>} />
-      <DataGrid columns={cols} rows={data ?? []} rowKey={r => r.id} showFilters={filters} loading={loading} onRowClick={r => setEditing(r)}
-        empty="Nothing here yet. Put shared helper functions here, for example date or price conversions." storageKey="library" />
-      {editing && <Editor initial={editing} canEdit={can('Editor')} canDelete={can('Admin')} onClose={() => setEditing(null)} onDone={() => { setEditing(null); reload() }} />}
+        right={<span className="small muted" style={{ padding: '0 8px' }}>Write a function once, use it in every filter and transformer. Changes apply within a few seconds.</span>} />
+      <LpGrid<Template> columns={cols} rows={data ?? []} rowId={r => r.id} loading={loading} showFilters={filters} storageKey="library" onRowClick={r => setEditing(r)}
+        empty={{ title: 'Nothing here yet', text: 'Put shared helper functions here, for example date or price conversions.' }} />
+      {editing && <Editor initial={editing} canEdit={can('Editor')} canDelete={can('Admin')} onClose={() => setEditing(null)} onDone={() => { setEditing(null); toast.success('Code library saved.'); reload() }} />}
     </>
   )
 }
-
 function Editor({ initial, canEdit, canDelete, onClose, onDone }: { initial: Partial<Template>; canEdit: boolean; canDelete: boolean; onClose: () => void; onDone: () => void }) {
   const [f, setF] = useState({ name: '', description: '', code: '', enabled: true, ...initial })
   const [error, setError] = useState<string | null>(null)

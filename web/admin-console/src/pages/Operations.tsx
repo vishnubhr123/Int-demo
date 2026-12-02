@@ -1,9 +1,13 @@
-import { useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
+import type { ColDef } from 'ag-grid-community'
 import { api, type Channel } from '../api'
 import { useAuth } from '../auth'
-import { DataGrid, Tabs, type Col } from '../components/DataGrid'
+import { dateCol, linkCol, plainCol, tagCol, textCol } from '../components/grid/columns'
+import { LpGrid } from '../components/grid/LpGrid'
 import { Icon } from '../components/Icon'
-import { Badge, ErrorText, Field, Modal, PageHead, fmt, useAsync } from '../ui'
+import { Tabs } from '../components/Tabs'
+import { toast } from '../components/Toast'
+import { Badge, ErrorText, Field, Modal, PageHead, useAsync } from '../ui'
 
 // ====================== schedules ======================
 interface Schedule { id: string; name: string; channelId: string; channelName: string; cron: string; timezone: string; enabled: boolean; lastRunAt?: string; lastStatus?: string }
@@ -18,24 +22,28 @@ export function Schedules() {
   const { data, error, reload, loading } = useAsync(() => api<Schedule[]>('/api/schedules'), [], 10000)
   const [editing, setEditing] = useState<Partial<Schedule> | null>(null)
   const [filters, setFilters] = useState(true)
-  const cols: Col<Schedule>[] = [
-    { key: 'name', header: 'Name', filter: 'text', sort: r => r.name, text: r => r.name, render: r => <span className="idlink">{r.name}</span> },
-    { key: 'channel', header: 'Channel', filter: 'text', sort: r => r.channelName, text: r => r.channelName, render: r => r.channelName },
-    { key: 'when', header: 'When', sort: r => r.cron, render: r => <><code>{r.cron}</code> <span className="small muted">{r.timezone}</span></> },
-    { key: 'status', header: 'Status', filter: { options: ['ACTIVE', 'DISABLED'] }, sort: r => (r.enabled ? 'ACTIVE' : 'DISABLED'), text: r => (r.enabled ? 'ACTIVE' : 'DISABLED'), render: r => <Badge status={r.enabled ? 'ACTIVE' : 'DISABLED'} /> },
-    { key: 'last', header: 'Last run', sort: r => r.lastRunAt ?? '', render: r => <span className="small">{fmt(r.lastRunAt)}<div className="muted">{r.lastStatus}</div></span> },
-    { key: 'actions', header: '', width: 170, render: r => can('Editor') ? (
-      <span className="row" onClick={e => e.stopPropagation()}><button onClick={() => setEditing(r)}>Edit</button>
-        <button className="danger" onClick={async () => { if (confirm('Delete this schedule?')) { await api(`/api/schedules/${r.id}`, { method: 'DELETE' }); reload() } }}>Delete</button></span>) : null },
-  ]
+  const cols = useMemo<ColDef<Schedule>[]>(() => [
+    linkCol<Schedule>({ colId: 'name', headerName: 'Name', field: 'name', onOpen: r => can('Editor') && setEditing(r) }),
+    textCol<Schedule>({ colId: 'channel', headerName: 'Channel', field: 'channelName' }),
+    plainCol<Schedule>({ colId: 'when', headerName: 'When', valueGetter: p => (p.data ? `${p.data.cron}  ${p.data.timezone}` : '') }),
+    tagCol<Schedule>({ colId: 'status', headerName: 'Status', valueGetter: p => (p.data?.enabled ? 'ACTIVE' : 'DISABLED'), options: ['ACTIVE', 'DISABLED'] }),
+    dateCol<Schedule>({ colId: 'last', headerName: 'Last run', field: 'lastRunAt' }),
+    plainCol<Schedule>({ colId: 'result', headerName: 'Result', field: 'lastStatus' }),
+  ], [can])
   return (
     <>
       <PageHead title="Schedules">{can('Editor') && <button className="primary" onClick={() => setEditing({ cron: '0 6 * * 1-5', timezone: 'UTC', enabled: true })}><Icon name="plus" size={16} /> New schedule</button>}</PageHead>
       <ErrorText error={error} />
       <Tabs active="all" onChange={() => {}} filtersOn={filters} onToggleFilters={() => setFilters(f => !f)} tabs={[{ key: 'all', label: 'All Schedules', count: data?.length ?? null }]}
-        right={<span className="small muted" style={{ padding: '0 8px 8px' }}>A schedule tells a channel to look for new data at set times. Set the channel source to check only on request (Check every = 0).</span>} />
-      <DataGrid columns={cols} rows={data ?? []} rowKey={r => r.id} showFilters={filters} loading={loading} onRowClick={r => can('Editor') && setEditing(r)} empty="No schedules yet." storageKey="schedules" />
-      {editing && <ScheduleForm initial={editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); reload() }} />}
+        right={<span className="small muted" style={{ padding: '0 8px' }}>A schedule tells a channel to look for new data at set times. Set the channel source to check only on request (Check every = 0).</span>} />
+      <LpGrid<Schedule> columns={cols} rows={data ?? []} rowId={r => r.id} loading={loading} showFilters={filters} storageKey="schedules"
+        onRowClick={r => can('Editor') && setEditing(r)}
+        rowActions={can('Editor') ? (() => [
+          { label: 'Edit', icon: 'schedule', onClick: x => setEditing(x) },
+          { label: 'Delete', danger: true, onClick: async x => { if (confirm('Delete this schedule?')) { await api(`/api/schedules/${x.id}`, { method: 'DELETE' }); toast.success('Schedule deleted.'); reload() } } },
+        ]) : undefined}
+        empty={{ title: 'No schedules yet', text: 'Use a schedule to fetch partner files at fixed times.' }} />
+      {editing && <ScheduleForm initial={editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); toast.success('Schedule saved.'); reload() }} />}
     </>
   )
 }
@@ -87,39 +95,40 @@ export function Alerts() {
   const events = useAsync(() => api<AlertEvent[]>('/api/alerts/events'), [], 10000)
   const kinds = useAsync(() => api<Kind[]>('/api/alerts/kinds'), [])
   const [editing, setEditing] = useState<Partial<Rule> | null>(null)
-  const [testResult, setTestResult] = useState<string | null>(null)
   const [tab, setTab] = useState('rules')
   const [filters, setFilters] = useState(true)
 
-  const ruleCols: Col<Rule>[] = [
-    { key: 'name', header: 'Name', filter: 'text', sort: r => r.name, text: r => r.name, render: r => <span className="idlink">{r.name}</span> },
-    { key: 'kind', header: 'Type', sort: r => r.kind, render: r => kinds.data?.find(k => k.kind === r.kind)?.label ?? r.kind },
-    { key: 'limit', header: 'Limit', render: r => <span className="small">{r.threshold} in {r.windowMinutes} min{r.checkCron ? `, checked at ${r.checkCron}` : ''}</span> },
-    { key: 'notify', header: 'Notify', render: r => <span className="small">{[r.webhookUrl && 'webhook', r.emails].filter(Boolean).join(', ') || 'console only'}</span> },
-    { key: 'status', header: 'Status', filter: { options: ['ACTIVE', 'DISABLED'] }, sort: r => (r.enabled ? 'ACTIVE' : 'DISABLED'), text: r => (r.enabled ? 'ACTIVE' : 'DISABLED'), render: r => <Badge status={r.enabled ? 'ACTIVE' : 'DISABLED'} /> },
-    { key: 'actions', header: '', width: 260, render: r => (
-      <span className="row" onClick={e => e.stopPropagation()}>
-        {can('Editor') && <button onClick={async () => { const r2 = await api<{ message: string }>(`/api/alerts/${r.id}/test`, { method: 'POST', body: {} }); setTestResult(`${r.name}: ${r2.message}`) }}>Check now</button>}
-        {can('Admin') && <button className="danger" onClick={async () => { if (confirm('Delete this alert?')) { await api(`/api/alerts/${r.id}`, { method: 'DELETE' }); rules.reload() } }}>Delete</button>}
-      </span>) },
-  ]
-  const eventCols: Col<AlertEvent>[] = [
-    { key: 'at', header: 'When', width: 190, sort: r => r.at, render: r => <span className="small">{fmt(r.at)}</span> },
-    { key: 'rule', header: 'Alert', filter: 'text', sort: r => r.ruleName, text: r => r.ruleName, render: r => r.ruleName },
-    { key: 'message', header: 'What happened', render: r => <span className="small">{r.message}</span> },
-    { key: 'delivered', header: 'Delivered', render: r => <span className="small">{r.delivered}</span> },
-  ]
+  const ruleCols = useMemo<ColDef<Rule>[]>(() => [
+    linkCol<Rule>({ colId: 'name', headerName: 'Name', field: 'name', onOpen: r => can('Admin') && setEditing(r) }),
+    plainCol<Rule>({ colId: 'kind', headerName: 'Type', valueGetter: p => kinds.data?.find(k => k.kind === p.data?.kind)?.label ?? p.data?.kind }),
+    plainCol<Rule>({ colId: 'limit', headerName: 'Limit', valueGetter: p => (p.data ? `${p.data.threshold} in ${p.data.windowMinutes} min${p.data.checkCron ? `, checked at ${p.data.checkCron}` : ''}` : '') }),
+    plainCol<Rule>({ colId: 'notify', headerName: 'Notify', valueGetter: p => ([p.data?.webhookUrl && 'webhook', p.data?.emails].filter(Boolean).join(', ') || 'console only') }),
+    tagCol<Rule>({ colId: 'status', headerName: 'Status', valueGetter: p => (p.data?.enabled ? 'ACTIVE' : 'DISABLED'), options: ['ACTIVE', 'DISABLED'] }),
+  ], [can, kinds.data])
+  const eventCols = useMemo<ColDef<AlertEvent>[]>(() => [
+    dateCol<AlertEvent>({ colId: 'at', headerName: 'When', field: 'at', sort: 'desc' }),
+    textCol<AlertEvent>({ colId: 'rule', headerName: 'Alert', field: 'ruleName' }),
+    plainCol<AlertEvent>({ colId: 'message', headerName: 'What happened', field: 'message', flex: 2, minWidth: 260 }),
+    plainCol<AlertEvent>({ colId: 'delivered', headerName: 'Delivered', field: 'delivered' }),
+  ], [])
   return (
     <>
       <PageHead title="Alerts">{can('Admin') && <button className="primary" onClick={() => setEditing({ kind: 'errors', threshold: 1, windowMinutes: 60, cooldownMinutes: 60, timezone: 'UTC', enabled: true })}><Icon name="plus" size={16} /> New alert</button>}</PageHead>
-      {testResult && <div className="notice">{testResult}</div>}
       <ErrorText error={rules.error} />
       <Tabs active={tab} onChange={setTab} filtersOn={filters} onToggleFilters={() => setFilters(f => !f)}
         tabs={[{ key: 'rules', label: 'Alert Rules', count: rules.data?.length ?? null }, { key: 'events', label: 'Recent Alerts', count: events.data?.length ?? null }]} />
       {tab === 'rules'
-        ? <DataGrid columns={ruleCols} rows={rules.data ?? []} rowKey={r => r.id} showFilters={filters} loading={rules.loading} onRowClick={r => can('Admin') && setEditing(r)} empty="No alerts yet. Alerts tell you when something goes wrong, by email or chat." storageKey="alert-rules" />
-        : <DataGrid columns={eventCols} rows={events.data ?? []} rowKey={r => String(r.id)} showFilters={filters} loading={events.loading} empty="Nothing has fired." storageKey="alert-events" />}
-      {editing && kinds.data && <AlertForm initial={editing} kinds={kinds.data} onClose={() => setEditing(null)} onDone={() => { setEditing(null); rules.reload() }} />}
+        ? <LpGrid<Rule> key="rules" columns={ruleCols} rows={rules.data ?? []} rowId={r => r.id} loading={rules.loading} showFilters={filters} storageKey="alert-rules"
+            onRowClick={r => can('Admin') && setEditing(r)}
+            rowActions={() => [
+              { label: 'Check now', icon: 'refresh', hidden: !can('Editor'), onClick: async r => { const x = await api<{ message: string; wouldFire: boolean }>(`/api/alerts/${r.id}/test`, { method: 'POST', body: {} }); toast[x.wouldFire ? 'warning' : 'success'](x.message, r.name) } },
+              { label: 'Edit', icon: 'alerts', hidden: !can('Admin'), onClick: r => setEditing(r) },
+              { label: 'Delete', danger: true, hidden: !can('Admin'), onClick: async r => { if (confirm('Delete this alert?')) { await api(`/api/alerts/${r.id}`, { method: 'DELETE' }); toast.success('Alert deleted.'); rules.reload() } } },
+            ]}
+            empty={{ title: 'No alerts yet', text: 'Alerts tell you when something goes wrong, by email or chat.' }} />
+        : <LpGrid<AlertEvent> key="events" columns={eventCols} rows={events.data ?? []} rowId={r => String(r.id)} loading={events.loading} showFilters={filters} storageKey="alert-events"
+            empty={{ title: 'Nothing has fired' }} />}
+      {editing && kinds.data && <AlertForm initial={editing} kinds={kinds.data} onClose={() => setEditing(null)} onDone={() => { setEditing(null); toast.success('Alert saved.'); rules.reload() }} />}
     </>
   )
 }

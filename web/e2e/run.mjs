@@ -139,7 +139,7 @@ try {
   await sleep(800)
   await clickText('button', 'Run all tests')
   await sleep(800)
-  check(await page.evaluate(() => !!document.querySelector('.badge.ok')), 'the saved test passes')
+  check(await page.evaluate(() => [...document.querySelectorAll('.lp-tag')].some(e => e.textContent.trim() === 'PASSED')), 'the saved test passes')
   await clickText('.tabs button', '4. Review')
   await sleep(500)
   await clickText('button', 'Send for review')
@@ -157,7 +157,7 @@ try {
     const text = await page.evaluate(() => document.body.innerText)
     check(!/Request failed|Unexpected|is not defined|undefined/i.test(text) && text.length > 40, `page ${p} loads`)
     await shot('page' + (p === '/' ? '-dashboard' : p.replace('/', '-')))
-    if (['/channels', '/messages', '/mappings', '/users', '/audit'].includes(p)) check(await page.$('table.grid') !== null && (await page.$('.grid-foot')) !== null, `grid with footer on ${p}`)
+    if (['/channels', '/messages', '/mappings', '/users', '/audit'].includes(p)) { await page.waitForSelector('.ag-root', { timeout: 8000 }); check(await page.$('.ag-paging-panel') !== null && (await page.$('.ag-header')) !== null, `grid with pager on ${p}`) }
   }
   await shot('07-assistant')
 } finally {

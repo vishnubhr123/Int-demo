@@ -15,7 +15,7 @@ All nine phases have working code. Honest limits are listed at the end.
 - Browser test: opens the Mapping Studio, reads samples, takes suggestions, connects fields, edits a line, previews, saves, tests, sends for review and publishes.
 
 ## Added in the last round
-- New interface in the style of the reference screenshot: collapsible navy sidebar, blue page titles, orange tab underline with count pills, data grid with column menus, filter row, column chooser, sorting and paging on every list.
+- Interface rebuilt on the Leveraged Platform design tokens (blue #005390, Nunito Sans, 6 px radius, orange tab indicator, outlined status tags) and on AG Grid Community, themed the way the lp-ui-components reference does it. The reference package itself is not imported (it is proprietary); only its patterns and token values were followed. Every list uses one grid wrapper (`web/admin-console/src/components/grid`): floating filter row, column menu (sort, pin, resize, reorder), Columns panel with show/hide and four row densities, native pager ("Rows per page", page x / y), tag cells, ⋮ row-action menus, CSV export, remembered column layout, and server-side paging, sorting and filtering for Messages. Also a Drawer for message details, toasts, and lazy-loaded pages.
 - Messages: tabs with live counts, server-side sort and search, select several and reprocess, export the page.
 - Excel (.xlsx) workbooks can be read as a mapping source (sheet name, header row).
 - Code library: shared JavaScript functions available in every filter and transformer of a company.

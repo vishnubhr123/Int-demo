@@ -1,54 +1,58 @@
-import { useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
+import type { ColDef } from 'ag-grid-community'
 import { api } from '../api'
 import { useAuth } from '../auth'
-import { DataGrid, Tabs, type Col } from '../components/DataGrid'
+import { dateCol, plainCol, selectCol, tagCol, textCol } from '../components/grid/columns'
+import { LpGrid } from '../components/grid/LpGrid'
 import { Icon } from '../components/Icon'
-import { Badge, ErrorText, Field, Modal, PageHead, fmt, useAsync } from '../ui'
+import { Tabs } from '../components/Tabs'
+import { toast } from '../components/Toast'
+import { ErrorText, Field, Modal, PageHead, useAsync } from '../ui'
 
 interface User { id: string; email: string; displayName: string; role: string; enabled: boolean; lastLoginAt?: string; lockedUntil?: string }
 interface Tenant { id: string; name: string; slug: string; enabled: boolean; createdAt: string }
 interface Audit { id: number; userEmail: string; action: string; entityType: string; entityId: string; at: string; ip: string }
+
+const userStatus = (u: User) => (u.lockedUntil && new Date(u.lockedUntil) > new Date() ? 'LOCKED' : u.enabled ? 'ACTIVE' : 'DISABLED')
 
 export function Users() {
   const { me } = useAuth()
   const { data, error, reload, loading } = useAsync(() => api<User[]>('/api/users'), [])
   const [creating, setCreating] = useState(false)
   const [resetFor, setResetFor] = useState<User | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
   const [tab, setTab] = useState('all')
   const [filters, setFilters] = useState(true)
   const roles = me?.role === 'SuperAdmin' ? ['Viewer', 'Editor', 'TenantAdmin', 'SuperAdmin'] : ['Viewer', 'Editor', 'TenantAdmin']
   const all = data ?? []
-  const locked = (u: User) => !!u.lockedUntil && new Date(u.lockedUntil) > new Date()
-  const rows = tab === 'active' ? all.filter(u => u.enabled && !locked(u)) : tab === 'disabled' ? all.filter(u => !u.enabled) : tab === 'locked' ? all.filter(locked) : all
+  const rows = tab === 'all' ? all : all.filter(u => userStatus(u) === tab)
 
-  async function update(u: User, patch: Partial<User>) {
-    setActionError(null)
-    try { await api(`/api/users/${u.id}`, { method: 'PUT', body: { displayName: u.displayName, role: u.role, enabled: u.enabled, ...patch } }); reload() }
-    catch (e) { setActionError((e as Error).message) }
+  async function update(u: User, patch: Partial<User>, done: string) {
+    try { await api(`/api/users/${u.id}`, { method: 'PUT', body: { displayName: u.displayName, role: u.role, enabled: u.enabled, ...patch } }); toast.success(done); reload() }
+    catch (e) { toast.error((e as Error).message, 'Could not update the user') }
   }
-  const cols: Col<User>[] = [
-    { key: 'name', header: 'Name', filter: 'text', sort: r => r.displayName, text: r => r.displayName, render: r => <strong>{r.displayName}</strong> },
-    { key: 'email', header: 'Email', filter: 'text', sort: r => r.email, text: r => r.email, render: r => r.email },
-    { key: 'role', header: 'Role', filter: { options: roles }, sort: r => r.role, text: r => r.role, render: r => (
-      <select value={r.role} disabled={r.id === me?.id} onClick={e => e.stopPropagation()} onChange={e => update(r, { role: e.target.value })}>{roles.map(x => <option key={x}>{x}</option>)}</select>) },
-    { key: 'status', header: 'Status', sort: r => (locked(r) ? 'locked' : r.enabled ? 'active' : 'disabled'), render: r => (locked(r) ? <Badge status="LOCKED" /> : <Badge status={r.enabled ? 'ACTIVE' : 'DISABLED'} />) },
-    { key: 'last', header: 'Last sign-in', sort: r => r.lastLoginAt ?? '', render: r => <span className="small">{fmt(r.lastLoginAt)}</span> },
-    { key: 'actions', header: '', width: 230, render: r => (
-      <span className="row" onClick={e => e.stopPropagation()}>
-        {r.id !== me?.id && <button onClick={() => update(r, { enabled: !r.enabled })}>{r.enabled ? 'Disable' : 'Enable'}</button>}
-        <button onClick={() => setResetFor(r)}>Reset password</button>
-      </span>) },
-  ]
+  const cols = useMemo<ColDef<User>[]>(() => [
+    textCol<User>({ colId: 'name', headerName: 'Name', field: 'displayName', cellStyle: { fontWeight: 700 } }),
+    textCol<User>({ colId: 'email', headerName: 'Email', field: 'email' }),
+    tagCol<User>({ colId: 'role', headerName: 'Role', field: 'role', options: roles, colors: { Viewer: '#6b7280', Editor: '#005390', TenantAdmin: '#23890b', SuperAdmin: '#b54708' } }),
+    tagCol<User>({ colId: 'status', headerName: 'Status', valueGetter: p => (p.data ? userStatus(p.data) : ''), options: ['ACTIVE', 'LOCKED', 'DISABLED'] }),
+    dateCol<User>({ colId: 'last', headerName: 'Last sign-in', field: 'lastLoginAt' }),
+  ], [roles.join('|')])  // eslint-disable-line react-hooks/exhaustive-deps
+
   return (
     <>
       <PageHead title="Users"><button className="primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} /> Add user</button></PageHead>
-      <ErrorText error={error ?? actionError} />
+      <ErrorText error={error} />
       <Tabs active={tab} onChange={setTab} filtersOn={filters} onToggleFilters={() => setFilters(f => !f)}
-        tabs={[{ key: 'all', label: 'All Users', count: all.length }, { key: 'active', label: 'Active', count: all.filter(u => u.enabled && !locked(u)).length },
-          { key: 'locked', label: 'Locked', count: all.filter(locked).length }, { key: 'disabled', label: 'Disabled', count: all.filter(u => !u.enabled).length }]} />
-      <DataGrid columns={cols} rows={rows} rowKey={r => r.id} showFilters={filters} loading={loading} empty="No users." storageKey="users" />
-      {creating && <CreateUser roles={roles} onClose={() => setCreating(false)} onDone={() => { setCreating(false); reload() }} />}
+        tabs={[{ key: 'all', label: 'All Users', count: all.length }, { key: 'ACTIVE', label: 'Active', count: all.filter(u => userStatus(u) === 'ACTIVE').length },
+          { key: 'LOCKED', label: 'Locked', count: all.filter(u => userStatus(u) === 'LOCKED').length }, { key: 'DISABLED', label: 'Disabled', count: all.filter(u => userStatus(u) === 'DISABLED').length }]} />
+      <LpGrid<User> columns={cols} rows={rows} rowId={r => r.id} loading={loading} showFilters={filters} storageKey="users"
+        rowActions={u => [
+          ...roles.filter(r => r !== u.role && u.id !== me?.id).map(r => ({ label: `Make ${r}`, icon: 'users', onClick: (x: User) => update(x, { role: r }, `${x.email} is now ${r}.`) })),
+          { label: u.enabled ? 'Disable' : 'Enable', icon: 'stop', hidden: u.id === me?.id, onClick: x => update(x, { enabled: !x.enabled }, x.enabled ? 'User disabled.' : 'User enabled.') },
+          { label: 'Reset password', icon: 'key', onClick: x => setResetFor(x) },
+        ]}
+        empty={{ title: 'No users' }} />
+      {creating && <CreateUser roles={roles} onClose={() => setCreating(false)} onDone={() => { setCreating(false); toast.success('User created. They must change the password at first sign-in.'); reload() }} />}
       {resetFor && <ResetPassword user={resetFor} onClose={() => setResetFor(null)} />}
     </>
   )
@@ -78,20 +82,17 @@ function CreateUser({ roles, onClose, onDone }: { roles: string[]; onClose: () =
 function ResetPassword({ user, onClose }: { user: User; onClose: () => void }) {
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
-  const [done, setDone] = useState(false)
   async function submit(e: FormEvent) {
     e.preventDefault(); setError(null)
-    try { await api(`/api/users/${user.id}/reset-password`, { body: { password } }); setDone(true) } catch (err) { setError((err as Error).message) }
+    try { await api(`/api/users/${user.id}/reset-password`, { body: { password } }); toast.success(`${user.email} must choose a new password at the next sign-in.`); onClose() } catch (err) { setError((err as Error).message) }
   }
   return (
     <Modal title={`Reset password: ${user.email}`} onClose={onClose}>
-      {done ? <p>Done. {user.email} must choose a new password at the next sign-in.</p> : (
-        <form className="stack" onSubmit={submit}>
-          <Field label="Temporary password"><input required value={password} onChange={e => setPassword(e.target.value)} autoComplete="off" /></Field>
-          <ErrorText error={error} />
-          <button className="primary">Reset</button>
-        </form>
-      )}
+      <form className="stack" onSubmit={submit}>
+        <Field label="Temporary password"><input required value={password} onChange={e => setPassword(e.target.value)} autoComplete="off" /></Field>
+        <ErrorText error={error} />
+        <button className="primary">Reset</button>
+      </form>
     </Modal>
   )
 }
@@ -100,31 +101,29 @@ export function Tenants() {
   const { setTenantOverride, tenantOverride } = useAuth()
   const { data, error, reload, loading } = useAsync(() => api<Tenant[]>('/api/tenants'), [])
   const [creating, setCreating] = useState(false)
-  const [actionError, setActionError] = useState<string | null>(null)
   const [filters, setFilters] = useState(true)
 
   async function toggle(t: Tenant) {
-    setActionError(null)
-    try { await api(`/api/tenants/${t.id}/enabled`, { method: 'PUT', body: { enabled: !t.enabled } }); reload() } catch (e) { setActionError((e as Error).message) }
+    try { await api(`/api/tenants/${t.id}/enabled`, { method: 'PUT', body: { enabled: !t.enabled } }); toast.success(t.enabled ? 'Tenant disabled.' : 'Tenant enabled.'); reload() } catch (e) { toast.error((e as Error).message) }
   }
-  const cols: Col<Tenant>[] = [
-    { key: 'name', header: 'Company', filter: 'text', sort: r => r.name, text: r => r.name, render: r => <strong>{r.name}</strong> },
-    { key: 'slug', header: 'Short name', filter: 'text', sort: r => r.slug, text: r => r.slug, render: r => r.slug },
-    { key: 'status', header: 'Status', sort: r => (r.enabled ? 'active' : 'disabled'), render: r => <Badge status={r.enabled ? 'ACTIVE' : 'DISABLED'} /> },
-    { key: 'created', header: 'Created', sort: r => r.createdAt, render: r => <span className="small">{fmt(r.createdAt)}</span> },
-    { key: 'actions', header: '', width: 260, render: r => (
-      <span className="row">
-        <button className={tenantOverride === r.id ? 'primary' : ''} onClick={() => setTenantOverride(tenantOverride === r.id ? null : r.id)}>{tenantOverride === r.id ? 'Working in this tenant' : 'Work in'}</button>
-        {r.slug !== 'system' && <button onClick={() => toggle(r)}>{r.enabled ? 'Disable' : 'Enable'}</button>}
-      </span>) },
-  ]
+  const cols = useMemo<ColDef<Tenant>[]>(() => [
+    textCol<Tenant>({ colId: 'name', headerName: 'Company', field: 'name', cellStyle: { fontWeight: 700 } }),
+    textCol<Tenant>({ colId: 'slug', headerName: 'Short name', field: 'slug' }),
+    tagCol<Tenant>({ colId: 'status', headerName: 'Status', valueGetter: p => (p.data?.enabled ? 'ACTIVE' : 'DISABLED'), options: ['ACTIVE', 'DISABLED'] }),
+    dateCol<Tenant>({ colId: 'created', headerName: 'Created', field: 'createdAt' }),
+  ], [])
   return (
     <>
       <PageHead title="Tenants"><button className="primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} /> New tenant</button></PageHead>
-      <ErrorText error={error ?? actionError} />
+      <ErrorText error={error} />
       <Tabs active="all" onChange={() => {}} filtersOn={filters} onToggleFilters={() => setFilters(f => !f)} tabs={[{ key: 'all', label: 'All Tenants', count: data?.length ?? null }]} />
-      <DataGrid columns={cols} rows={data ?? []} rowKey={r => r.id} showFilters={filters} loading={loading} empty="No tenants." storageKey="tenants" />
-      {creating && <CreateTenant onClose={() => setCreating(false)} onDone={() => { setCreating(false); reload() }} />}
+      <LpGrid<Tenant> columns={cols} rows={data ?? []} rowId={r => r.id} loading={loading} showFilters={filters} storageKey="tenants"
+        rowActions={t => [
+          { label: tenantOverride === t.id ? 'Stop working in this tenant' : 'Work in this tenant', icon: 'tenants', onClick: x => setTenantOverride(tenantOverride === x.id ? null : x.id) },
+          { label: t.enabled ? 'Disable' : 'Enable', icon: 'stop', hidden: t.slug === 'system', onClick: toggle },
+        ]}
+        empty={{ title: 'No tenants' }} />
+      {creating && <CreateTenant onClose={() => setCreating(false)} onDone={() => { setCreating(false); toast.success('Tenant created.'); reload() }} />}
     </>
   )
 }
@@ -153,20 +152,21 @@ function CreateTenant({ onClose, onDone }: { onClose: () => void; onDone: () => 
 export function AuditLog() {
   const { data, error, loading, reload } = useAsync(() => api<Audit[]>('/api/audit?limit=500'), [])
   const [filters, setFilters] = useState(true)
-  const actions = [...new Set((data ?? []).map(a => a.action))].sort()
-  const cols: Col<Audit>[] = [
-    { key: 'at', header: 'When', width: 190, sort: r => r.at, render: r => <span className="small">{fmt(r.at)}</span> },
-    { key: 'who', header: 'Who', filter: 'text', sort: r => r.userEmail, text: r => r.userEmail, render: r => r.userEmail },
-    { key: 'action', header: 'Action', filter: { options: actions }, sort: r => r.action, text: r => r.action, render: r => r.action },
-    { key: 'item', header: 'Item', filter: 'text', sort: r => r.entityType, text: r => `${r.entityType} ${r.entityId}`, render: r => <span className="small">{r.entityType} {r.entityId.slice(0, 8)}</span> },
-    { key: 'ip', header: 'From', sort: r => r.ip, render: r => <span className="small">{r.ip}</span> },
-  ]
+  const actions = useMemo(() => [...new Set((data ?? []).map(a => a.action))].sort(), [data])
+  const cols = useMemo<ColDef<Audit>[]>(() => [
+    dateCol<Audit>({ colId: 'at', headerName: 'When', field: 'at', sort: 'desc' }),
+    textCol<Audit>({ colId: 'who', headerName: 'Who', field: 'userEmail' }),
+    selectCol<Audit>({ colId: 'action', headerName: 'Action', field: 'action', options: actions }),
+    textCol<Audit>({ colId: 'item', headerName: 'Item', valueGetter: p => (p.data ? `${p.data.entityType} ${p.data.entityId.slice(0, 8)}` : '') }),
+    plainCol<Audit>({ colId: 'ip', headerName: 'From', field: 'ip', maxWidth: 160 }),
+  ], [actions])
   return (
     <>
       <PageHead title="Audit log"><button onClick={reload}><Icon name="refresh" size={15} /> Refresh</button></PageHead>
       <ErrorText error={error} />
       <Tabs active="all" onChange={() => {}} filtersOn={filters} onToggleFilters={() => setFilters(f => !f)} tabs={[{ key: 'all', label: 'Recent activity', count: data?.length ?? null }]} />
-      <DataGrid columns={cols} rows={data ?? []} rowKey={r => String(r.id)} showFilters={filters} loading={loading} empty="Nothing recorded yet." defaultSize={50} storageKey="audit" />
+      <LpGrid<Audit> columns={cols} rows={data ?? []} rowId={r => String(r.id)} loading={loading} showFilters={filters} storageKey="audit" pageSize={50} defaultDensity="standard"
+        empty={{ title: 'Nothing recorded yet' }} />
     </>
   )
 }

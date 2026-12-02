@@ -1,10 +1,16 @@
 import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
+import type { ColDef } from 'ag-grid-community'
 import { api, type Channel } from '../api'
 import { useAuth } from '../auth'
+import { dateCol, linkCol, plainCol, selectCol, tagCol, textCol } from '../components/grid/columns'
+import { LpGrid, type RemoteQuery } from '../components/grid/LpGrid'
+import { Drawer } from '../components/Drawer'
 import { Icon } from '../components/Icon'
-import { DataGrid, Tabs, initialGrid, type Col, type GridState } from '../components/DataGrid'
-import { Badge, ErrorText, Modal, PageHead, fmt, useAsync } from '../ui'
+import { StatusTag } from '../components/Tag'
+import { Tabs } from '../components/Tabs'
+import { toast } from '../components/Toast'
+import { ErrorText, PageHead, fmt, useAsync } from '../ui'
 
 interface Msg { id: string; channelId: string; channelName: string; receivedAt: string; status: string; correlationId?: string; error?: string; originalMessageId?: string }
 interface Detail {
@@ -18,84 +24,90 @@ interface Detail {
 interface Counts { all: number; byStatus: Record<string, number> }
 
 const TAB_STATUS: Record<string, string> = { attention: 'ERROR', queued: 'QUEUED', sent: 'SENT', filtered: 'FILTERED' }
-const SORT_KEYS: Record<string, string> = { received: 'received', status: 'status', channel: 'channel', reference: 'reference' }
+const STATUSES = ['RECEIVED', 'QUEUED', 'SENT', 'FILTERED', 'ERROR', 'PROCESSED']
 
 export function Messages() {
   const { can } = useAuth()
   const [params, setParams] = useSearchParams()
-  const initialStatus = params.get('status')
-  const [tab, setTab] = useState(initialStatus === 'ERROR' ? 'attention' : initialStatus === 'QUEUED' ? 'queued' : initialStatus === 'SENT' ? 'sent' : initialStatus === 'FILTERED' ? 'filtered' : 'all')
-  const [grid, setGrid] = useState<GridState>({ ...initialGrid(20), sortKey: 'received', sortDir: 'desc' })
+  const s0 = params.get('status')
+  const [tab, setTab] = useState(s0 === 'ERROR' ? 'attention' : s0 === 'QUEUED' ? 'queued' : s0 === 'SENT' ? 'sent' : s0 === 'FILTERED' ? 'filtered' : 'all')
   const [filters, setFilters] = useState(true)
   const [open, setOpen] = useState<string | null>(null)
-  const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [info, setInfo] = useState<string | null>(null)
+  const [selected, setSelected] = useState<string[]>([])
+  const [reload, setReload] = useState(0)
   const [err, setErr] = useState<string | null>(null)
   const channels = useAsync(() => api<Channel[]>('/api/channels'), [])
-
-  const channelId = params.get('channelId') ?? channels.data?.find(c => c.name === grid.filters.channel)?.id ?? ''
-  const status = TAB_STATUS[tab] ?? grid.filters.status ?? ''
-  const qs = new URLSearchParams({ limit: String(grid.size), offset: String((grid.page - 1) * grid.size), desc: String(grid.sortDir === 'desc') })
-  if (grid.sortKey && SORT_KEYS[grid.sortKey]) qs.set('sort', SORT_KEYS[grid.sortKey])
-  if (channelId) qs.set('channelId', channelId)
-  if (status) qs.set('status', status)
-  if (grid.filters.reference) qs.set('q', grid.filters.reference)
-  const dep = JSON.stringify([qs.toString()])
-  const list = useAsync(() => api<{ total: number; items: Msg[] }>(`/api/messages?${qs}`), [dep], 5000)
-  const counts = useAsync(() => api<Counts>(`/api/messages/counts${channelId ? `?channelId=${channelId}` : ''}`), [channelId], 8000)
+  const channelId = params.get('channelId') ?? ''
+  const counts = useAsync(() => api<Counts>(`/api/messages/counts${channelId ? `?channelId=${channelId}` : ''}`), [channelId, reload], 8000)
   const c = counts.data?.byStatus ?? {}
 
-  const cols: Col<Msg>[] = useMemo(() => [
-    { key: 'id', header: 'Message', width: 150, render: r => <a href="#" className="idlink" onClick={e => { e.preventDefault(); e.stopPropagation(); setOpen(r.id) }}>{r.id.slice(0, 8)}…</a> },
-    { key: 'reference', header: 'Reference / content', width: 220, filter: 'text' as const, render: r => r.correlationId ?? <span className="muted">—</span> },
-    { key: 'channel', header: 'Channel', filter: { options: (channels.data ?? []).map(x => x.name) }, render: r => r.channelName },
-    { key: 'status', header: 'Status', filter: tab === 'all' ? { options: ['RECEIVED', 'QUEUED', 'SENT', 'FILTERED', 'ERROR', 'PROCESSED'] } : undefined, render: r => <Badge status={r.status} /> },
-    { key: 'received', header: 'Received', render: r => <span className="small">{fmt(r.receivedAt)}</span> },
-    { key: 'error', header: 'Error', hidden: false, render: r => <span className="small bad-text">{r.error}</span> },
-  ], [channels.data, tab])
+  const channelNames = (channels.data ?? []).map(x => x.name)
+  const cols = useMemo<ColDef<Msg>[]>(() => [
+    linkCol<Msg>({ colId: 'id', headerName: 'Message', field: 'id', filter: false, sortable: false, minWidth: 130, maxWidth: 160, flex: undefined, valueFormatter: p => String(p.value ?? '').slice(0, 8) + '…', onOpen: r => setOpen(r.id) }),
+    textCol<Msg>({ colId: 'reference', headerName: 'Reference / content', field: 'correlationId', valueFormatter: p => p.value ?? '—' }),
+    selectCol<Msg>({ colId: 'channel', headerName: 'Channel', field: 'channelName', options: channelNames }),
+    tagCol<Msg>({ colId: 'status', headerName: 'Status', field: 'status', options: STATUSES, filter: tab === 'all' ? undefined : false }),
+    dateCol<Msg>({ colId: 'received', headerName: 'Received', field: 'receivedAt', remote: true }),
+    plainCol<Msg>({ colId: 'error', headerName: 'Error', field: 'error', sortable: false, cellStyle: { color: '#b42318' }, minWidth: 200 }),
+  ], [channelNames.join('|'), tab])  // eslint-disable-line react-hooks/exhaustive-deps
 
-  function exportCsv() {
-    const rows = list.data?.items ?? []
-    const esc = (v: string) => `"${v.replace(/"/g, '""')}"`
-    const csv = ['id,reference,channel,status,received,error', ...rows.map(r => [r.id, r.correlationId ?? '', r.channelName, r.status, r.receivedAt, r.error ?? ''].map(x => esc(String(x))).join(','))].join('\r\n')
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'messages.csv'; a.click()
+  async function fetchRows(q: RemoteQuery) {
+    const qs = new URLSearchParams({ limit: String(q.end - q.start), offset: String(q.start), desc: String((q.sortDir ?? 'desc') === 'desc') })
+    qs.set('sort', ['status', 'channel', 'reference', 'received'].includes(q.sortKey ?? '') ? q.sortKey! : 'received')
+    const ch = channelId || (channels.data ?? []).find(x => x.name === q.filters.channel)?.id
+    if (ch) qs.set('channelId', ch)
+    const st = TAB_STATUS[tab] ?? q.filters.status
+    if (st) qs.set('status', st)
+    if (q.filters.reference) qs.set('q', q.filters.reference)
+    const r = await api<{ total: number; items: Msg[] }>(`/api/messages?${qs}`)
+    return { rows: r.items, total: r.total }
   }
-  async function reprocessSelected() {
-    setErr(null); setInfo(null)
+
+  async function exportPage() {
+    const r = await fetchRows({ start: 0, end: 200, filters: {} })
+    const esc = (v: string) => `"${v.replace(/"/g, '""')}"`
+    const csv = ['id,reference,channel,status,received,error', ...r.rows.map(m => [m.id, m.correlationId ?? '', m.channelName, m.status, m.receivedAt, m.error ?? ''].map(x => esc(String(x))).join(','))].join('\r\n')
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'messages.csv'; a.click()
+    toast.info(`Exported ${r.rows.length} message(s) of ${r.total}.`)
+  }
+  async function reprocess(ids: string[]) {
+    setErr(null)
     try {
-      const r = await api<{ done: number; skipped: string[] }>('/api/messages/bulk-reprocess', { body: { ids: [...selected] } })
-      setInfo(`${r.done} message(s) reprocessed.${r.skipped.length ? ' Skipped: ' + r.skipped.join('; ') : ''}`); setSelected(new Set()); list.reload()
+      const r = await api<{ done: number; skipped: string[] }>('/api/messages/bulk-reprocess', { body: { ids } })
+      toast[r.skipped.length ? 'warning' : 'success'](`${r.done} message(s) reprocessed.${r.skipped.length ? ' Skipped: ' + r.skipped.join('; ') : ''}`)
+      setReload(x => x + 1)
     } catch (e) { setErr((e as Error).message) }
   }
-  const changeTab = (k: string) => { setTab(k); setGrid(g => ({ ...g, page: 1 })); setSelected(new Set()) }
 
   return (
     <>
       <PageHead title="Messages">
         {channelId && <button onClick={() => { const p = new URLSearchParams(params); p.delete('channelId'); setParams(p) }}>Showing one channel · show all ×</button>}
-        <button onClick={() => { list.reload(); counts.reload() }}><Icon name="refresh" size={15} /> Refresh</button>
-        <button onClick={exportCsv} disabled={!list.data?.items.length}><Icon name="download" size={15} /> Export this page</button>
+        <button onClick={() => setReload(x => x + 1)}><Icon name="refresh" size={15} /> Refresh</button>
+        <button onClick={exportPage}><Icon name="download" size={15} /> Export CSV</button>
       </PageHead>
-      <Tabs active={tab} onChange={changeTab} filtersOn={filters} onToggleFilters={() => setFilters(f => !f)}
+      <Tabs active={tab} onChange={k => { setTab(k); setSelected([]) }} filtersOn={filters} onToggleFilters={() => setFilters(f => !f)}
         tabs={[{ key: 'all', label: 'All Messages', count: counts.data?.all ?? null }, { key: 'attention', label: 'Needs Attention', count: c.ERROR ?? 0 },
           { key: 'queued', label: 'Queued', count: (c.QUEUED ?? 0) + (c.RECEIVED ?? 0) }, { key: 'sent', label: 'Sent', count: c.SENT ?? 0 }, { key: 'filtered', label: 'Filtered', count: c.FILTERED ?? 0 }]} />
-      {(selected.size > 0 || info || err) && (
+      {(selected.length > 0 || err) && (
         <div className="grid-toolbar">
-          {selected.size > 0 && <><span className="sel-info">{selected.size} selected</span>{can('Editor') && <button className="primary" onClick={reprocessSelected}>Reprocess selected</button>}<button onClick={() => setSelected(new Set())}>Clear</button></>}
-          {info && <span className="notice inline">{info}</span>}
+          {selected.length > 0 && <><span className="sel-info">{selected.length} selected</span>{can('Editor') && <button className="primary sm" onClick={() => reprocess(selected)}>Reprocess selected</button>}</>}
           <ErrorText error={err} />
         </div>
       )}
-      <ErrorText error={list.error} />
-      <DataGrid columns={cols} rows={list.data?.items ?? []} rowKey={r => r.id} showFilters={filters} loading={list.loading}
-        remote={{ total: list.data?.total ?? 0, state: grid, onState: setGrid }} selectable selected={selected} onSelect={setSelected}
-        onRowClick={r => setOpen(r.id)} empty="No messages match." storageKey="messages" />
-      {open && <MessageDetail id={open} onClose={() => setOpen(null)} onChange={list.reload} />}
+      <LpGrid<Msg> columns={cols} fetchRows={fetchRows} queryKey={`${tab}|${channelId}|${reload}`} pollMs={8000} rowId={r => r.id}
+        showFilters={filters} selectable onSelectionChange={setSelected} onRowClick={r => setOpen(r.id)} storageKey="messages" onError={setErr}
+        rowActions={() => [
+          { label: 'Open details', icon: 'messages', onClick: x => setOpen(x.id) },
+          { label: 'Reprocess', icon: 'refresh', hidden: !can('Editor'), onClick: x => reprocess([x.id]) },
+        ]}
+        empty={{ title: 'No messages match', text: 'Change the tab or the filters.' }} />
+      {open && <MessageDrawer id={open} onClose={() => setOpen(null)} onChange={() => setReload(x => x + 1)} />}
     </>
   )
 }
 
-function MessageDetail({ id, onClose, onChange }: { id: string; onClose: () => void; onChange: () => void }) {
+function MessageDrawer({ id, onClose, onChange }: { id: string; onClose: () => void; onChange: () => void }) {
   const { can } = useAuth()
   const [current, setCurrent] = useState(id)
   const d = useAsync(() => api<Detail>(`/api/messages/${current}`), [current], 4000)
@@ -108,24 +120,22 @@ function MessageDetail({ id, onClose, onChange }: { id: string; onClose: () => v
   }
   async function resend(destId: string) {
     setError(null)
-    try { await api(`/api/messages/${current}/destinations/${destId}/resend`, { method: 'POST' }); d.reload(); onChange() } catch (e) { setError((e as Error).message) }
+    try { await api(`/api/messages/${current}/destinations/${destId}/resend`, { method: 'POST' }); toast.success('Queued to be sent again.'); d.reload(); onChange() } catch (e) { setError((e as Error).message) }
   }
   async function reprocess() {
     setError(null)
-    try { const r = await api<{ messageId: string }>(`/api/messages/${current}/reprocess`, { method: 'POST' }); onChange(); setCurrent(r.messageId); setExplained(null) } catch (e) { setError((e as Error).message) }
+    try { const r = await api<{ messageId: string }>(`/api/messages/${current}/reprocess`, { method: 'POST' }); toast.success('Message reprocessed. Showing the new copy.'); onChange(); setCurrent(r.messageId); setExplained(null) } catch (e) { setError((e as Error).message) }
   }
 
   return (
-    <Modal title="Message" onClose={onClose} wide>
+    <Drawer title={<>Message {d.data && <StatusTag status={d.data.message.status} />}</>} onClose={onClose}
+      actions={can('Editor') && d.data ? <button onClick={reprocess}>Reprocess from original</button> : undefined}>
       <ErrorText error={error ?? d.error} />
       {d.data && (
         <div className="stack">
-          <div className="row between">
-            <div><Badge status={d.data.message.status} /> <span className="small muted">{d.data.message.channelName} · {fmt(d.data.message.receivedAt)} · {d.data.message.id}</span></div>
-            {can('Editor') && <button onClick={reprocess}>Reprocess from original</button>}
-          </div>
+          <div className="small muted">{d.data.message.channelName} · {fmt(d.data.message.receivedAt)} · {d.data.message.id}</div>
           {d.data.message.originalMessageId && <div className="small"><a href="#" onClick={e => { e.preventDefault(); setCurrent(d.data!.message.originalMessageId!) }}>Reprocessed from an earlier message</a></div>}
-          {(d.data.message.error || d.data.destinations.some(x => x.lastError)) && can('Editor') && <div><button onClick={explain}>Explain this error</button></div>}
+          {(d.data.message.error || d.data.destinations.some(x => x.lastError)) && can('Editor') && <div><button className="sm" onClick={explain}>Explain this error</button></div>}
           {explained && <div className="notice" style={{ whiteSpace: 'pre-wrap' }}>{explained}</div>}
           {d.data.message.error && <div className="error">{d.data.message.error}</div>}
           {d.data.validation && <details open><summary>What is wrong with the file</summary><pre className="log">{d.data.validation}</pre></details>}
@@ -139,14 +149,14 @@ function MessageDetail({ id, onClose, onChange }: { id: string; onClose: () => v
             <thead><tr><th>Name</th><th>Status</th><th className="num">Attempts</th><th>Last error</th><th></th></tr></thead>
             <tbody>
               {d.data.destinations.map(x => (
-                <tr key={x.id}><td>{x.destinationName}</td><td><Badge status={x.status} /></td><td className="num">{x.attempts}</td>
+                <tr key={x.id}><td>{x.destinationName}</td><td><StatusTag status={x.status} /></td><td className="num">{x.attempts}</td>
                   <td className="small bad-text">{x.lastError}</td>
-                  <td>{can('Editor') && ['ERROR', 'SENT', 'RETRY'].includes(x.status) && <button onClick={() => resend(x.id)}>Send again</button>}</td></tr>
+                  <td>{can('Editor') && ['ERROR', 'SENT', 'RETRY'].includes(x.status) && <button className="sm" onClick={() => resend(x.id)}>Send again</button>}</td></tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
-    </Modal>
+    </Drawer>
   )
 }

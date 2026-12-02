@@ -375,7 +375,7 @@ function TestTab({ def, id, canEdit, dirty }: { def: MappingDef; id: string | nu
               const o = outcomes?.find(x => x.id === t.id)
               return (
                 <tr key={t.id}><td>{t.name}</td>
-                  <td>{o ? <Badge status={o.passed ? 'SENT' : 'ERROR'} /> : <span className="muted small">not run</span>}</td>
+                  <td>{o ? <Badge status={o.passed ? 'PASSED' : 'FAILED'} /> : <span className="muted small">not run</span>}</td>
                   <td className="small bad-text">{o?.error}</td>
                   <td className="actions">{canEdit && <button onClick={async () => { await api(`/api/mappings/${id}/tests/${t.id}`, { method: 'DELETE' }); tests.reload() }}>Delete</button>}</td></tr>
               )

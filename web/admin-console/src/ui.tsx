@@ -1,11 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { StatusTag } from './components/Tag'
 
+/** Status pill. Kept for older call sites; see components/Tag for the full set of options. */
 export function Badge({ status }: { status: string }) {
-  const s = status.toUpperCase()
-  const cls = ['SENT', 'DEPLOYED', 'PROCESSED', 'PUBLISHED', 'ACTIVE'].includes(s) ? 'ok'
-    : ['ERROR', 'FAILED'].includes(s) ? 'bad'
-    : ['QUEUED', 'RETRY', 'SENDING', 'RECEIVED'].includes(s) ? 'warn' : 'muted'
-  return <span className={`badge ${cls}`}>{s}</span>
+  return <StatusTag status={status} />
 }
 
 export function PageHead({ title, children }: { title: string; children?: ReactNode }) {
