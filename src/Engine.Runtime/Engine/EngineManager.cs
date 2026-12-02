@@ -13,7 +13,8 @@ public sealed record ChannelState(string State, string? Error, DateTime? Deploye
 
 /// <summary>Deploys channels, runs the destination dispatcher (retry queue), and prunes old messages.</summary>
 public sealed class EngineManager(
-    ChannelRepo channels, MessageRepo messages, ScriptRunner scripts, EngineOptions options, ILogger<EngineManager> log)
+    ChannelRepo channels, MessageRepo messages, ScriptRunner scripts, MappingResolver mappings, ControlNumberRepo controls,
+    EngineOptions options, ILogger<EngineManager> log)
     : BackgroundService, IChannelRouter
 {
     private readonly ConcurrentDictionary<Guid, ChannelRuntime> _running = new();
@@ -36,10 +37,11 @@ public sealed class EngineManager(
         await _deployLock.WaitAsync(ct);
         try
         {
+            if (_running.TryGetValue(row.Id, out var current) && current.Revision == row.Revision) return; // already running this version
             if (_running.TryRemove(row.Id, out var old)) await old.DisposeAsync();
             _failures.TryRemove(row.Id, out _);
             var globals = _globals.GetOrAdd(row.TenantId, _ => new());
-            var rt = new ChannelRuntime(row, messages, scripts, options, log, globals);
+            var rt = new ChannelRuntime(row, messages, scripts, mappings, controls, options, log, globals);
             try
             {
                 await rt.StartAsync(this, _stopping == default ? ct : _stopping);
@@ -55,6 +57,15 @@ public sealed class EngineManager(
         }
         finally { _deployLock.Release(); }
     }
+
+    /// <summary>Asks a polling source (file, SFTP, FTP, DB, API, S3) to check for data now.</summary>
+    public bool Trigger(Guid channelId)
+    {
+        if (_running.TryGetValue(channelId, out var rt) && rt.Source is ITriggerable t) { t.Trigger(); return true; }
+        return false;
+    }
+
+    public IReadOnlyCollection<ChannelRuntime> Running => _running.Values.ToList();
 
     public async Task UndeployAsync(Guid channelId)
     {
@@ -77,21 +88,18 @@ public sealed class EngineManager(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _stopping = stoppingToken;
-        try
-        {
-            foreach (var row in await channels.ListEnabledAllTenantsAsync(stoppingToken))
-            {
-                try { await DeployAsync(row, stoppingToken); }
-                catch (Exception) { /* recorded in _failures */ }
-            }
-        }
-        catch (Exception ex) { log.LogError(ex, "Could not load channels at startup"); }
-
+        if (!options.RunEngine) { log.LogInformation("Engine is switched off on this node (Engine:RunEngine=false)."); return; }
         var lastPrune = DateTime.MinValue;
+        var lastReconcile = DateTime.MinValue;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
+                if (DateTime.UtcNow - lastReconcile > TimeSpan.FromSeconds(lastReconcile == DateTime.MinValue ? 0 : 10))
+                {
+                    lastReconcile = DateTime.UtcNow;
+                    await ReconcileAsync(stoppingToken);
+                }
                 var sent = await DispatchOnceAsync(stoppingToken);
                 if (DateTime.UtcNow - lastPrune > TimeSpan.FromHours(1))
                 {
@@ -110,6 +118,25 @@ public sealed class EngineManager(
         }
 
         foreach (var id in _running.Keys.ToList()) await UndeployAsync(id);
+    }
+
+    private readonly ConcurrentDictionary<Guid, int> _failedRevision = new();
+
+    /// <summary>Makes the running channels match the database: starts new or changed ones, stops removed or disabled ones.</summary>
+    private async Task ReconcileAsync(CancellationToken ct)
+    {
+        var wanted = await channels.ListEnabledAllTenantsAsync(ct);
+        var ids = wanted.Select(w => w.Id).ToHashSet();
+        foreach (var row in wanted)
+        {
+            var running = _running.TryGetValue(row.Id, out var rt) ? rt : null;
+            if (running is not null && running.Revision == row.Revision) continue;
+            if (running is null && _failedRevision.TryGetValue(row.Id, out var bad) && bad == row.Revision) continue;
+            try { await DeployAsync(row, ct); _failedRevision.TryRemove(row.Id, out _); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception) { _failedRevision[row.Id] = row.Revision; /* kept in _failures for the UI */ }
+        }
+        foreach (var id in _running.Keys.Where(k => !ids.Contains(k)).ToList()) await UndeployAsync(id);
     }
 
     /// <summary>Claims due destination rows and sends them. Returns the number processed.</summary>

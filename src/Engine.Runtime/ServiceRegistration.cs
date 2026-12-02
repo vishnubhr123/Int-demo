@@ -1,0 +1,44 @@
+using Engine.Core;
+using Engine.Data;
+using Engine.Runtime.Ai;
+using Engine.Runtime.Engine;
+using Engine.Runtime.Scripting;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Engine.Runtime;
+
+public static class ServiceRegistration
+{
+    /// <summary>Everything the engine needs: database, repositories, scripting, channel engine, scheduler, alerts and the AI assistant.</summary>
+    public static IServiceCollection AddNexBridgeEngine(this IServiceCollection s, IConfiguration cfg)
+    {
+        var db = new DbOptions
+        {
+            App = cfg.GetConnectionString("App") ?? throw new InvalidOperationException("ConnectionStrings:App is missing."),
+            Owner = cfg.GetConnectionString("Owner") ?? throw new InvalidOperationException("ConnectionStrings:Owner is missing.")
+        };
+        var engine = cfg.GetSection("Engine").Get<EngineOptions>() ?? new EngineOptions();
+        var ai = cfg.GetSection("Ai").Get<AiOptions>() ?? new AiOptions();
+        s.AddSingleton(db).AddSingleton(engine).AddSingleton(ai);
+        s.AddSingleton<Db>();
+        s.AddSingleton<TenantRepo>().AddSingleton<UserRepo>().AddSingleton<ChannelRepo>().AddSingleton<MessageRepo>().AddSingleton<AuditRepo>()
+         .AddSingleton<MappingRepo>().AddSingleton<ControlNumberRepo>().AddSingleton<AlertRepo>().AddSingleton<ScheduleRepo>().AddSingleton<KbRepo>();
+        s.AddSingleton<MappingResolver>();
+        s.AddSingleton<IAiProvider>(_ => ai.Provider.ToLowerInvariant() switch
+        {
+            "bedrock" => new BedrockAiProvider(ai),
+            "openai" => new OpenAiCompatibleProvider(ai),
+            _ => new NullAiProvider()
+        });
+        s.AddSingleton<AiAssistant>();
+        s.AddSingleton(cfg.GetSection("Alerts").Get<AlertOptions>() ?? new AlertOptions());
+        s.AddSingleton<AlertService>().AddHostedService(sp => sp.GetRequiredService<AlertService>());
+        s.AddSingleton<SchedulerService>().AddHostedService(sp => sp.GetRequiredService<SchedulerService>());
+        s.AddSingleton<ScriptRunner>();
+        s.AddSingleton<EngineManager>();
+        s.AddSingleton<IChannelRouter>(sp => sp.GetRequiredService<EngineManager>());
+        s.AddHostedService(sp => sp.GetRequiredService<EngineManager>());
+        return s;
+    }
+}

@@ -1,0 +1,95 @@
+# Segment catalogue. ID|Name|pos:type:M/O:min:max:element name;...
+# Types: ID, AN, DT (6 or 8 digits), TM, N0..N9 (implied decimals), R (decimal), B
+ISA|Interchange Control Header|01:ID:M:2:2:Authorization Information Qualifier;02:AN:M:10:10:Authorization Information;03:ID:M:2:2:Security Information Qualifier;04:AN:M:10:10:Security Information;05:ID:M:2:2:Sender ID Qualifier;06:AN:M:15:15:Interchange Sender ID;07:ID:M:2:2:Receiver ID Qualifier;08:AN:M:15:15:Interchange Receiver ID;09:DT:M:6:6:Interchange Date;10:TM:M:4:4:Interchange Time;11:AN:M:1:1:Repetition Separator;12:ID:M:5:5:Interchange Version;13:N0:M:9:9:Interchange Control Number;14:ID:M:1:1:Acknowledgment Requested;15:ID:M:1:1:Usage Indicator;16:AN:M:1:1:Component Element Separator
+IEA|Interchange Control Trailer|01:N0:M:1:5:Number of Functional Groups;02:N0:M:9:9:Interchange Control Number
+GS|Functional Group Header|01:ID:M:2:2:Functional Identifier Code;02:AN:M:2:15:Application Sender Code;03:AN:M:2:15:Application Receiver Code;04:DT:M:8:8:Group Date;05:TM:M:4:8:Group Time;06:N0:M:1:9:Group Control Number;07:ID:M:1:2:Responsible Agency Code;08:AN:M:1:12:Version/Release Code
+GE|Functional Group Trailer|01:N0:M:1:6:Number of Transaction Sets;02:N0:M:1:9:Group Control Number
+ST|Transaction Set Header|01:ID:M:3:3:Transaction Set Identifier;02:AN:M:4:9:Transaction Set Control Number;03:AN:O:1:35:Implementation Convention Reference
+SE|Transaction Set Trailer|01:N0:M:1:10:Number of Included Segments;02:AN:M:4:9:Transaction Set Control Number
+# ---- common ----
+NTE|Note/Special Instruction|01:ID:O:3:3:Note Reference Code;02:AN:M:1:80:Description
+CUR|Currency|01:ID:M:2:2:Entity Identifier Code;02:ID:M:3:3:Currency Code
+REF|Reference Identification|01:ID:M:2:3:Reference Identification Qualifier;02:AN:O:1:30:Reference Identification;03:AN:O:1:80:Description
+PER|Administrative Communications Contact|01:ID:M:2:2:Contact Function Code;02:AN:O:1:60:Name;03:ID:O:2:2:Communication Number Qualifier;04:AN:O:1:256:Communication Number;05:ID:O:2:2:Communication Number Qualifier;06:AN:O:1:256:Communication Number
+N1|Name|01:ID:M:2:3:Entity Identifier Code;02:AN:O:1:60:Name;03:ID:O:1:2:Identification Code Qualifier;04:AN:O:2:80:Identification Code
+N2|Additional Name Information|01:AN:M:1:60:Name;02:AN:O:1:60:Name
+N3|Address Information|01:AN:M:1:55:Address Information;02:AN:O:1:55:Address Information
+N4|Geographic Location|01:AN:O:2:30:City Name;02:ID:O:2:2:State or Province Code;03:ID:O:3:15:Postal Code;04:ID:O:2:3:Country Code
+DTM|Date/Time Reference|01:ID:M:3:3:Date/Time Qualifier;02:DT:O:8:8:Date;03:TM:O:4:8:Time;04:ID:O:2:2:Time Code
+DTP|Date or Time Period|01:ID:M:3:3:Date/Time Qualifier;02:ID:M:2:3:Date Time Period Format Qualifier;03:AN:M:1:35:Date Time Period
+FOB|F.O.B. Related Instructions|01:ID:M:2:2:Shipment Method of Payment;02:ID:O:1:2:Location Qualifier;03:AN:O:1:80:Description
+PID|Product/Item Description|01:ID:M:1:1:Item Description Type;02:ID:O:2:2:Product/Process Characteristic Code;03:ID:O:2:3:Agency Qualifier Code;04:AN:O:1:12:Product Description Code;05:AN:O:1:80:Description
+MEA|Measurements|01:ID:O:2:2:Measurement Reference ID Code;02:ID:O:1:3:Measurement Qualifier;03:R:O:1:20:Measurement Value
+PWK|Paperwork|01:ID:M:2:2:Report Type Code;02:ID:O:1:2:Report Transmission Code
+PKG|Marking, Packaging, Loading|01:ID:O:1:1:Item Description Type;02:ID:O:2:2:Packaging Characteristic Code
+TD1|Carrier Details (Quantity and Weight)|01:ID:O:2:5:Packaging Code;02:N0:O:1:7:Lading Quantity;06:ID:O:1:2:Weight Qualifier;07:R:O:1:10:Weight;08:ID:O:2:2:Unit of Measure
+TD3|Carrier Details (Equipment)|01:ID:O:2:2:Equipment Description Code;02:AN:O:1:4:Equipment Initial;03:AN:O:1:10:Equipment Number
+TD4|Carrier Details (Special Handling)|01:ID:O:2:3:Special Handling Code
+TD5|Carrier Details (Routing)|01:ID:O:2:2:Routing Sequence Code;02:ID:O:1:2:Identification Code Qualifier;03:AN:O:2:80:Identification Code;04:ID:O:1:2:Transportation Method/Type Code;05:AN:O:1:35:Routing
+ITD|Terms of Sale/Deferred Terms|01:ID:O:2:2:Terms Type Code;02:ID:O:1:2:Terms Basis Date Code;03:R:O:1:6:Terms Discount Percent;04:DT:O:6:8:Terms Discount Due Date;05:N0:O:1:3:Terms Discount Days Due;06:DT:O:6:8:Terms Net Due Date;07:N0:O:1:3:Terms Net Days;08:N2:O:1:10:Terms Discount Amount
+SAC|Service, Promotion, Allowance, or Charge|01:ID:M:1:1:Allowance or Charge Indicator;02:ID:O:4:4:Service/Promotion/Allowance/Charge Code;05:N2:O:1:15:Amount;06:ID:O:1:2:Allowance/Charge Percent Qualifier;07:R:O:1:6:Percent;15:AN:O:1:80:Description
+TXI|Tax Information|01:ID:M:2:2:Tax Type Code;02:R:O:1:18:Monetary Amount;03:R:O:1:10:Percent;04:ID:O:1:2:Tax Jurisdiction Code Qualifier;05:AN:O:1:10:Tax Jurisdiction Code
+AMT|Monetary Amount|01:ID:M:1:3:Amount Qualifier Code;02:R:M:1:18:Monetary Amount
+QTY|Quantity|01:ID:M:2:2:Quantity Qualifier;02:R:O:1:15:Quantity
+MSG|Message Text|01:AN:M:1:264:Free-Form Message Text
+N9|Reference Identification|01:ID:M:2:3:Reference Identification Qualifier;02:AN:O:1:30:Reference Identification;03:AN:O:1:45:Free-Form Description;04:DT:O:8:8:Date;05:TM:O:4:8:Time
+MAN|Marks and Numbers|01:ID:M:1:2:Marks and Numbers Qualifier;02:AN:M:1:48:Marks and Numbers
+CTT|Transaction Totals|01:N0:M:1:6:Number of Line Items;02:R:O:1:10:Hash Total
+# ---- 810 ----
+BIG|Beginning Segment for Invoice|01:DT:M:8:8:Invoice Date;02:AN:M:1:22:Invoice Number;03:DT:O:8:8:Purchase Order Date;04:AN:O:1:22:Purchase Order Number;05:AN:O:1:30:Release Number;06:AN:O:1:30:Change Order Sequence Number;07:ID:O:2:2:Transaction Type Code;08:ID:O:2:2:Transaction Set Purpose Code;09:ID:O:2:2:Action Code
+IT1|Baseline Item Data (Invoice)|01:AN:O:1:20:Assigned Identification;02:R:O:1:10:Quantity Invoiced;03:ID:O:2:2:Unit of Measure;04:R:O:1:17:Unit Price;05:ID:O:2:2:Basis of Unit Price Code;06:ID:O:2:2:Product/Service ID Qualifier;07:AN:O:1:48:Product/Service ID;08:ID:O:2:2:Product/Service ID Qualifier;09:AN:O:1:48:Product/Service ID;10:ID:O:2:2:Product/Service ID Qualifier;11:AN:O:1:48:Product/Service ID
+TDS|Total Monetary Value Summary|01:N2:M:1:15:Total Invoice Amount (2 implied decimals);02:N2:O:1:15:Amount Subject to Terms Discount;03:N2:O:1:15:Discounted Amount Due;04:N2:O:1:15:Terms Discount Amount
+CAD|Carrier Detail|01:ID:O:1:2:Transportation Method/Type Code;04:AN:O:2:4:Standard Carrier Alpha Code
+ISS|Invoice Shipment Summary|01:R:O:1:10:Number of Units Shipped;02:ID:O:2:2:Unit of Measure
+# ---- 850 / 855 / 860 ----
+BEG|Beginning Segment for Purchase Order|01:ID:M:2:2:Transaction Set Purpose Code;02:ID:M:2:2:Purchase Order Type Code;03:AN:M:1:22:Purchase Order Number;04:AN:O:1:30:Release Number;05:DT:M:8:8:Purchase Order Date
+BAK|Beginning Segment for PO Acknowledgment|01:ID:M:2:2:Transaction Set Purpose Code;02:ID:M:2:2:Acknowledgment Type;03:AN:M:1:22:Purchase Order Number;04:DT:M:8:8:Date;05:AN:O:1:30:Release Number
+BCH|Beginning Segment for PO Change|01:ID:M:2:2:Transaction Set Purpose Code;02:ID:M:2:2:Purchase Order Type Code;03:AN:M:1:22:Purchase Order Number;04:AN:O:1:30:Release Number;05:AN:O:1:30:Change Order Sequence Number;06:DT:O:8:8:Purchase Order Date
+PO1|Baseline Item Data|01:AN:O:1:20:Assigned Identification;02:R:O:1:15:Quantity Ordered;03:ID:O:2:2:Unit of Measure;04:R:O:1:17:Unit Price;05:ID:O:2:2:Basis of Unit Price Code;06:ID:O:2:2:Product/Service ID Qualifier;07:AN:O:1:48:Product/Service ID;08:ID:O:2:2:Product/Service ID Qualifier;09:AN:O:1:48:Product/Service ID;10:ID:O:2:2:Product/Service ID Qualifier;11:AN:O:1:48:Product/Service ID
+POC|Line Item Change|01:AN:O:1:20:Assigned Identification;02:ID:M:2:2:Change or Response Type Code;03:R:O:1:15:Quantity Ordered;04:R:O:1:15:Quantity Left to Receive;05:ID:O:2:2:Unit of Measure;06:R:O:1:17:Unit Price
+ACK|Line Item Acknowledgment|01:ID:M:2:2:Line Item Status Code;02:R:O:1:15:Quantity;03:ID:O:2:2:Unit of Measure;04:ID:O:3:3:Date/Time Qualifier;05:DT:O:8:8:Date
+TAX|Tax Reference|01:AN:O:9:20:Tax Identification Number;02:ID:O:2:2:Location Qualifier
+CTP|Pricing Information|01:ID:O:2:2:Class of Trade Code;02:ID:O:3:3:Price Identifier Code;03:R:O:1:17:Unit Price
+PAM|Period Amount|01:ID:O:2:2:Quantity Qualifier;02:R:O:1:15:Quantity;05:ID:M:3:3:Amount Qualifier Code;06:R:O:1:18:Monetary Amount
+# ---- 856 ----
+BSN|Beginning Segment for Ship Notice|01:ID:M:2:2:Transaction Set Purpose Code;02:AN:M:2:30:Shipment Identification;03:DT:M:8:8:Date;04:TM:M:4:8:Time;05:ID:O:4:4:Hierarchical Structure Code
+HL|Hierarchical Level|01:AN:M:1:12:Hierarchical ID Number;02:AN:O:1:12:Hierarchical Parent ID Number;03:ID:M:1:2:Hierarchical Level Code;04:ID:O:1:1:Hierarchical Child Code
+SN1|Item Detail (Shipment)|01:AN:O:1:20:Assigned Identification;02:R:M:1:10:Number of Units Shipped;03:ID:M:2:2:Unit of Measure;04:R:O:1:15:Quantity Shipped to Date
+LIN|Item Identification|01:AN:O:1:20:Assigned Identification;02:ID:M:2:2:Product/Service ID Qualifier;03:AN:M:1:48:Product/Service ID;04:ID:O:2:2:Product/Service ID Qualifier;05:AN:O:1:48:Product/Service ID;06:ID:O:2:2:Product/Service ID Qualifier;07:AN:O:1:48:Product/Service ID
+PRF|Purchase Order Reference|01:AN:M:1:22:Purchase Order Number;02:AN:O:1:30:Release Number;04:DT:O:8:8:Purchase Order Date
+PO4|Item Physical Details|01:N0:O:1:6:Pack;02:N0:O:1:6:Size;03:ID:O:2:2:Unit of Measure
+CLD|Load Detail|01:N0:M:1:5:Number of Customer Loads;02:N0:M:1:10:Number of Units Shipped;03:ID:O:2:2:Packaging Code
+SLN|Subline Item Detail|01:AN:M:1:20:Assigned Identification;03:ID:M:1:1:Relationship Code
+# ---- 820 / 824 ----
+BPR|Beginning Segment for Payment Order/Remittance Advice|01:ID:M:1:2:Transaction Handling Code;02:R:M:1:15:Total Payment Amount;03:ID:M:1:1:Credit/Debit Flag Code;04:ID:M:3:3:Payment Method Code;05:ID:O:1:10:Payment Format Code;16:DT:O:8:8:Effective Entry Date
+TRN|Trace|01:ID:M:1:2:Trace Type Code;02:AN:M:1:50:Reference Identification;03:AN:O:10:10:Originating Company Identifier
+ENT|Entity|01:N0:O:1:6:Assigned Number
+RMR|Remittance Advice Accounts Receivable Open Item Reference|01:ID:O:2:3:Reference Identification Qualifier;02:AN:O:1:30:Reference Identification;04:R:M:1:18:Monetary Amount;05:R:O:1:18:Total Invoice Amount;06:R:O:1:18:Discount Amount Taken
+ADX|Adjustment|01:R:M:1:18:Adjustment Amount;02:ID:M:2:2:Adjustment Reason Code
+BGN|Beginning Segment|01:ID:M:2:2:Transaction Set Purpose Code;02:AN:M:1:50:Reference Identification;03:DT:M:8:8:Date;04:TM:O:4:8:Time;05:ID:O:2:2:Time Code;08:ID:O:2:2:Action Code
+OTI|Original Transaction Identification|01:ID:M:1:2:Application Acknowledgment Code;02:ID:M:2:3:Reference Identification Qualifier;03:AN:M:1:50:Reference Identification
+TED|Technical Error Description|01:ID:M:1:3:Application Error Condition Code;02:AN:O:1:60:Free-Form Message
+# ---- 997 / 999 ----
+AK1|Functional Group Response Header|01:ID:M:2:2:Functional Identifier Code;02:N0:M:1:9:Group Control Number;03:AN:O:1:12:Version/Release Code
+AK2|Transaction Set Response Header|01:ID:M:3:3:Transaction Set Identifier Code;02:AN:M:4:9:Transaction Set Control Number;03:AN:O:1:35:Implementation Convention Reference
+AK3|Data Segment Note|01:AN:M:2:3:Segment ID Code;02:N0:M:1:10:Segment Position in Transaction Set;03:AN:O:1:6:Loop Identifier Code;04:ID:O:1:3:Segment Syntax Error Code
+AK4|Data Element Note|01:AN:M:1:4:Position in Segment;02:N0:O:1:4:Data Element Reference Number;03:ID:M:1:3:Data Element Syntax Error Code;04:AN:O:1:99:Copy of Bad Data Element
+AK5|Transaction Set Response Trailer|01:ID:M:1:1:Transaction Set Acknowledgment Code;02:ID:O:1:3:Syntax Error Code;03:ID:O:1:3:Syntax Error Code;04:ID:O:1:3:Syntax Error Code;05:ID:O:1:3:Syntax Error Code;06:ID:O:1:3:Syntax Error Code
+AK9|Functional Group Response Trailer|01:ID:M:1:1:Functional Group Acknowledge Code;02:N0:M:1:6:Number of Transaction Sets Included;03:N0:M:1:6:Number of Received Transaction Sets;04:N0:M:1:6:Number of Accepted Transaction Sets;05:ID:O:1:3:Functional Group Syntax Error Code
+IK3|Error Identification|01:AN:M:2:3:Segment ID Code;02:N0:M:1:10:Segment Position in Transaction Set;03:AN:O:1:6:Loop Identifier Code;04:ID:O:1:3:Implementation Segment Syntax Error Code
+IK4|Implementation Data Element Note|01:AN:M:1:4:Position in Segment;02:N0:O:1:4:Data Element Reference Number;03:ID:M:1:3:Implementation Data Element Syntax Error Code;04:AN:O:1:99:Copy of Bad Data Element
+IK5|Implementation Transaction Set Response Trailer|01:ID:M:1:1:Transaction Set Acknowledgment Code;02:ID:O:1:3:Syntax Error Code;03:ID:O:1:3:Syntax Error Code
+CTX|Context|01:AN:O:1:35:Context Name
+# ---- 834 / 835 ----
+INS|Insured Benefit|01:ID:M:1:1:Insured Indicator;02:ID:M:2:2:Individual Relationship Code;03:ID:O:3:3:Maintenance Type Code;04:ID:O:1:3:Maintenance Reason Code;05:ID:O:1:1:Benefit Status Code
+VER|Version|01:AN:O:1:30:Version Identifier
+NM1|Individual or Organizational Name|01:ID:M:2:3:Entity Identifier Code;02:ID:M:1:1:Entity Type Qualifier;03:AN:O:1:60:Last Name or Organization Name;04:AN:O:1:35:First Name;05:AN:O:1:25:Middle Name;08:ID:O:1:2:Identification Code Qualifier;09:AN:O:2:80:Identification Code
+DMG|Demographic Information|01:ID:O:2:3:Date Time Period Format Qualifier;02:AN:O:1:35:Date Time Period;03:ID:O:1:1:Gender Code;04:ID:O:1:1:Marital Status Code
+HD|Health Coverage|01:ID:M:3:3:Maintenance Type Code;03:ID:O:1:3:Insurance Line Code;04:AN:O:1:50:Plan Coverage Description;05:ID:O:3:3:Coverage Level Code
+COB|Coordination of Benefits|01:ID:O:1:1:Payer Responsibility Sequence Number Code;02:AN:O:1:50:Policy Number;03:ID:O:1:1:Coordination of Benefits Code
+LX|Assigned Number|01:N0:M:1:6:Assigned Number
+TS3|Provider Summary Information|01:AN:M:6:50:Provider Identifier;02:AN:M:1:2:Facility Type Code;03:DT:M:8:8:Fiscal Period Date;04:N0:M:1:15:Total Claim Count;05:R:M:1:18:Total Claim Charge Amount
+CLP|Claim Payment Information|01:AN:M:1:38:Patient Control Number;02:ID:M:1:2:Claim Status Code;03:R:M:1:18:Total Claim Charge Amount;04:R:M:1:18:Claim Payment Amount;05:R:O:1:18:Patient Responsibility Amount;06:ID:O:1:2:Claim Filing Indicator Code;07:AN:O:1:50:Payer Claim Control Number
+CAS|Claim Adjustment|01:ID:M:1:2:Claim Adjustment Group Code;02:ID:M:1:5:Adjustment Reason Code;03:R:M:1:18:Adjustment Amount;04:R:O:1:15:Adjustment Quantity
+SVC|Service Payment Information|02:R:M:1:18:Line Item Charge Amount;03:R:O:1:18:Line Item Provider Payment Amount;05:R:O:1:15:Units of Service Paid Count
+PLB|Provider Level Adjustment|01:AN:M:1:50:Provider Identifier;02:DT:M:8:8:Fiscal Period Date

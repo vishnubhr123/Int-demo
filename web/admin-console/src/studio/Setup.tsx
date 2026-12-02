@@ -1,0 +1,114 @@
+import type { FormatOptions, MappingCatalog, MappingDef } from '../api'
+import { Field } from '../ui'
+
+const LABELS: Record<string, string> = { x12: 'EDI (X12)', json: 'JSON', csv: 'CSV / Excel export', xml: 'XML', hl7: 'HL7 v2' }
+
+function Options({ side, format, o, set, catalog }: { side: 'source' | 'target'; format: string; o: FormatOptions; set: (p: Partial<FormatOptions>) => void; catalog: MappingCatalog }) {
+  if (format === 'csv') return (
+    <div className="stack">
+      <div className="grid2">
+        <Field label="Separator"><select value={o.delimiter} onChange={e => set({ delimiter: e.target.value })}><option value=",">Comma ,</option><option value=";">Semicolon ;</option><option value={'\t'}>Tab</option><option value="|">Pipe |</option></select></Field>
+        <Field label="First row"><select value={o.hasHeader ? 'h' : 'n'} onChange={e => set({ hasHeader: e.target.value === 'h' })}><option value="h">has column names</option><option value="n">is data</option></select></Field>
+      </div>
+      {side === 'source'
+        ? <label className="check"><input type="checkbox" checked={o.eachRowIsDocument} onChange={e => set({ eachRowIsDocument: e.target.checked })} /> Treat every row as its own record <span className="small muted">(otherwise all rows form one record with a list called "rows")</span></label>
+        : <Field label="Repeating list that becomes the rows" help="Leave empty if the output is one row. Fields outside the list repeat on every row."><input value={o.rowsPath} onChange={e => set({ rowsPath: e.target.value })} placeholder="for example lines" /></Field>}
+    </div>
+  )
+  if (format === 'json') return side === 'source'
+    ? <label className="check"><input type="checkbox" checked={o.eachRowIsDocument} onChange={e => set({ eachRowIsDocument: e.target.checked })} /> If the file is a list, treat every item as its own record</label>
+    : <label className="check"><input type="checkbox" checked={o.pretty} onChange={e => set({ pretty: e.target.checked })} /> Easy-to-read layout</label>
+  if (format === 'xml' && side === 'target') return <Field label="Name of the outer XML element"><input value={o.rootName} onChange={e => set({ rootName: e.target.value })} /></Field>
+  if (format === 'x12' && side === 'target') return (
+    <div className="stack">
+      <Field label="Transaction set *" help="The document type to create."><select value={o.setId} onChange={e => set({ setId: e.target.value })}>
+        <option value="">Choose…</option>{catalog.x12Sets.map(s => <option key={s.code} value={s.code}>{s.code} {s.name}</option>)}
+      </select></Field>
+      <div className="grid2">
+        <Field label="Our ID (sender)"><input value={o.senderId} onChange={e => set({ senderId: e.target.value })} /></Field>
+        <Field label="Sender qualifier"><input value={o.senderQualifier} onChange={e => set({ senderQualifier: e.target.value })} maxLength={2} /></Field>
+        <Field label="Partner ID (receiver)"><input value={o.receiverId} onChange={e => set({ receiverId: e.target.value })} /></Field>
+        <Field label="Receiver qualifier"><input value={o.receiverQualifier} onChange={e => set({ receiverQualifier: e.target.value })} maxLength={2} /></Field>
+        <Field label="Production or test"><select value={o.usage} onChange={e => set({ usage: e.target.value })}><option value="P">Production (P)</option><option value="T">Test (T)</option></select></Field>
+        <Field label="Version (ISA12)"><input value={o.version} onChange={e => set({ version: e.target.value })} /></Field>
+      </div>
+      <label className="check"><input type="checkbox" checked={o.newLines} onChange={e => set({ newLines: e.target.checked })} /> Start every segment on a new line</label>
+    </div>
+  )
+  return <p className="small muted">No settings needed.</p>
+}
+
+interface Props {
+  def: MappingDef
+  catalog: MappingCatalog
+  disabled: boolean
+  sourceText: string
+  targetText: string
+  onDef: (d: MappingDef) => void
+  onSource: (t: string) => void
+  onTarget: (t: string) => void
+  onRead: () => void
+  info: string | null
+  error: string | null
+}
+
+function upload(file: File | undefined, cb: (t: string) => void) {
+  if (!file) return
+  const r = new FileReader()
+  r.onload = () => cb(String(r.result ?? ''))
+  r.readAsText(file)
+}
+
+export function Setup({ def, catalog, disabled, sourceText, targetText, onDef, onSource, onTarget, onRead, info, error }: Props) {
+  const setSrc = (p: Partial<FormatOptions>) => onDef({ ...def, source: { ...def.source, ...p } })
+  const setTgt = (p: Partial<FormatOptions>) => onDef({ ...def, target: { ...def.target, ...p } })
+  return (
+    <fieldset className="plain" disabled={disabled}>
+      <div className="grid2">
+        <div className="card stack">
+          <h3>1. Data coming in</h3>
+          <Field label="Format"><select value={def.sourceFormat} onChange={e => onDef({ ...def, sourceFormat: e.target.value })}>{catalog.formats.map(f => <option key={f} value={f}>{LABELS[f] ?? f}</option>)}</select></Field>
+          <Options side="source" format={def.sourceFormat} o={def.source} set={setSrc} catalog={catalog} />
+          <Field label="Sample file" help="Paste a real example, or upload one. It stays with this mapping.">
+            <textarea className="code" rows={10} value={sourceText} onChange={e => onSource(e.target.value)} spellCheck={false} />
+          </Field>
+          <input type="file" onChange={e => upload(e.target.files?.[0], onSource)} aria-label="Upload source sample" />
+        </div>
+        <div className="card stack">
+          <h3>2. Data going out</h3>
+          <Field label="Format"><select value={def.targetFormat} onChange={e => onDef({ ...def, targetFormat: e.target.value })}>{catalog.formats.map(f => <option key={f} value={f}>{LABELS[f] ?? f}</option>)}</select></Field>
+          <Options side="target" format={def.targetFormat} o={def.target} set={setTgt} catalog={catalog} />
+          <Field label={def.targetFormat === 'x12' ? 'Sample of the result (optional)' : 'Sample of the result'} help={def.targetFormat === 'x12' ? 'Not needed: the fields of the chosen transaction set are used.' : 'An example of what the output should look like. Its fields appear on the right of the mapper.'}>
+            <textarea className="code" rows={10} value={targetText} onChange={e => onTarget(e.target.value)} spellCheck={false} />
+          </Field>
+          <input type="file" onChange={e => upload(e.target.files?.[0], onTarget)} aria-label="Upload target sample" />
+        </div>
+      </div>
+      <div className="row" style={{ marginTop: 12 }}>
+        <button className="primary" onClick={onRead}>Read samples</button>
+        {info && <span className="notice inline">{info}</span>}
+        {error && <span className="error inline">{error}</span>}
+      </div>
+    </fieldset>
+  )
+}
+
+export function Lookups({ def, disabled, onDef }: { def: MappingDef; disabled: boolean; onDef: (d: MappingDef) => void }) {
+  const toText = (t: Record<string, string>) => Object.entries(t).map(([k, v]) => `${k}=${v}`).join('\n')
+  const fromText = (s: string) => Object.fromEntries(s.split('\n').filter(l => l.includes('=')).map(l => { const i = l.indexOf('='); return [l.slice(0, i).trim(), l.slice(i + 1).trim()] }))
+  const names = Object.keys(def.lookups)
+  return (
+    <fieldset className="plain stack" disabled={disabled}>
+      <p className="muted">A lookup table translates codes, for example EA to Each, or a partner's item number to yours. Use it in a line with the change "Translate with a lookup table".</p>
+      {names.map(n => (
+        <div className="card" key={n}>
+          <div className="row between"><strong>{n}</strong>
+            <button className="danger" onClick={() => { const l = { ...def.lookups }; delete l[n]; onDef({ ...def, lookups: l }) }}>Delete table</button></div>
+          <textarea className="code" rows={6} defaultValue={toText(def.lookups[n])} spellCheck={false} placeholder="one per line: from=to"
+            onBlur={e => onDef({ ...def, lookups: { ...def.lookups, [n]: fromText(e.target.value) } })} />
+        </div>
+      ))}
+      <button onClick={() => { const n = prompt('Name of the new lookup table (for example uom)'); if (n && !def.lookups[n]) onDef({ ...def, lookups: { ...def.lookups, [n]: {} } }) }}>Add lookup table</button>
+    </fieldset>
+  )
+}

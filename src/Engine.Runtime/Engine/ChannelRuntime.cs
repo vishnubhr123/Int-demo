@@ -1,7 +1,9 @@
-using System.Collections.Concurrent;
+using System.Text;
 using System.Text.Json;
 using Engine.Core;
 using Engine.Data;
+using Engine.Formats.X12;
+using Engine.Mapping;
 using Engine.Runtime.Connectors;
 using Engine.Runtime.Scripting;
 using Microsoft.Extensions.Logging;
@@ -13,6 +15,8 @@ public sealed class ChannelRuntime : IAsyncDisposable
 {
     private readonly MessageRepo _messages;
     private readonly ScriptRunner _scripts;
+    private readonly MappingResolver _mappings;
+    private readonly ControlNumberRepo _controls;
     private readonly EngineOptions _options;
     private readonly ILogger _log;
     private readonly IDictionary<string, object?> _globalMap;
@@ -20,6 +24,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
     public Guid TenantId { get; }
     public Guid ChannelId { get; }
     public string Name { get; }
+    public int Revision { get; }
     public ChannelConfig Config { get; }
     public ISourceConnector Source { get; private set; } = null!;
     public Dictionary<string, IDestinationConnector> Destinations { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -28,15 +33,18 @@ public sealed class ChannelRuntime : IAsyncDisposable
     public long Received => Interlocked.Read(ref _received);
     public long Errors => Interlocked.Read(ref _errors);
 
-    public ChannelRuntime(ChannelRow row, MessageRepo messages, ScriptRunner scripts, EngineOptions options,
-        ILogger log, IDictionary<string, object?> tenantGlobalMap)
+    public ChannelRuntime(ChannelRow row, MessageRepo messages, ScriptRunner scripts, MappingResolver mappings, ControlNumberRepo controls,
+        EngineOptions options, ILogger log, IDictionary<string, object?> tenantGlobalMap)
     {
         TenantId = row.TenantId;
         ChannelId = row.Id;
         Name = row.Name;
+        Revision = row.Revision;
         Config = row.ParseConfig();
         _messages = messages;
         _scripts = scripts;
+        _mappings = mappings;
+        _controls = controls;
         _options = options;
         _log = log;
         _globalMap = tenantGlobalMap;
@@ -48,6 +56,9 @@ public sealed class ChannelRuntime : IAsyncDisposable
         if (errors.Count > 0) throw new InvalidOperationException(string.Join(" ", errors));
         try
         {
+            // fail at deploy time, not at 3 a.m., when a referenced mapping is not published
+            foreach (var m in new[] { Config.Mapping }.Concat(Config.Destinations.Select(d => d.Mapping)).Where(m => m is { Enabled: true }))
+                await _mappings.GetPublishedAsync(TenantId, m!.MappingId, ct);
             foreach (var d in Config.Destinations.Where(d => d.Enabled))
                 Destinations[d.Name] = ConnectorFactory.CreateDestination(
                     new ConnectorContext(TenantId, ChannelId, Name, d, _options, _log, router));
@@ -72,6 +83,8 @@ public sealed class ChannelRuntime : IAsyncDisposable
             throw new InvalidOperationException("Message exceeds the maximum allowed size.");
         }
         var id = await _messages.CreateAsync(TenantId, ChannelId, m.CorrelationId, m.SourceMap, m.Content, originalId, ct);
+        var extra = new Dictionary<string, string>();
+        string? ackText = null;
         try
         {
             var ctx = new ScriptContext
@@ -83,18 +96,33 @@ public sealed class ChannelRuntime : IAsyncDisposable
 
             if (Config.Preprocessor is { } pre) ctx.Msg = await _scripts.TransformAsync(pre, ctx, ct);
 
+            string? x12Error = null;
+            if (Config.X12 is { Enabled: true } x12)
+            {
+                (ackText, x12Error) = await ValidateX12Async(ctx.Msg, x12, extra, ct);
+                if (ackText is not null) extra["ack"] = ackText;
+            }
+
+            if (x12Error is not null) throw new ProcessingException(x12Error);
+
             if (Config.Filter is { } filter && !await _scripts.FilterAsync(filter, ctx, ct))
             {
-                await _messages.CompleteAsync(TenantId, id, null, MessageStatus.Filtered, null, [], ct);
+                await _messages.CompleteAsync(TenantId, id, null, MessageStatus.Filtered, null, AckOnly(ackText), ct, extra);
                 return new SinkResult(id, MessageStatus.Filtered, null);
             }
 
+            if (Config.Mapping is { Enabled: true } mr) ctx.Msg = await RunMappingAsync(mr, ctx.Msg, ct);
             if (Config.Transformer is { } tr) ctx.Msg = await _scripts.TransformAsync(tr, ctx, ct);
             var transformed = ctx.Msg;
 
             var dests = new List<NewDestination>();
             foreach (var d in Config.Destinations.Where(d => d.Enabled))
             {
+                if (d.SendsAck)
+                {
+                    if (ackText is not null) dests.Add(new NewDestination(d.Name, DestStatus.Queued, ackText, "{}"));
+                    continue;
+                }
                 var dctx = new ScriptContext
                 {
                     Msg = transformed, GlobalMap = _globalMap, SourceMap = ctx.SourceMap, ChannelMap = ctx.ChannelMap
@@ -104,22 +132,74 @@ public sealed class ChannelRuntime : IAsyncDisposable
                     dests.Add(new NewDestination(d.Name, DestStatus.Filtered, "", "{}"));
                     continue;
                 }
-                var payload = d.Transformer is { } dt ? await _scripts.TransformAsync(dt, dctx, ct) : transformed;
+                if (d.Mapping is { Enabled: true } dm) dctx.Msg = await RunMappingAsync(dm, dctx.Msg, ct);
+                var payload = d.Transformer is { } dt ? await _scripts.TransformAsync(dt, dctx, ct) : dctx.Msg;
                 dests.Add(new NewDestination(d.Name, DestStatus.Queued, payload, MapToJson(dctx.ChannelMap)));
             }
 
             var status = dests.Any(x => x.Status == DestStatus.Queued) ? MessageStatus.Queued
                 : dests.Count == 0 ? MessageStatus.Processed : MessageStatus.Filtered;
-            await _messages.CompleteAsync(TenantId, id, transformed, status, null, dests, ct);
+            await _messages.CompleteAsync(TenantId, id, transformed, status, null, dests, ct, extra);
             return new SinkResult(id, status, null);
         }
-        catch (ScriptException ex)
+        catch (Exception ex) when (ex is ScriptException or ProcessingException or FormatException2 or X12ParseException)
         {
             Interlocked.Increment(ref _errors);
             _log.LogWarning("Channel {Channel} message {Id} failed: {Error}", Name, id, ex.Message);
-            await _messages.CompleteAsync(TenantId, id, null, MessageStatus.Error, ex.Message, [], CancellationToken.None);
+            await _messages.CompleteAsync(TenantId, id, null, MessageStatus.Error, ex.Message, AckOnly(ackText), CancellationToken.None, extra);
             return new SinkResult(id, MessageStatus.Error, ex.Message);
         }
+    }
+
+    /// <summary>When a message fails, acknowledgment destinations still get their (rejecting) acknowledgment.</summary>
+    private List<NewDestination> AckOnly(string? ack)
+        => ack is null ? [] : Config.Destinations.Where(d => d.Enabled && d.SendsAck).Select(d => new NewDestination(d.Name, DestStatus.Queued, ack, "{}")).ToList();
+
+    private async Task<string> RunMappingAsync(MappingRef r, string input, CancellationToken ct)
+    {
+        var (def, _) = await _mappings.GetPublishedAsync(TenantId, r.MappingId, ct);
+        var controls = new Queue<int>();
+        if (def.TargetFormat == "x12")
+        {
+            var first = await _controls.AllocateAsync(TenantId, "x12-out", 20, ct);
+            for (var i = 0; i < 20; i++) controls.Enqueue(ControlNumberRepo.Wrap(first + i));
+        }
+        var result = await Task.Run(() => MappingEngine.Run(def, input, new MappingRunOptions { NextControl = () => controls.Count > 0 ? controls.Dequeue() : 1 }), ct);
+        return result.Output;
+    }
+
+    private async Task<(string? Ack, string? Error)> ValidateX12Async(string text, X12Options x12, Dictionary<string, string> extra, CancellationToken ct)
+    {
+        List<X12Interchange> ics;
+        try { ics = X12Parser.Parse(text); }
+        catch (X12ParseException ex) { return (null, "Not a valid X12 file: " + ex.Message); }
+
+        var schemas = X12Schemas.Default;
+        var validation = X12Validator.Validate(ics, schemas);
+        var lines = X12Ack.Describe(validation);
+        if (lines.Count > 0) extra["validation"] = string.Join("\n", lines);
+
+        string? ack = null;
+        if (x12.AckKind is "997" or "999")
+        {
+            var first = await _controls.AllocateAsync(TenantId, "x12-ack", ics.Count * 20, ct);
+            var q = new Queue<int>();
+            for (var i = 0; i < ics.Count * 20; i++) q.Enqueue(ControlNumberRepo.Wrap(first + i));
+            var sb = new StringBuilder();
+            foreach (var ic in ics)
+            {
+                var sub = X12Validator.Validate(ic, schemas);
+                sb.Append(X12Ack.Build(ic, sub, schemas, () => q.Dequeue(), new AckOptions { Kind = x12.AckKind }));
+                if (ics.Count > 1) sb.Append('\n');
+            }
+            ack = sb.ToString();
+        }
+        if (validation.HasErrors && x12.RejectInvalid)
+        {
+            var errs = validation.Issues.Where(i => i.IsError).Take(3).Select(i => i.Message);
+            return (ack, "X12 validation failed: " + string.Join(" | ", errs));
+        }
+        return (ack, null);
     }
 
     private static string MapToJson(Dictionary<string, object?> map)
@@ -131,3 +211,5 @@ public sealed class ChannelRuntime : IAsyncDisposable
         foreach (var d in Destinations.Values) { try { await d.DisposeAsync(); } catch (Exception ex) { _log.LogDebug(ex, "dest dispose"); } }
     }
 }
+
+public sealed class ProcessingException(string message) : Exception(message);

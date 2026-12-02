@@ -9,6 +9,8 @@ interface Detail {
   message: Msg
   raw?: string
   transformed?: string
+  ack?: string
+  validation?: string
   destinations: { id: string; destinationName: string; status: string; attempts: number; lastError?: string; sentAt?: string; payload: string }[]
 }
 
@@ -77,6 +79,12 @@ function MessageDetail({ id, onClose, onChange }: { id: string; onClose: () => v
   const [current, setCurrent] = useState(id)
   const d = useAsync(() => api<Detail>(`/api/messages/${current}`), [current], 4000)
   const [error, setError] = useState<string | null>(null)
+  const [explained, setExplained] = useState<string | null>(null)
+
+  async function explain() {
+    setError(null)
+    try { setExplained((await api<{ text: string }>('/api/ai/explain-error', { body: { messageId: current } })).text) } catch (e) { setError((e as Error).message) }
+  }
 
   async function resend(destId: string) {
     setError(null)
@@ -97,7 +105,11 @@ function MessageDetail({ id, onClose, onChange }: { id: string; onClose: () => v
             {can('Editor') && <button onClick={reprocess}>Reprocess from original</button>}
           </div>
           {d.data.message.originalMessageId && <div className="small"><a href="#" onClick={e => { e.preventDefault(); setCurrent(d.data!.message.originalMessageId!) }}>Reprocessed from an earlier message</a></div>}
+          {(d.data.message.error || d.data.destinations.some(x => x.lastError)) && can('Editor') && <div><button onClick={explain}>Explain this error</button></div>}
+          {explained && <div className="notice" style={{ whiteSpace: 'pre-wrap' }}>{explained}</div>}
           {d.data.message.error && <div className="error">{d.data.message.error}</div>}
+          {d.data.validation && <details open><summary>What is wrong with the file</summary><pre className="log">{d.data.validation}</pre></details>}
+          {d.data.ack && <details><summary>Acknowledgment prepared for the sender</summary><pre className="log">{d.data.ack}</pre></details>}
           <div className="grid2">
             <div><h4>Original</h4><pre className="log tall">{d.data.raw}</pre></div>
             <div><h4>After transformation</h4><pre className="log tall">{d.data.transformed ?? '(none)'}</pre></div>

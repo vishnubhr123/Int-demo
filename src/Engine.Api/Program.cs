@@ -5,6 +5,8 @@ using Engine.Api.Auth;
 using Engine.Api.Endpoints;
 using Engine.Core;
 using Engine.Data;
+using Engine.Runtime;
+using Engine.Runtime.Ai;
 using Engine.Runtime.Engine;
 using Engine.Runtime.Scripting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -18,27 +20,10 @@ var jwt = cfg.GetSection("Jwt").Get<JwtOptions>() ?? new JwtOptions();
 if (jwt.Key.Length < 32)
     throw new InvalidOperationException("Jwt:Key must be set (at least 32 characters). Use an environment variable, never source control.");
 
-var dbOptions = new DbOptions
-{
-    App = cfg.GetConnectionString("App") ?? throw new InvalidOperationException("ConnectionStrings:App is missing."),
-    Owner = cfg.GetConnectionString("Owner") ?? throw new InvalidOperationException("ConnectionStrings:Owner is missing.")
-};
-var engineOptions = cfg.GetSection("Engine").Get<EngineOptions>() ?? new EngineOptions();
-
+builder.Services.AddNexBridgeEngine(cfg);
+var dbOptions = new DbOptions { App = cfg.GetConnectionString("App")!, Owner = cfg.GetConnectionString("Owner")! };
 builder.Services.AddSingleton(jwt);
-builder.Services.AddSingleton(dbOptions);
-builder.Services.AddSingleton(engineOptions);
-builder.Services.AddSingleton<Db>();
-builder.Services.AddSingleton<TenantRepo>();
-builder.Services.AddSingleton<UserRepo>();
-builder.Services.AddSingleton<ChannelRepo>();
-builder.Services.AddSingleton<MessageRepo>();
-builder.Services.AddSingleton<AuditRepo>();
-builder.Services.AddSingleton<ScriptRunner>();
 builder.Services.AddSingleton<TokenService>();
-builder.Services.AddSingleton<EngineManager>();
-builder.Services.AddSingleton<IChannelRouter>(sp => sp.GetRequiredService<EngineManager>());
-builder.Services.AddHostedService(sp => sp.GetRequiredService<EngineManager>());
 
 builder.Services.ConfigureHttpJsonOptions(o =>
 {
@@ -89,6 +74,7 @@ if (cfg.GetValue("Db:AutoMigrate", true))
 {
     await Migrator.MigrateAsync(dbOptions);
     await Seeder.RunAsync(app.Services, cfg, app.Environment.IsDevelopment());
+    await KbSeeder.SeedAsync(app.Services.GetRequiredService<KbRepo>());
 }
 
 app.UseRateLimiter();
@@ -101,6 +87,8 @@ app.UseMiddleware<PasswordChangeGate>();
 app.MapGet("/health", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
 AuthAndAdminEndpoints.Map(app);
 EngineEndpoints.Map(app);
+MappingEndpoints.Map(app);
+MoreEndpoints.Map(app);
 app.MapFallbackToFile("index.html").AllowAnonymous();
 
 app.Run();

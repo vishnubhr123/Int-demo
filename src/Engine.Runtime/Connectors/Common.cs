@@ -16,28 +16,61 @@ public static class Glob
     }
 }
 
-/// <summary>Base for sources that poll on an interval.</summary>
-public abstract class PollingSource(ConnectorContext ctx) : ISourceConnector
+/// <summary>A source that can be asked to check for data right now (Run now button, schedules).</summary>
+public interface ITriggerable
+{
+    void Trigger();
+}
+
+/// <summary>
+/// Base for sources that poll. Settings: pollSeconds (0 = only when triggered), cron + timezone (poll at those times instead).
+/// </summary>
+public abstract class PollingSource(ConnectorContext ctx) : ISourceConnector, ITriggerable
 {
     protected ConnectorContext Ctx => ctx;
     private CancellationTokenSource? _cts;
     private Task? _loop;
+    private readonly SemaphoreSlim _trigger = new(0, 1);
 
     protected abstract Task PollAsync(MessageSink sink, CancellationToken ct);
 
+    public void Trigger() { try { _trigger.Release(); } catch (SemaphoreFullException) { /* already pending */ } }
+
     public Task StartAsync(MessageSink sink, CancellationToken ct)
     {
-        var interval = TimeSpan.FromSeconds(Math.Max(1, ctx.Config.GetInt("pollSeconds", 5)));
+        var cfg = ctx.Config;
+        var seconds = cfg.GetInt("pollSeconds", 5);
+        CronExpression? cron = null;
+        TimeZoneInfo tz = TimeZoneInfo.Utc;
+        if (!string.IsNullOrWhiteSpace(cfg.Get("cron")))
+        {
+            cron = CronExpression.Parse(cfg.Get("cron"));
+            tz = CronExpression.Zone(cfg.Get("timezone"));
+        }
+        var interval = seconds <= 0 ? (TimeSpan?)null : TimeSpan.FromSeconds(Math.Max(1, seconds));
         _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = _cts.Token;
         _loop = Task.Run(async () =>
         {
+            var firstRun = true;
             while (!token.IsCancellationRequested)
             {
+                if (!firstRun || cron is not null || interval is null)
+                {
+                    TimeSpan? wait = cron is not null
+                        ? (cron.Next(DateTime.UtcNow, tz) is { } n ? n - DateTime.UtcNow : null)
+                        : interval;
+                    try
+                    {
+                        if (wait is null) await _trigger.WaitAsync(token);
+                        else await _trigger.WaitAsync(wait.Value < TimeSpan.Zero ? TimeSpan.Zero : wait.Value, token);
+                    }
+                    catch (OperationCanceledException) { break; }
+                }
+                firstRun = false;
                 try { await PollAsync(sink, token); }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
                 catch (Exception ex) { ctx.Logger.LogWarning(ex, "Poll failed for channel {Channel}", ctx.ChannelName); }
-                try { await Task.Delay(interval, token); } catch (OperationCanceledException) { break; }
             }
         }, token);
         return Task.CompletedTask;
@@ -50,7 +83,6 @@ public abstract class PollingSource(ConnectorContext ctx) : ISourceConnector
         _cts?.Dispose();
     }
 }
-
 public static class ConnectorFactory
 {
     public static ISourceConnector CreateSource(ConnectorContext c) => c.Config.Type.ToLowerInvariant() switch
@@ -62,6 +94,9 @@ public static class ConnectorFactory
         "mllp" => new MllpSource(c),
         "kafka" => new KafkaSource(c),
         "db" or "postgres" => new DbSource(c),
+        "api" => new ApiSource(c),
+        "s3" => new S3Source(c),
+        "dicom" => new DicomSource(c),
         _ => throw new ArgumentException($"Unknown source connector type '{c.Config.Type}'.")
     };
 
@@ -75,9 +110,12 @@ public static class ConnectorFactory
         "kafka" => new KafkaDestination(c),
         "db" or "postgres" => new DbDestination(c),
         "channel" => new ChannelDestination(c),
+        "smtp" or "email" => new SmtpDestination(c),
+        "s3" => new S3Destination(c),
+        "dicom" => new DicomDestination(c),
         _ => throw new ArgumentException($"Unknown destination connector type '{c.Config.Type}'.")
     };
 
-    public static readonly string[] SourceTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db"];
-    public static readonly string[] DestinationTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "channel"];
+    public static readonly string[] SourceTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "api", "s3", "dicom"];
+    public static readonly string[] DestinationTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "channel", "smtp", "s3", "dicom"];
 }

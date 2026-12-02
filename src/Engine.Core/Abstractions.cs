@@ -15,6 +15,8 @@ public sealed class EngineOptions
     /// <summary>When false, HTTP/SFTP/MLLP targets in private or loopback ranges are blocked.</summary>
     public bool AllowPrivateNetworkTargets { get; set; }
     public bool AllowCSharpScripts { get; set; } = true;
+    /// <summary>Set false on nodes that should serve the API only.</summary>
+    public bool RunEngine { get; set; } = true;
     public int ScriptTimeoutSeconds { get; set; } = 10;
     public int MaxMessageBytes { get; set; } = 25 * 1024 * 1024;
     public int RetentionDays { get; set; } = 30;

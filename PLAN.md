@@ -367,3 +367,6 @@ After approval, first coding step: Phase 1 solution skeleton, CI, IaC, and the c
 
 
 Approved by product owner. Phase 0 completed; see docs/STATUS.md.
+
+
+Build status: see docs/STATUS.md. All phases have working code; the limits are listed there.

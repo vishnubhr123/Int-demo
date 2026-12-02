@@ -7,7 +7,9 @@ public sealed record ConnectorDef(string Type, string Label, string Role, string
 public static class ConnectorCatalog
 {
     private static readonly FieldDef Mode = new("contentMode", "Content mode", "select", false, "text", "Use base64 for binary files (PDF, DICOM, images).", ["text", "base64"]);
-    private static readonly FieldDef Poll = new("pollSeconds", "Check every (seconds)", "number", false, "5");
+    private static readonly FieldDef Poll = new("pollSeconds", "Check every (seconds)", "number", false, "5", "0 = only when started by a schedule or the Run now button.");
+    private static readonly FieldDef Cron = new("cron", "Or check at these times (schedule)", "text", false, null, "Example: 0 6 * * 1-5 = 06:00 on weekdays. Overrides the interval.");
+    private static readonly FieldDef Tz = new("timezone", "Time zone for the schedule", "text", false, "UTC", "For example America/New_York.");
     private static readonly FieldDef After = new("afterRead", "After reading", "select", false, "move", "move = keep a copy in a 'processed' folder.", ["move", "delete"]);
 
     public static readonly ConnectorDef[] All =
@@ -18,7 +20,7 @@ public static class ConnectorCatalog
             new("pattern", "File name pattern", "text", false, "*", "For example *.edi or *.csv (source only)."),
             new("fileName", "Output file name", "text", false, "{{messageId}}.dat", "Destination only. Tokens: {{messageId}} {{timestamp}} {{date}} {{source.filename}} {{map.key}}"),
             new("append", "Append to existing file", "bool", false, "false", "Destination only."),
-            Poll, After, Mode
+            Poll, Cron, Tz, After, Mode
         ]),
         new("sftp", "SFTP", "both", "Poll or upload over SSH.",
         [
@@ -28,7 +30,7 @@ public static class ConnectorCatalog
             new("hostKeySha256", "Host key fingerprint (SHA256)", "text", false, null, "Recommended. Leave empty to trust any host key."),
             new("remoteDirectory", "Remote folder", "text", false, "/"), new("pattern", "File name pattern", "text", false, "*"),
             new("fileName", "Output file name", "text", false, "{{messageId}}.dat"),
-            Poll, After, Mode
+            Poll, Cron, Tz, After, Mode
         ]),
         new("ftp", "FTP / FTPS", "both", "Poll or upload over FTP, optionally with TLS.",
         [
@@ -38,7 +40,7 @@ public static class ConnectorCatalog
             new("acceptAnyCertificate", "Accept any TLS certificate", "bool", false, "false", "Only for testing."),
             new("remoteDirectory", "Remote folder", "text", false, "/"), new("pattern", "File name pattern", "text", false, "*"),
             new("fileName", "Output file name", "text", false, "{{messageId}}.dat"),
-            Poll, After, Mode
+            Poll, Cron, Tz, After, Mode
         ]),
         new("http", "HTTP / REST", "both", "Source: receive POSTs on /ingest/{channelId}. Destination: call a URL.",
         [
@@ -71,6 +73,43 @@ public static class ConnectorCatalog
             new("updateStatement", "After-read statement (source)", "textarea", false, null, "UPDATE table SET processed = true WHERE id = @id"),
             new("statement", "Statement (destination)", "textarea", false, null, "INSERT INTO t(payload) VALUES (@msg). Also @messageId, @channel, @map_<key>, @source_<key>"),
             Poll
+        ]),
+        new("api", "REST API (poll)", "source", "Fetches data from a web API on a schedule. Every item of the list found at the path becomes one message.",
+        [
+            new("url", "URL *", "text", true, null, "Tokens: {{date}} (yyyyMMdd) and {{since}} (time of the last check)."),
+            new("method", "Method", "select", false, "GET", null, ["GET", "POST"]), new("body", "Request body", "textarea"),
+            new("itemsPath", "Path to the list in the response", "text", false, null, "For example data.orders. Leave empty to use the whole response as one message."),
+            new("idPath", "Path to a unique id (avoids duplicates)", "text", false, null, "For example id."),
+            new("authType", "Authentication", "select", false, "none", null, ["none", "basic", "bearer", "apikey"]),
+            new("username", "Username", "text"), new("password", "Password", "password"), new("token", "Bearer token", "password"),
+            new("apiKeyHeader", "API key header name", "text", false, "X-Api-Key"), new("apiKey", "API key", "password"),
+            new("headers", "Extra headers", "textarea", false, null, "One per line: Name: value"),
+            new("timeoutSeconds", "Timeout (seconds)", "number", false, "30"), Poll, Cron, Tz
+        ]),
+        new("s3", "Amazon S3", "both", "Poll a bucket or write objects. Leave keys empty on AWS to use the server role.",
+        [
+            new("bucket", "Bucket *", "text", true), new("region", "Region", "text", false, "us-east-1"),
+            new("prefix", "Folder (prefix) (source)", "text"), new("pattern", "File name pattern (source)", "text", false, "*"),
+            new("key", "Object key (destination)", "text", false, "{{date}}/{{messageId}}.dat"),
+            new("accessKey", "Access key", "text"), new("secretKey", "Secret key", "password"),
+            new("endpoint", "Custom endpoint (MinIO/LocalStack)", "text"), new("kmsKeyId", "KMS key id (encryption)", "text"),
+            Poll, Cron, Tz, After, Mode
+        ]),
+        new("smtp", "Email (SMTP)", "destination", "Sends the message as an email, optionally as an attachment.",
+        [
+            new("host", "SMTP server *", "text", true), new("port", "Port", "number", false, "587"),
+            new("security", "Security", "select", false, "auto", null, ["auto", "starttls", "ssl", "none"]),
+            new("username", "Username", "text"), new("password", "Password", "password"),
+            new("from", "From *", "text", true), new("to", "To * (comma separated)", "text", true),
+            new("subject", "Subject", "text", false, "NexBridge message {{messageId}}"),
+            new("body", "Body", "textarea", false, null, "Empty = the message itself. {{content}} inserts it."),
+            new("attachAs", "Attach as file name", "text", false, null, "For example {{messageId}}.edi")
+        ]),
+        new("dicom", "DICOM (images)", "both", "Receive images (Storage SCP) or send them (C-STORE).",
+        [
+            new("port", "Port", "number", true, "11112"), new("host", "Host (destination)", "text"),
+            new("calledAE", "Called AE title (destination)", "text", false, "ANY-SCP"), new("callingAE", "Our AE title (destination)", "text", false, "NEXBRIDGE"),
+            new("timeoutSeconds", "Timeout (seconds)", "number", false, "60")
         ]),
         new("channel", "Another channel", "destination", "Hands the message to another deployed channel of your tenant.",
         [new("targetChannel", "Channel name", "text", true)])

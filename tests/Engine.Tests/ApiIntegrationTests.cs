@@ -7,9 +7,22 @@ using Engine.Core;
 using Engine.Data;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
+using Engine.Runtime.Ai;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
 using Npgsql;
 
 namespace Engine.Tests;
+
+public sealed class FakeAiProvider : IAiProvider
+{
+    public bool Enabled { get; set; }
+    public bool Available => Enabled;
+    public string Name => "fake";
+    public Func<string, string> Responder { get; set; } = _ => "";
+    public List<string> Prompts { get; } = new();
+    public Task<string> CompleteAsync(string system, string user, CancellationToken ct) { Prompts.Add(user); return Task.FromResult(Responder(user)); }
+}
 
 /// <summary>Boots the API against a throw-away PostgreSQL database on localhost (docker compose up postgres).</summary>
 public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
@@ -19,6 +32,11 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
     public string DataRoot { get; } = Path.Combine(Path.GetTempPath(), "nb-tests-" + Guid.NewGuid().ToString("N"));
     private readonly string _dbName = "nb_test_" + Guid.NewGuid().ToString("N")[..12];
     private const string AdminCs = "Host=localhost;Port=5432;Database=postgres;Username=nexbridge;Password=nexbridge_dev";
+
+    public FakeAiProvider Ai { get; } = new();
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+        => builder.ConfigureTestServices(s => s.AddSingleton<IAiProvider>(Ai));
 
     public async Task InitializeAsync()
     {
@@ -57,7 +75,7 @@ public sealed class TestUser(HttpClient http, Guid tenantId, string email)
     public string Email { get; } = email;
 }
 
-public class ApiIntegrationTests(ApiFactory f) : IClassFixture<ApiFactory>
+public partial class ApiIntegrationTests(ApiFactory f) : IClassFixture<ApiFactory>
 {
     private const string Pw = "Str0ng!Passw0rd1";
     private static readonly JsonSerializerOptions J = new(JsonSerializerDefaults.Web);

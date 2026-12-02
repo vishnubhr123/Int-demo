@@ -1,0 +1,269 @@
+import { useState, type FormEvent } from 'react'
+import { api, type Channel } from '../api'
+import { useAuth } from '../auth'
+import { Badge, ErrorText, Field, Modal, fmt, useAsync } from '../ui'
+
+// ====================== schedules ======================
+interface Schedule { id: string; name: string; channelId: string; channelName: string; cron: string; timezone: string; enabled: boolean; lastRunAt?: string; lastStatus?: string }
+
+const CRON_HINTS: [string, string][] = [
+  ['Every 15 minutes', '*/15 * * * *'], ['Every hour', '0 * * * *'], ['Every day at 06:00', '0 6 * * *'],
+  ['Weekdays at 06:00', '0 6 * * 1-5'], ['Every Monday at 08:30', '30 8 * * 1'], ['First day of the month', '0 3 1 * *'],
+]
+
+export function Schedules() {
+  const { can } = useAuth()
+  const { data, error, reload } = useAsync(() => api<Schedule[]>('/api/schedules'), [], 10000)
+  const [editing, setEditing] = useState<Partial<Schedule> | null>(null)
+  return (
+    <>
+      <div className="row between"><h2>Schedules</h2>{can('Editor') && <button className="primary" onClick={() => setEditing({ cron: '0 6 * * 1-5', timezone: 'UTC', enabled: true })}>New schedule</button>}</div>
+      <p className="muted">A schedule tells a channel to look for new data at set times, for example "fetch the partner's files every weekday at 06:00". For this, set the channel source to check only on request ("Check every" = 0).</p>
+      <ErrorText error={error} />
+      <table>
+        <thead><tr><th>Name</th><th>Channel</th><th>When</th><th>Last run</th><th></th></tr></thead>
+        <tbody>
+          {data?.map(s => (
+            <tr key={s.id}>
+              <td>{s.name} {!s.enabled && <Badge status="DISABLED" />}</td><td>{s.channelName}</td>
+              <td><code>{s.cron}</code> <span className="small muted">{s.timezone}</span></td>
+              <td className="small">{fmt(s.lastRunAt)}<div className="muted">{s.lastStatus}</div></td>
+              <td className="actions">{can('Editor') && <><button onClick={() => setEditing(s)}>Edit</button>
+                <button className="danger" onClick={async () => { if (confirm('Delete this schedule?')) { await api(`/api/schedules/${s.id}`, { method: 'DELETE' }); reload() } }}>Delete</button></>}</td>
+            </tr>
+          ))}
+          {data?.length === 0 && <tr><td colSpan={5} className="muted">No schedules yet.</td></tr>}
+        </tbody>
+      </table>
+      {editing && <ScheduleForm initial={editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); reload() }} />}
+    </>
+  )
+}
+
+function ScheduleForm({ initial, onClose, onDone }: { initial: Partial<Schedule>; onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState({ name: '', channelId: '', cron: '', timezone: 'UTC', enabled: true, ...initial })
+  const channels = useAsync(() => api<Channel[]>('/api/channels'), [])
+  const [error, setError] = useState<string | null>(null)
+  const [preview, setPreview] = useState<{ local: string }[] | null>(null)
+  async function check() {
+    setError(null)
+    try { setPreview((await api<{ next: { local: string }[] }>('/api/schedules/preview', { body: f })).next) } catch (e) { setPreview(null); setError((e as Error).message) }
+  }
+  async function submit(e: FormEvent) {
+    e.preventDefault(); setError(null)
+    try {
+      if (initial.id) await api(`/api/schedules/${initial.id}`, { method: 'PUT', body: f })
+      else await api('/api/schedules', { body: f })
+      onDone()
+    } catch (err) { setError((err as Error).message) }
+  }
+  return (
+    <Modal title={initial.id ? 'Edit schedule' : 'New schedule'} onClose={onClose}>
+      <form className="stack" onSubmit={submit}>
+        <Field label="Name *"><input required value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></Field>
+        <Field label="Channel *"><select required value={f.channelId} onChange={e => setF({ ...f, channelId: e.target.value })}><option value="">Choose…</option>{channels.data?.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+        <Field label="When *" help="Minute, hour, day of month, month, day of week.">
+          <input required value={f.cron} onChange={e => setF({ ...f, cron: e.target.value })} />
+        </Field>
+        <div className="row">{CRON_HINTS.map(([l, c]) => <button type="button" key={c} className="mini" onClick={() => setF({ ...f, cron: c })}>{l}</button>)}</div>
+        <Field label="Time zone" help="For example UTC, America/New_York, Europe/London."><input value={f.timezone} onChange={e => setF({ ...f, timezone: e.target.value })} /></Field>
+        <label className="check"><input type="checkbox" checked={f.enabled} onChange={e => setF({ ...f, enabled: e.target.checked })} /> Switched on</label>
+        <button type="button" onClick={check}>Show the next 5 run times</button>
+        {preview && <ul className="small">{preview.map((p, i) => <li key={i}>{p.local}</li>)}</ul>}
+        <ErrorText error={error} />
+        <button className="primary">Save</button>
+      </form>
+    </Modal>
+  )
+}
+
+// ====================== alerts ======================
+interface Rule { id: string; name: string; kind: string; channelId?: string | null; threshold: number; windowMinutes: number; cooldownMinutes: number; checkCron?: string | null; timezone: string; webhookUrl?: string | null; emails?: string | null; enabled: boolean }
+interface AlertEvent { id: number; ruleName: string; at: string; message: string; delivered: string }
+interface Kind { kind: string; label: string; help: string }
+
+export function Alerts() {
+  const { can } = useAuth()
+  const rules = useAsync(() => api<Rule[]>('/api/alerts'), [])
+  const events = useAsync(() => api<AlertEvent[]>('/api/alerts/events'), [], 10000)
+  const kinds = useAsync(() => api<Kind[]>('/api/alerts/kinds'), [])
+  const [editing, setEditing] = useState<Partial<Rule> | null>(null)
+  const [testResult, setTestResult] = useState<string | null>(null)
+  return (
+    <>
+      <div className="row between"><h2>Alerts</h2>{can('Admin') && <button className="primary" onClick={() => setEditing({ kind: 'errors', threshold: 1, windowMinutes: 60, cooldownMinutes: 60, timezone: 'UTC', enabled: true })}>New alert</button>}</div>
+      <p className="muted">Alerts tell you when something goes wrong, by email or to a chat webhook, so nobody has to watch the dashboard.</p>
+      {testResult && <div className="notice">{testResult}</div>}
+      <ErrorText error={rules.error} />
+      <table>
+        <thead><tr><th>Name</th><th>Type</th><th>Limit</th><th>Notify</th><th></th></tr></thead>
+        <tbody>
+          {rules.data?.map(r => (
+            <tr key={r.id}>
+              <td>{r.name} {!r.enabled && <Badge status="DISABLED" />}</td>
+              <td>{kinds.data?.find(k => k.kind === r.kind)?.label ?? r.kind}</td>
+              <td className="small">{r.threshold} in {r.windowMinutes} min{r.checkCron ? `, checked at ${r.checkCron}` : ''}</td>
+              <td className="small">{[r.webhookUrl && 'webhook', r.emails].filter(Boolean).join(', ') || 'console only'}</td>
+              <td className="actions">
+                {can('Editor') && <button onClick={async () => { const r2 = await api<{ message: string }>(`/api/alerts/${r.id}/test`, { method: 'POST', body: {} }); setTestResult(`${r.name}: ${r2.message}`) }}>Check now</button>}
+                {can('Admin') && <><button onClick={() => setEditing(r)}>Edit</button><button className="danger" onClick={async () => { if (confirm('Delete this alert?')) { await api(`/api/alerts/${r.id}`, { method: 'DELETE' }); rules.reload() } }}>Delete</button></>}
+              </td>
+            </tr>
+          ))}
+          {rules.data?.length === 0 && <tr><td colSpan={5} className="muted">No alerts yet.</td></tr>}
+        </tbody>
+      </table>
+      <h3>Recent alerts</h3>
+      <table>
+        <thead><tr><th>When</th><th>Alert</th><th>What happened</th><th>Delivered</th></tr></thead>
+        <tbody>
+          {events.data?.map(e => <tr key={e.id}><td className="small">{fmt(e.at)}</td><td>{e.ruleName}</td><td className="small">{e.message}</td><td className="small">{e.delivered}</td></tr>)}
+          {events.data?.length === 0 && <tr><td colSpan={4} className="muted">Nothing has fired.</td></tr>}
+        </tbody>
+      </table>
+      {editing && kinds.data && <AlertForm initial={editing} kinds={kinds.data} onClose={() => setEditing(null)} onDone={() => { setEditing(null); rules.reload() }} />}
+    </>
+  )
+}
+
+function AlertForm({ initial, kinds, onClose, onDone }: { initial: Partial<Rule>; kinds: Kind[]; onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState<Partial<Rule>>({ name: '', ...initial })
+  const channels = useAsync(() => api<Channel[]>('/api/channels'), [])
+  const [error, setError] = useState<string | null>(null)
+  const kind = kinds.find(k => k.kind === f.kind)
+  async function submit(e: FormEvent) {
+    e.preventDefault(); setError(null)
+    try {
+      const body = { ...f, channelId: f.channelId || null, checkCron: f.checkCron || null }
+      if (initial.id) await api(`/api/alerts/${initial.id}`, { method: 'PUT', body }); else await api('/api/alerts', { body })
+      onDone()
+    } catch (err) { setError((err as Error).message) }
+  }
+  const num = (k: keyof Rule) => <input type="number" min={0} value={Number(f[k] ?? 0)} onChange={e => setF({ ...f, [k]: Number(e.target.value) })} />
+  return (
+    <Modal title={initial.id ? 'Edit alert' : 'New alert'} onClose={onClose}>
+      <form className="stack" onSubmit={submit}>
+        <Field label="Name *"><input required value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></Field>
+        <Field label="Tell me when" help={kind?.help}><select value={f.kind} onChange={e => setF({ ...f, kind: e.target.value })}>{kinds.map(k => <option key={k.kind} value={k.kind}>{k.label}</option>)}</select></Field>
+        <Field label="Channel"><select value={f.channelId ?? ''} onChange={e => setF({ ...f, channelId: e.target.value || null })}><option value="">Any channel</option>{channels.data?.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+        <div className="grid2">
+          <Field label="Number of messages">{num('threshold')}</Field>
+          <Field label="Within the last (minutes)">{num('windowMinutes')}</Field>
+          <Field label="Do not repeat for (minutes)">{num('cooldownMinutes')}</Field>
+          <Field label="Only check at these times" help="Optional schedule, e.g. 0 6 * * 1-5"><input value={f.checkCron ?? ''} onChange={e => setF({ ...f, checkCron: e.target.value })} /></Field>
+        </div>
+        <Field label="Time zone for the check times"><input value={f.timezone ?? 'UTC'} onChange={e => setF({ ...f, timezone: e.target.value })} /></Field>
+        <Field label="Email addresses" help="Comma separated. Needs an SMTP server set up on the platform."><input value={f.emails ?? ''} onChange={e => setF({ ...f, emails: e.target.value })} /></Field>
+        <Field label="Chat webhook URL" help="Slack, Teams or any service that accepts a JSON POST."><input value={f.webhookUrl ?? ''} onChange={e => setF({ ...f, webhookUrl: e.target.value })} /></Field>
+        <label className="check"><input type="checkbox" checked={!!f.enabled} onChange={e => setF({ ...f, enabled: e.target.checked })} /> Switched on</label>
+        <ErrorText error={error} />
+        <button className="primary">Save</button>
+      </form>
+    </Modal>
+  )
+}
+
+// ====================== import ======================
+interface ImportChannel { name: string; description: string; complete: boolean; warnings: string[]; unsupported: string[]; config: { source: { type: string }; destinations: { name: string; type: string }[] } }
+interface ImportResponse { channels: ImportChannel[]; created: { name: string; created: boolean; reason?: string }[] }
+
+export function ImportMirth() {
+  const [xml, setXml] = useState('')
+  const [res, setRes] = useState<ImportResponse | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  async function go(create: boolean) {
+    setError(null); setBusy(true)
+    try { setRes(await api<ImportResponse>('/api/import/mirth', { body: { xml, create } })) } catch (e) { setRes(null); setError((e as Error).message) } finally { setBusy(false) }
+  }
+  return (
+    <>
+      <h2>Import from Mirth Connect</h2>
+      <p className="muted">In Mirth, open <em>Channels</em>, select channels and choose <em>Export Channel</em> (or export a channel group). Upload the file here. First press <strong>Check</strong> to see what would be converted. Nothing is created until you press <strong>Create channels</strong>, and imported channels start switched off.</p>
+      <div className="card stack">
+        <input type="file" accept=".xml,text/xml" onChange={e => { const f = e.target.files?.[0]; if (f) { const r = new FileReader(); r.onload = () => setXml(String(r.result ?? '')); r.readAsText(f) } }} />
+        <textarea className="code" rows={8} value={xml} onChange={e => setXml(e.target.value)} placeholder="…or paste the channel XML here" spellCheck={false} />
+        <div className="row"><button disabled={!xml || busy} onClick={() => go(false)}>Check</button><button className="primary" disabled={!xml || busy} onClick={() => go(true)}>Create channels</button></div>
+      </div>
+      <ErrorText error={error} />
+      {res?.channels.map((c, i) => (
+        <div className="card stack" key={i} style={{ marginTop: 12 }}>
+          <div className="row between"><strong>{c.name}</strong>{c.complete ? <Badge status="SENT" /> : c.unsupported.length ? <Badge status="ERROR" /> : <Badge status="QUEUED" />}</div>
+          <div className="small muted">Source: {c.config.source.type} · Destinations: {c.config.destinations.map(d => `${d.name} (${d.type})`).join(', ') || 'none'}</div>
+          {c.unsupported.length > 0 && <div className="error"><strong>Could not convert</strong><ul>{c.unsupported.map((u, k) => <li key={k}>{u}</li>)}</ul></div>}
+          {c.warnings.length > 0 && <div className="notice"><strong>Please check</strong><ul>{c.warnings.map((u, k) => <li key={k}>{u}</li>)}</ul></div>}
+          {res.created.find(x => x.name.startsWith(c.name)) && <div className="small">{res.created.filter(x => x.name.startsWith(c.name)).map(x => x.created ? `Created "${x.name}" (switched off).` : `Not created: ${x.reason}`).join(' ')}</div>}
+        </div>
+      ))}
+    </>
+  )
+}
+
+// ====================== assistant ======================
+interface Answer { text: string; usedAi: boolean; sources: { title: string; snippet: string }[] }
+interface KbDoc { id: string; title: string; source: string; mine: boolean; preview: string }
+
+export function Assistant() {
+  const { can } = useAuth()
+  const status = useAsync(() => api<{ available: boolean; provider: string; masksData: boolean }>('/api/ai/status'), [])
+  const kb = useAsync(() => api<KbDoc[]>('/api/kb'), [])
+  const [q, setQ] = useState('')
+  const [ans, setAns] = useState<Answer | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [check, setCheck] = useState('')
+  const [checkRes, setCheckRes] = useState<{ valid: boolean; plain: string[]; transactions?: { setId: string; control: string }[]; ack?: string } | null>(null)
+
+  async function ask(e: FormEvent) {
+    e.preventDefault(); setError(null); setBusy(true)
+    try { setAns(await api<Answer>('/api/ai/ask', { body: { question: q } })) } catch (err) { setError((err as Error).message) } finally { setBusy(false) }
+  }
+  async function runCheck() {
+    setError(null)
+    try { setCheckRes(await api('/api/x12/check', { body: { text: check, ackKind: '997' } })) } catch (err) { setError((err as Error).message) }
+  }
+  return (
+    <>
+      <h2>Assistant and X12 checker</h2>
+      <div className="notice">{status.data?.available ? `AI assistant is on (${status.data.provider}). ${status.data.masksData ? 'Sample data is masked before it is sent.' : 'Real sample data is sent to the AI service.'}` : 'The AI service is not set up on this server. Search and the X12 checker still work. Ask your administrator to set Ai:Provider.'}</div>
+      <ErrorText error={error} />
+      <div className="grid2">
+        <div className="card stack">
+          <h3>Ask about EDI</h3>
+          <form className="row" onSubmit={ask}><input style={{ flex: 1 }} placeholder="For example: what does IT107 mean? how do I read an AK5 code?" value={q} onChange={e => setQ(e.target.value)} /><button className="primary" disabled={!q || busy}>Ask</button></form>
+          {ans && <div className="stack"><div style={{ whiteSpace: 'pre-wrap' }}>{ans.text}</div>
+            {ans.sources.map((s, i) => <details key={i}><summary>{s.title}</summary><pre className="log">{s.snippet}</pre></details>)}</div>}
+        </div>
+        <div className="card stack">
+          <h3>Check an X12 file</h3>
+          <textarea className="code" rows={7} value={check} onChange={e => setCheck(e.target.value)} placeholder="Paste an EDI file (ISA…IEA)" spellCheck={false} />
+          <button onClick={runCheck} disabled={!check}>Check it</button>
+          {checkRes && (checkRes.valid ? <div className="notice">Valid. {checkRes.transactions?.map(t => `${t.setId} #${t.control}`).join(', ')}</div> : <div className="error"><strong>Problems found</strong><ul>{checkRes.plain.map((p, i) => <li key={i}>{p}</li>)}</ul></div>)}
+          {checkRes?.ack && <details><summary>The 997 acknowledgment that would be sent</summary><pre className="log">{checkRes.ack}</pre></details>}
+        </div>
+      </div>
+      <div className="row between"><h3>Knowledge base</h3>{can('Admin') && <button onClick={() => setAdding(true)}>Add a document</button>}</div>
+      <p className="small muted">The assistant answers from these documents. Add your trading partners' companion guides or your own notes. The built-in X12 reference is included.</p>
+      <table><thead><tr><th>Title</th><th>From</th><th></th></tr></thead><tbody>
+        {kb.data?.map(d => <tr key={d.id}><td>{d.title}</td><td className="small">{d.mine ? 'Your company' : 'Built in'}</td><td className="actions">{d.mine && can('Admin') && <button className="danger" onClick={async () => { await api(`/api/kb/${d.id}`, { method: 'DELETE' }); kb.reload() }}>Delete</button>}</td></tr>)}
+      </tbody></table>
+      {adding && <KbForm onClose={() => setAdding(false)} onDone={() => { setAdding(false); kb.reload() }} />}
+    </>
+  )
+}
+
+function KbForm({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [title, setTitle] = useState(''); const [content, setContent] = useState(''); const [error, setError] = useState<string | null>(null)
+  return (
+    <Modal title="Add a document" onClose={onClose} wide>
+      <form className="stack" onSubmit={async e => { e.preventDefault(); try { await api('/api/kb', { body: { title, content } }); onDone() } catch (err) { setError((err as Error).message) } }}>
+        <Field label="Title *"><input required value={title} onChange={e => setTitle(e.target.value)} /></Field>
+        <input type="file" accept=".txt,.md,.csv,.json,.xml" onChange={e => { const f = e.target.files?.[0]; if (f) { const r = new FileReader(); r.onload = () => { setContent(String(r.result ?? '')); if (!title) setTitle(f.name) }; r.readAsText(f) } }} />
+        <Field label="Text *" help="Plain text. Up to 200 KB."><textarea required rows={14} value={content} onChange={e => setContent(e.target.value)} /></Field>
+        <ErrorText error={error} />
+        <button className="primary">Add</button>
+      </form>
+    </Modal>
+  )
+}

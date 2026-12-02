@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ApiError, api, emptyConfig, type Channel, type ChannelConfig, type Connector, type ConnectorDef, type Script } from '../api'
+import { ApiError, api, emptyConfig, type Channel, type ChannelConfig, type Connector, type ConnectorDef, type MappingRef, type MappingSummary, type Script } from '../api'
 import { useAuth } from '../auth'
 import { Badge, ErrorText, Field, Modal, useAsync } from '../ui'
 
@@ -115,6 +115,20 @@ function ScriptTester({ script, kind, onClose }: { script: Script; kind: 'filter
   )
 }
 
+function MappingPicker({ label, value, list, onChange }: { label: string; value?: MappingRef | null; list: MappingSummary[]; onChange: (m: MappingRef | null) => void }) {
+  const published = list.filter(m => m.publishedRevision != null)
+  const missing = value && !published.some(m => m.id === value.mappingId)
+  return (
+    <Field label={label} help={missing ? 'This mapping is not published, so the channel cannot be started.' : 'Only published mappings are listed. Publish one in the Mapping Studio first.'}>
+      <select value={value?.mappingId ?? ''} onChange={e => onChange(e.target.value ? { mappingId: e.target.value, enabled: true } : null)}>
+        <option value="">None</option>
+        {missing && <option value={value.mappingId}>(unpublished mapping)</option>}
+        {published.map(m => <option key={m.id} value={m.id}>{m.name} (v{m.publishedRevision}, {m.sourceFormat} to {m.targetFormat})</option>)}
+      </select>
+    </Field>
+  )
+}
+
 type Tab = 'general' | 'source' | 'steps' | 'destinations' | 'reliability'
 
 export function ChannelEditor() {
@@ -124,6 +138,7 @@ export function ChannelEditor() {
   const { can, me } = useAuth()
   const editable = can('Editor')
   const catalog = useAsync(() => api<ConnectorDef[]>('/api/connectors'), [])
+  const mappings = useAsync(() => api<MappingSummary[]>('/api/mappings'), [])
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [config, setConfig] = useState<ChannelConfig>(emptyConfig())
@@ -181,6 +196,7 @@ export function ChannelEditor() {
       <div className="row between">
         <h2>{isNew ? 'New channel' : name} {state && <Badge status={state.state} />}</h2>
         <div className="row">
+          {!isNew && editable && state?.state === 'DEPLOYED' && <button onClick={async () => { try { await api(`/api/channels/${id}/run-now`, { method: 'POST', body: {} }); setNotice('Checking for new data now.') } catch (e) { setError((e as Error).message) } }}>Check for data now</button>}
           {!isNew && editable && <button onClick={toggle}>{state?.state === 'DEPLOYED' ? 'Stop' : 'Start'}</button>}
           {editable && <button className="primary" onClick={save} disabled={!name.trim() || (!isNew && !dirty && !name)}>Save{dirty ? ' *' : ''}</button>}
           {!isNew && can('Admin') && <button className="danger" onClick={remove}>Delete</button>}
@@ -206,6 +222,16 @@ export function ChannelEditor() {
         )}
         {tab === 'steps' && (
           <div className="stack">
+            <div className="card stack">
+              <strong>X12 EDI handling</strong>
+              <label className="check"><input type="checkbox" checked={!!config.x12?.enabled} onChange={e => edit(c => ({ ...c, x12: { enabled: e.target.checked, ackKind: c.x12?.ackKind ?? '997', rejectInvalid: c.x12?.rejectInvalid ?? true } }))} /> Incoming messages are X12 files: check them and prepare an acknowledgment</label>
+              {config.x12?.enabled && <div className="grid2">
+                <Field label="Acknowledgment"><select value={config.x12.ackKind} onChange={e => edit(c => ({ ...c, x12: { ...c.x12!, ackKind: e.target.value } }))}><option value="997">997 Functional acknowledgment</option><option value="999">999 Implementation acknowledgment</option><option value="none">None (check only)</option></select></Field>
+                <label className="check"><input type="checkbox" checked={config.x12.rejectInvalid} onChange={e => edit(c => ({ ...c, x12: { ...c.x12!, rejectInvalid: e.target.checked } }))} /> Stop files that have errors (and send a rejecting acknowledgment)</label>
+              </div>}
+              {config.x12?.enabled && <p className="small muted">On the Destinations tab, tick &quot;Sends the acknowledgment&quot; on the destination that should receive the 997/999 (usually back to the partner).</p>}
+            </div>
+            <div className="card"><MappingPicker label="Mapping (converts the message)" value={config.mapping} list={mappings.data ?? []} onChange={m => edit(c => ({ ...c, mapping: m }))} /></div>
             <ScriptEditor title="Preprocessor" help="Runs first on the raw message." kind="transform" snippets={SNIPPETS} canCs={canCs}
               value={config.preprocessor} onChange={s => edit(c => ({ ...c, preprocessor: s }))} />
             <ScriptEditor title="Filter" help="Return true to continue, false to drop the message." kind="filter" snippets={FILTER_SNIPPETS} canCs={canCs}
@@ -228,6 +254,8 @@ export function ChannelEditor() {
                     </div>
                   </div>
                   <ConnectorForm defs={defs} role="destination" value={d} onChange={upd} />
+                  {config.x12?.enabled && config.x12.ackKind !== 'none' && <label className="check"><input type="checkbox" checked={!!d.sendsAck} onChange={e => upd({ ...d, sendsAck: e.target.checked })} /> Sends the acknowledgment (997/999) instead of the message</label>}
+                  {!d.sendsAck && <MappingPicker label="Convert with a mapping before sending (optional)" value={d.mapping} list={mappings.data ?? []} onChange={m => upd({ ...d, mapping: m })} />}
                   <ScriptEditor title="Destination filter" help="Optional. Return false to skip this destination." kind="filter" snippets={FILTER_SNIPPETS} canCs={canCs}
                     value={d.filter} onChange={s => upd({ ...d, filter: s })} />
                   <ScriptEditor title="Destination transformer" help="Optional. Change the message only for this destination." kind="transform" snippets={SNIPPETS} canCs={canCs}

@@ -1,0 +1,90 @@
+# Starting point for EKS. Replace the image names, host name and secret values. Secrets belong in AWS Secrets Manager
+# (use the External Secrets operator or the Secrets Store CSI driver); the Secret below is only a placeholder.
+apiVersion: v1
+kind: Namespace
+metadata: { name: nexbridge }
+---
+apiVersion: v1
+kind: Secret
+metadata: { name: nexbridge-secrets, namespace: nexbridge }
+type: Opaque
+stringData:
+  Jwt__Key: "CHANGE-ME-32-characters-minimum-secret"
+  ConnectionStrings__App: "Host=<aurora-endpoint>;Database=nexbridge;Username=nexbridge_app;Password=CHANGE-ME"
+  ConnectionStrings__Owner: "Host=<aurora-endpoint>;Database=nexbridge;Username=nexbridge;Password=CHANGE-ME"
+  Seed__AdminEmail: "admin@example.com"
+  Seed__AdminPassword: "CHANGE-ME-Strong!Pass1"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: nexbridge-api, namespace: nexbridge }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: nexbridge-api } }
+  template:
+    metadata: { labels: { app: nexbridge-api } }
+    spec:
+      serviceAccountName: nexbridge   # annotate with an IAM role (IRSA) that allows S3, Bedrock and KMS as needed
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: api
+          image: <account>.dkr.ecr.<region>.amazonaws.com/nexbridge-api:latest
+          ports: [{ containerPort: 8080 }]
+          envFrom: [{ secretRef: { name: nexbridge-secrets } }]
+          env:
+            - { name: ASPNETCORE_ENVIRONMENT, value: Production }
+            - { name: Engine__RunEngine, value: "false" }      # API-only; the worker runs the channels
+            - { name: Ai__Provider, value: "bedrock" }
+            - { name: Ai__Region, value: "us-east-1" }
+          readinessProbe: { httpGet: { path: /health, port: 8080 }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /health, port: 8080 }, initialDelaySeconds: 20, periodSeconds: 20 }
+          resources: { requests: { cpu: 250m, memory: 384Mi }, limits: { memory: 1Gi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+---
+# One worker replica: file, SFTP, FTP, database and MLLP sources must not run on two nodes at once.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: nexbridge-worker, namespace: nexbridge }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: nexbridge-worker } }
+  template:
+    metadata: { labels: { app: nexbridge-worker } }
+    spec:
+      serviceAccountName: nexbridge
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: worker
+          image: <account>.dkr.ecr.<region>.amazonaws.com/nexbridge-worker:latest
+          envFrom: [{ secretRef: { name: nexbridge-secrets } }]
+          env:
+            - { name: DOTNET_ENVIRONMENT, value: Production }
+            - { name: Db__AutoMigrate, value: "false" }
+          volumeMounts: [{ name: data, mountPath: /app/data }]
+          resources: { requests: { cpu: 250m, memory: 512Mi }, limits: { memory: 2Gi } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+      volumes: [{ name: data, emptyDir: {} }]   # use an EFS PersistentVolumeClaim if channels use the file connector
+---
+apiVersion: v1
+kind: Service
+metadata: { name: nexbridge-api, namespace: nexbridge }
+spec:
+  selector: { app: nexbridge-api }
+  ports: [{ port: 80, targetPort: 8080 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: nexbridge
+  namespace: nexbridge
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/certificate-arn: <acm-certificate-arn>
+spec:
+  ingressClassName: alb
+  rules:
+    - host: nexbridge.example.com
+      http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: nexbridge-api, port: { number: 80 } } } }] }

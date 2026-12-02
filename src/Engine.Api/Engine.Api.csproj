@@ -11,6 +11,7 @@
     <ProjectReference Include="..\Engine.Formats.X12\Engine.Formats.X12.csproj" />
     <ProjectReference Include="..\Engine.Data\Engine.Data.csproj" />
     <ProjectReference Include="..\Engine.Runtime\Engine.Runtime.csproj" />
+    <ProjectReference Include="..\Engine.Mapping\Engine.Mapping.csproj" />
   </ItemGroup>
 
   <ItemGroup>

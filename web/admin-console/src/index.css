@@ -79,3 +79,31 @@ fieldset.plain { border: none; padding: 0; margin: 0; min-width: 0; }
 .login-wrap { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
 .login { width: 100%; max-width: 400px; display: grid; gap: 14px; padding: 28px; }
 .login p { margin: 0; }
+
+/* ---- mapping studio ---- */
+.mapper-heads { display: grid; grid-template-columns: 1fr 140px 1fr; margin: 8px 0 4px; }
+.mapper-heads input { width: 100%; }
+.mapper { position: relative; display: grid; grid-template-columns: 1fr 140px 1fr; height: 460px; }
+.pane { overflow: auto; background: #fff; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+.lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+.lines path { fill: none; stroke: #8aa6f5; stroke-width: 2; pointer-events: stroke; cursor: pointer; }
+.lines path:hover { stroke: var(--brand); stroke-width: 3; }
+.lines path.sel { stroke: var(--brand); stroke-width: 3.5; }
+.lines path.clip { stroke-dasharray: 4 4; opacity: .5; }
+.leaf { display: flex; gap: 6px; align-items: center; padding: 4px 8px; border-bottom: 1px solid #f0f2f7; cursor: pointer; white-space: nowrap; }
+.leaf:hover { background: #f3f6ff; }
+.leaf.mapped { background: #eaf6f0; }
+.leaf.pending { background: #fff0d6; outline: 2px solid #f0b34a; }
+.leaf.over { background: #dfe8ff; outline: 2px dashed var(--brand); }
+.leaf .lname { overflow: hidden; text-overflow: ellipsis; }
+.leaf .sample { margin-left: auto; color: #6b7587; font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: #f3f5fa; padding: 0 6px; border-radius: 4px; }
+.group { padding: 5px 4px; cursor: pointer; background: #f8f9fc; border-bottom: 1px solid #eef0f5; position: sticky; top: 0; z-index: 1; }
+.twisty { display: inline-block; width: 12px; color: #6b7587; }
+.req { color: var(--bad); }
+button.mini { padding: 1px 7px; font-size: 12px; border-radius: 6px; }
+.editor-panel { margin-top: 12px; }
+.step { border: 1px solid var(--line); border-radius: 8px; padding: 8px; display: grid; gap: 6px; background: #fafbfd; }
+.grow { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.notice.inline, .error.inline { display: inline-block; margin: 0; padding: 4px 10px; }
+.label { font-weight: 600; font-size: 13px; margin-bottom: 4px; }
+

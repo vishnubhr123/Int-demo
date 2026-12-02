@@ -486,3 +486,8 @@ web/admin-console/node_modules/
 web/admin-console/dist/
 **/data/
 *.log
+
+web/e2e/node_modules/
+e2e-shots/
+docker-build.log
+api.log

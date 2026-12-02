@@ -11,12 +11,19 @@ export interface Me {
 }
 
 export interface Script { language: string; code: string; enabled: boolean }
-export interface Connector { type: string; settings: Record<string, string>; name?: string; enabled?: boolean; filter?: Script | null; transformer?: Script | null }
+export interface MappingRef { mappingId: string; enabled: boolean }
+export interface X12Options { enabled: boolean; ackKind: string; rejectInvalid: boolean }
+export interface Connector {
+  type: string; settings: Record<string, string>; name?: string; enabled?: boolean
+  filter?: Script | null; transformer?: Script | null; mapping?: MappingRef | null; sendsAck?: boolean
+}
 export interface ChannelConfig {
   source: Connector
   preprocessor?: Script | null
   filter?: Script | null
   transformer?: Script | null
+  mapping?: MappingRef | null
+  x12?: X12Options | null
   destinations: Connector[]
   maxRetries: number
   retryBackoffSeconds: number
@@ -84,4 +91,43 @@ export const emptyConfig = (): ChannelConfig => ({
   destinations: [{ name: 'Destination 1', type: 'file', enabled: true, settings: { directory: 'outbox', fileName: '{{source.filename}}' } }],
   maxRetries: 5,
   retryBackoffSeconds: 5,
+})
+
+// ---------- mapping studio ----------
+export interface Step { op: string; args: Record<string, string> }
+export interface Condition { source: string; op: string; value: string }
+export interface FormatOptions {
+  delimiter: string; hasHeader: boolean; rowsPath: string; eachRowIsDocument: boolean; rootName: string; pretty: boolean
+  setId: string; senderQualifier: string; senderId: string; receiverQualifier: string; receiverId: string
+  usage: string; version: string; groupVersion: string; newLines: boolean
+}
+export interface MappingDef {
+  sourceFormat: string; targetFormat: string; source: FormatOptions; target: FormatOptions
+  rules: unknown[]; groups: unknown[]; lookups: Record<string, Record<string, string>>
+  sourceSample?: string | null; targetSample?: string | null
+}
+export interface Link {
+  id: string; sources: string[]; target: string; constant?: string | null; join: string
+  steps: Step[]; default?: string | null; when?: Condition | null; summary: string
+}
+export interface FieldNode {
+  path: string; name: string; label?: string | null; kind: string; sample?: string | null; type?: string | null; required: boolean; children: FieldNode[]
+}
+export interface MappingSummary {
+  id: string; name: string; description: string; status: string; revision: number; publishedRevision?: number | null
+  hasUnpublishedChanges: boolean; reviewNote?: string | null; updatedBy: string; updatedAt: string
+  sourceFormat: string; targetFormat: string; definition?: MappingDef
+}
+export interface StepInfo { op: string; label: string; help: string; args: string[] }
+export interface MappingCatalog {
+  formats: string[]; steps: StepInfo[]; x12Sets: { code: string; name: string }[]; conditions: string[]
+}
+
+export const defaultOptions = (): FormatOptions => ({
+  delimiter: ",", hasHeader: true, rowsPath: "", eachRowIsDocument: false, rootName: "root", pretty: true,
+  setId: "", senderQualifier: "ZZ", senderId: "", receiverQualifier: "ZZ", receiverId: "", usage: "P", version: "00401", groupVersion: "004010", newLines: false,
+})
+
+export const emptyMapping = (): MappingDef => ({
+  sourceFormat: "json", targetFormat: "json", source: defaultOptions(), target: defaultOptions(), rules: [], groups: [], lookups: {},
 })

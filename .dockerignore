@@ -1,0 +1,8 @@
+**/bin
+**/obj
+**/node_modules
+.git
+e2e-shots
+src/Engine.Api/wwwroot
+**/data
+

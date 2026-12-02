@@ -79,9 +79,13 @@ public static class EngineEndpoints
             var tid = http.TenantId();
             var row = await repo.GetAsync(tid, id);
             if (row is null) return Results.NotFound();
+            await repo.SetEnabledAsync(tid, id, true);   // first, so the background reconciler never sees a running channel marked off
             try { await engine.DeployAsync(row); }
-            catch (Exception ex) { return Results.Json(new { error = "Deploy failed: " + ex.Message }, statusCode: 422); }
-            await repo.SetEnabledAsync(tid, id, true);
+            catch (Exception ex)
+            {
+                await repo.SetEnabledAsync(tid, id, false);
+                return Results.Json(new { error = "Deploy failed: " + ex.Message }, statusCode: 422);
+            }
             await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.deployed", "channel", id.ToString(), null, http.Ip());
             return Results.Ok(engine.StateOf(id));
         }).RequireAuthorization(Policies.Editor);
@@ -124,6 +128,8 @@ public static class EngineEndpoints
                 message = m,
                 raw = content.GetValueOrDefault("raw"),
                 transformed = content.GetValueOrDefault("transformed"),
+                ack = content.GetValueOrDefault("ack"),
+                validation = content.GetValueOrDefault("validation"),
                 destinations = dests
             });
         });

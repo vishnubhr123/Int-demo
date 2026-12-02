@@ -7,6 +7,9 @@ import { Channels } from './pages/Channels'
 import { Dashboard } from './pages/Dashboard'
 import { ChangePassword, Login } from './pages/Login'
 import { Messages } from './pages/Messages'
+import { Mappings } from './pages/Mappings'
+import { MappingStudio } from './pages/MappingStudio'
+import { Alerts, Assistant, ImportMirth, Schedules } from './pages/Operations'
 import { useAsync } from './ui'
 
 function TenantSwitcher() {
@@ -31,6 +34,11 @@ function Shell() {
           <NavLink to="/" end>Dashboard</NavLink>
           <NavLink to="/channels">Channels</NavLink>
           <NavLink to="/messages">Messages</NavLink>
+          <NavLink to="/mappings">Mapping Studio</NavLink>
+          <NavLink to="/schedules">Schedules</NavLink>
+          <NavLink to="/alerts">Alerts</NavLink>
+          <NavLink to="/assistant">Assistant</NavLink>
+          {can('Editor') && <NavLink to="/import">Import from Mirth</NavLink>}
           {can('Admin') && <NavLink to="/users">Users</NavLink>}
           {can('Admin') && <NavLink to="/audit">Audit log</NavLink>}
           {can('Super') && <NavLink to="/tenants">Tenants</NavLink>}
@@ -48,6 +56,12 @@ function Shell() {
           <Route path="/channels" element={<Channels />} />
           <Route path="/channels/:id" element={<ChannelEditor />} />
           <Route path="/messages" element={<Messages />} />
+          <Route path="/mappings" element={<Mappings />} />
+          <Route path="/mappings/:id" element={<MappingStudio />} />
+          <Route path="/schedules" element={<Schedules />} />
+          <Route path="/alerts" element={<Alerts />} />
+          <Route path="/assistant" element={<Assistant />} />
+          {can('Editor') && <Route path="/import" element={<ImportMirth />} />}
           {can('Admin') && <Route path="/users" element={<Users />} />}
           {can('Admin') && <Route path="/audit" element={<AuditLog />} />}
           {can('Super') && <Route path="/tenants" element={<Tenants />} />}

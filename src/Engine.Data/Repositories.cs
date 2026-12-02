@@ -314,7 +314,7 @@ public sealed class MessageRepo(Db db)
     }
 
     public async Task CompleteAsync(Guid tenantId, Guid messageId, string? transformed, string status, string? error,
-        IReadOnlyList<NewDestination> dests, CancellationToken ct = default)
+        IReadOnlyList<NewDestination> dests, CancellationToken ct = default, IReadOnlyDictionary<string, string>? extraContent = null)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);
         await using var tx = await c.BeginTransactionAsync(ct);
@@ -324,6 +324,13 @@ public sealed class MessageRepo(Db db)
                 insert into message_content(message_id, tenant_id, kind, content) values (@messageId, @tenantId, 'transformed', @transformed)
                 on conflict (message_id, kind) do update set content = excluded.content
                 """, new { messageId, tenantId, transformed }, tx);
+        if (extraContent is not null)
+            foreach (var (kind, content) in extraContent)
+                await c.ExecuteAsync(
+                    """
+                    insert into message_content(message_id, tenant_id, kind, content) values (@messageId, @tenantId, @kind, @content)
+                    on conflict (message_id, kind) do update set content = excluded.content
+                    """, new { messageId, tenantId, kind, content }, tx);
         foreach (var d in dests)
             await c.ExecuteAsync(
                 """
@@ -450,6 +457,7 @@ public sealed class MessageRepo(Db db)
     private static Task RecomputeAsync(NpgsqlConnection c, Guid messageId) => c.ExecuteAsync(
         """
         update messages m set processed_at = now(), status = case
+            when m.error is not null then 'ERROR'
             when exists (select 1 from message_destinations where message_id=m.id and status='ERROR') then 'ERROR'
             when exists (select 1 from message_destinations where message_id=m.id and status in ('QUEUED','RETRY','SENDING')) then 'QUEUED'
             when exists (select 1 from message_destinations where message_id=m.id and status='SENT') then 'SENT'

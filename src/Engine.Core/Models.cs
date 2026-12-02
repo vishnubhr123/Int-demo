@@ -39,6 +39,21 @@ public sealed class ScriptConfig
     public bool Enabled { get; set; } = true;
 }
 
+public sealed class MappingRef
+{
+    public Guid MappingId { get; set; }
+    public bool Enabled { get; set; } = true;
+}
+
+public sealed class X12Options
+{
+    public bool Enabled { get; set; }
+    /// <summary>none, 997 or 999</summary>
+    public string AckKind { get; set; } = "997";
+    /// <summary>When true a file with validation errors is stopped (status ERROR) and a rejecting acknowledgment is produced.</summary>
+    public bool RejectInvalid { get; set; } = true;
+}
+
 public class ConnectorConfig
 {
     public string Type { get; set; } = "";
@@ -72,6 +87,9 @@ public sealed class DestinationConfig : ConnectorConfig
     public bool Enabled { get; set; } = true;
     public ScriptConfig? Filter { get; set; }
     public ScriptConfig? Transformer { get; set; }
+    public MappingRef? Mapping { get; set; }
+    /// <summary>When true this destination receives the X12 acknowledgment instead of the message.</summary>
+    public bool SendsAck { get; set; }
 }
 
 public sealed class ChannelConfig
@@ -80,6 +98,8 @@ public sealed class ChannelConfig
     public ScriptConfig? Preprocessor { get; set; }
     public ScriptConfig? Filter { get; set; }
     public ScriptConfig? Transformer { get; set; }
+    public MappingRef? Mapping { get; set; }
+    public X12Options? X12 { get; set; }
     public List<DestinationConfig> Destinations { get; set; } = new();
     public int MaxRetries { get; set; } = 5;
     public int RetryBackoffSeconds { get; set; } = 5;
@@ -105,6 +125,8 @@ public sealed class ChannelConfig
             else if (!names.Add(d.Name)) errors.Add($"Duplicate destination name '{d.Name}'.");
             if (string.IsNullOrWhiteSpace(d.Type)) errors.Add($"Destination '{d.Name}' needs a type.");
         }
+        if (Destinations.Any(d => d.SendsAck) && (X12 is null || !X12.Enabled || X12.AckKind == "none"))
+            errors.Add("A destination is marked to receive acknowledgments, but X12 acknowledgments are not switched on.");
         if (MaxRetries is < 0 or > 100) errors.Add("MaxRetries must be between 0 and 100.");
         if (RetryBackoffSeconds is < 1 or > 3600) errors.Add("RetryBackoffSeconds must be between 1 and 3600.");
         return errors;

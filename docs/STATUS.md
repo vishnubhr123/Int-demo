@@ -1,22 +1,25 @@
 # Status
 
-## Phase 0: done. Phase 1 and 2: done (see below for known gaps)
+All nine phases have working code. Honest limits are listed at the end.
 
-### Phase 1 (core platform)
-- PostgreSQL schema with row-level security per tenant; runtime uses a non-superuser role; audit log is append-only.
-- Login (PBKDF2, lockout after 5 failures, forced password change, JWT), roles Viewer/Editor/TenantAdmin/SuperAdmin, tenants, users, audit log.
-- Channel model with versions, deploy/undeploy, message store (raw, transformed, per-destination status), search, reprocess, resend, dashboard, retention pruning.
-- React console: login, dashboard, channels (no-code connector forms, script tester), messages, users, tenants, audit.
+## Verified by automated tests (92 tests, plus a browser test)
+- Tenant isolation with PostgreSQL row-level security; login, lockout, forced password change, roles; audit log.
+- Channels: file, SFTP (against a real SFTP server), Kafka (real broker), HTTP in and out, MLLP, PostgreSQL, REST API polling, SMTP (against a fake mail server), DICOM (real C-STORE round trip), channel to channel.
+- Retries with back-off, resend, reprocess, message search, secret masking, path and network guards, script sandbox limits.
+- X12: parser with any delimiters, loops from schemas, validator, 997/999/TA1, JSON round trip, real sample files.
+- Mapping engine: X12 810 to JSON, CSV to X12 810, JSON to HL7 and back, XML, lookups, conditions, 100,000-row file.
+- Mapping lifecycle: draft, review, publish blocked by failing tests, channels refuse unpublished mappings, X12 channel sends 997 back and stops bad files.
+- Scheduler (cron, time zones, run now), alerts with webhook and cool-down, reconciler that starts channels switched on in the database.
+- AI: invented fields and unknown steps are dropped, data is masked before leaving, generated scripts run in the sandbox before being offered, everything falls back when no provider is set.
+- Mirth importer on a hand-written channel export.
+- Browser test: opens the Mapping Studio, reads samples, takes suggestions, connects fields, edits a line, previews, saves, tests, sends for review and publishes.
 
-### Phase 2 (connectors and scripting)
-- Sources: file, SFTP, FTP/FTPS, HTTP (/ingest/{channelId}), MLLP, Kafka, PostgreSQL.
-- Destinations: file, SFTP, FTP/FTPS, HTTP, MLLP, Kafka, PostgreSQL, another channel.
-- JavaScript (Jint, sandboxed, time/memory limits, Mirth-style msg/channelMap/globalMap/sourceMap/logger) and C# (Roslyn, platform admins only).
-- Durable destination queue in PostgreSQL with exponential back-off, DLQ-style ERROR state, resend.
-- Tests: 35+ unit and integration tests, including real SFTP and Kafka round trips and tenant isolation checks.
-
-### Known gaps (planned)
-- DICOM, SMTP, SQL Server connectors, S3 payload offload (payloads are in PostgreSQL for now).
-- Kafka is used as a connector, not yet as the internal bus. The engine runs inside the API host; Engine.Worker is a placeholder for splitting later.
-- Mirth-style code template libraries, alerts, SSO/LDAP, clustering.
-- Next: Phase 3 X12 engine (810, 850, 856, 997, ...), then Mapping Studio.
+## Not verified or not built
+- **Mirth importer** was written from the Mirth channel XML layout and tested on a hand-made file. Run it against your real 4.6/5.6 exports; connector property names may differ in places. JavaScript that uses Mirth's XML objects (msg['PID']...) is imported switched off with the original code in comments. Code template libraries and Mirth alerts are not imported.
+- **Amazon S3 and Bedrock** are implemented but not tested against AWS. S3 can be tried against MinIO or LocalStack with the `endpoint` setting.
+- **Docker images and Kubernetes manifests** exist; the manifests were not applied to a cluster. No Terraform yet.
+- **Kafka** is a connector. The internal delivery queue is PostgreSQL, not Kafka. Payloads are stored in PostgreSQL; offloading large payloads to S3 is not built.
+- **X12 schemas** cover 810, 820, 824, 834, 835, 850, 855, 856, 860, 997, 999. 837, 270/271, 276/277, 278, 846 and others work in generic mode (parse, envelope checks, convert, acknowledge) but their segments are not checked against an implementation guide. Schemas are checked for structure and element syntax, not for partner-specific code lists.
+- **HL7 v2** parsing and writing is generic (no per-message-type validation). No FHIR or CDA converters.
+- **Not built**: SSO/LDAP, high-availability clustering of sources (use one worker for file/SFTP/FTP/DB/MLLP), Mirth-style code template libraries, EDIFACT, SQL Server connector, Excel (.xlsx) reader (export to CSV first).
+- **Worker node**: `Engine.Worker` runs channels, scheduler and alerts without the web server; HTTP-source channels are only served by the API node.

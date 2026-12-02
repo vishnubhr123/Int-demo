@@ -139,6 +139,106 @@ public static class Migrator
         );
         create index if not exists ix_audit_tenant on audit_log (tenant_id, at desc);
 
+        create table if not exists mappings (
+            id uuid primary key default gen_random_uuid(),
+            tenant_id uuid not null references tenants(id),
+            name text not null,
+            description text not null default '',
+            status text not null default 'DRAFT',
+            definition jsonb not null,
+            revision int not null default 1,
+            published_revision int null,
+            published_definition jsonb null,
+            review_note text null,
+            created_by text not null default '',
+            updated_by text not null default '',
+            created_at timestamptz not null default now(),
+            updated_at timestamptz not null default now(),
+            unique (tenant_id, name)
+        );
+
+        create table if not exists mapping_versions (
+            id bigserial primary key,
+            tenant_id uuid not null,
+            mapping_id uuid not null references mappings(id) on delete cascade,
+            revision int not null,
+            definition jsonb not null,
+            changed_by text not null default '',
+            note text not null default '',
+            changed_at timestamptz not null default now()
+        );
+        create index if not exists ix_mapping_versions on mapping_versions (mapping_id, revision desc);
+
+        create table if not exists mapping_tests (
+            id uuid primary key default gen_random_uuid(),
+            tenant_id uuid not null,
+            mapping_id uuid not null references mappings(id) on delete cascade,
+            name text not null,
+            input text not null,
+            expected text null,
+            created_at timestamptz not null default now()
+        );
+
+        create table if not exists control_numbers (
+            tenant_id uuid not null,
+            key text not null,
+            value bigint not null default 0,
+            primary key (tenant_id, key)
+        );
+
+        create table if not exists alert_rules (
+            id uuid primary key default gen_random_uuid(),
+            tenant_id uuid not null,
+            name text not null,
+            kind text not null,
+            channel_id uuid null references channels(id) on delete cascade,
+            threshold int not null default 1,
+            window_minutes int not null default 60,
+            cooldown_minutes int not null default 60,
+            check_cron text null,
+            timezone text not null default 'UTC',
+            webhook_url text null,
+            emails text null,
+            enabled boolean not null default true,
+            last_fired_at timestamptz null,
+            created_at timestamptz not null default now()
+        );
+
+        create table if not exists alert_events (
+            id bigserial primary key,
+            tenant_id uuid not null,
+            rule_id uuid null,
+            rule_name text not null,
+            at timestamptz not null default now(),
+            message text not null,
+            delivered text not null default ''
+        );
+        create index if not exists ix_alert_events on alert_events (tenant_id, at desc);
+
+        create table if not exists schedules (
+            id uuid primary key default gen_random_uuid(),
+            tenant_id uuid not null,
+            name text not null,
+            channel_id uuid not null references channels(id) on delete cascade,
+            cron text not null,
+            timezone text not null default 'UTC',
+            enabled boolean not null default true,
+            last_run_at timestamptz null,
+            last_status text null,
+            created_at timestamptz not null default now()
+        );
+
+        create table if not exists kb_documents (
+            id uuid primary key default gen_random_uuid(),
+            tenant_id uuid null,
+            title text not null,
+            source text not null default '',
+            content text not null,
+            tsv tsvector generated always as (to_tsvector('english', title || ' ' || content)) stored,
+            created_at timestamptz not null default now()
+        );
+        create index if not exists ix_kb_tsv on kb_documents using gin (tsv);
+
         create or replace function app_tenant() returns uuid language sql stable as
             $$ select nullif(current_setting('app.tenant_id', true), '')::uuid $$;
         create or replace function app_bypass() returns boolean language sql stable as
@@ -147,12 +247,18 @@ public static class Migrator
         do $$
         declare t text;
         begin
-            foreach t in array array['users','channels','channel_versions','messages','message_content','message_destinations','audit_log'] loop
+            foreach t in array array['users','channels','channel_versions','messages','message_content','message_destinations','audit_log','mappings','mapping_versions','mapping_tests','control_numbers','alert_rules','alert_events','schedules'] loop
                 execute format('alter table %I enable row level security', t);
                 execute format('alter table %I force row level security', t);
                 execute format('drop policy if exists tenant_isolation on %I', t);
                 execute format('create policy tenant_isolation on %I using (app_bypass() or tenant_id = app_tenant()) with check (app_bypass() or tenant_id = app_tenant())', t);
             end loop;
+            alter table kb_documents enable row level security;
+            alter table kb_documents force row level security;
+            drop policy if exists kb_read on kb_documents;
+            drop policy if exists kb_write on kb_documents;
+            create policy kb_read on kb_documents for select using (app_bypass() or tenant_id is null or tenant_id = app_tenant());
+            create policy kb_write on kb_documents for all using (app_bypass() or tenant_id = app_tenant()) with check (app_bypass() or tenant_id = app_tenant());
             alter table tenants enable row level security;
             alter table tenants force row level security;
             drop policy if exists tenant_isolation on tenants;

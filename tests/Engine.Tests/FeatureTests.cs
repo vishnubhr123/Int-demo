@@ -1,0 +1,703 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using Engine.Core;
+using Engine.Data;
+using Engine.Runtime.Engine;
+using Engine.Runtime.Migration;
+using FellowOakDicom;
+using FellowOakDicom.Network;
+using FellowOakDicom.Network.Client;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Engine.Tests;
+
+public class CronTests
+{
+    [Fact]
+    public void Weekday_morning_schedule_finds_the_next_monday()
+    {
+        var c = CronExpression.Parse("0 6 * * 1-5");
+        var fri = new DateTime(2026, 3, 6, 7, 0, 0, DateTimeKind.Utc);   // Friday 07:00
+        Assert.Equal(new DateTime(2026, 3, 9, 6, 0, 0, DateTimeKind.Utc), c.Next(fri));
+        Assert.Equal(new DateTime(2026, 3, 6, 6, 0, 0, DateTimeKind.Utc), c.Next(new DateTime(2026, 3, 6, 5, 59, 0, DateTimeKind.Utc)));
+    }
+
+    [Fact]
+    public void Steps_lists_and_names_work()
+    {
+        Assert.Equal(new DateTime(2026, 1, 1, 0, 15, 0, DateTimeKind.Utc), CronExpression.Parse("*/15 * * * *").Next(new DateTime(2026, 1, 1, 0, 1, 0, DateTimeKind.Utc)));
+        Assert.Equal(new DateTime(2026, 1, 1, 8, 30, 0, DateTimeKind.Utc), CronExpression.Parse("30 8,17 * jan mon-fri").Next(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)));
+    }
+
+    [Fact]
+    public void Time_zone_is_respected()
+    {
+        var c = CronExpression.Parse("0 9 * * *");
+        var tz = CronExpression.Zone("America/New_York");
+        var next = c.Next(new DateTime(2026, 1, 15, 0, 0, 0, DateTimeKind.Utc), tz)!.Value;
+        Assert.Equal(new DateTime(2026, 1, 15, 14, 0, 0, DateTimeKind.Utc), next);   // 09:00 EST = 14:00 UTC
+    }
+
+    [Theory]
+    [InlineData("")] [InlineData("* * * *")] [InlineData("61 * * * *")] [InlineData("a b c d e")] [InlineData("*/0 * * * *")]
+    public void Bad_expressions_are_rejected_with_a_message(string text)
+    {
+        Assert.False(CronExpression.TryParse(text, out _, out var err));
+        Assert.False(string.IsNullOrEmpty(err));
+    }
+}
+
+public class MirthImporterTests
+{
+    private const string Xml = """
+        <channel version="4.5.0">
+          <id>3f1c0d2e-0000-0000-0000-000000000001</id>
+          <name>ADT inbound</name>
+          <description>Receives ADT</description>
+          <sourceConnector version="4.5.0">
+            <name>sourceConnector</name>
+            <properties class="com.mirth.connect.connectors.file.FileReceiverProperties" version="4.5.0">
+              <pollConnectorProperties version="4.5.0"><pollingType>INTERVAL</pollingType><pollingFrequency>30000</pollingFrequency></pollConnectorProperties>
+              <scheme>SFTP</scheme><host>sftp.partner.com:2222/outbound</host><fileFilter>*.edi</fileFilter><regex>false</regex>
+              <username>user1</username><password>secret</password><afterProcessingAction>DELETE</afterProcessingAction>
+            </properties>
+            <transformer version="4.5.0"><elements>
+              <com.mirth.connect.plugins.javascriptstep.JavaScriptStep version="4.5.0"><name>Tag</name><enabled>true</enabled><script>channelMap.put('a', 1);</script></com.mirth.connect.plugins.javascriptstep.JavaScriptStep>
+              <com.mirth.connect.plugins.javascriptstep.JavaScriptStep version="4.5.0"><name>Hl7</name><enabled>true</enabled><script>msg['PID']['PID.5']['PID.5.1'] = 'X';</script></com.mirth.connect.plugins.javascriptstep.JavaScriptStep>
+            </elements></transformer>
+            <filter version="4.5.0"><elements>
+              <com.mirth.connect.plugins.javascriptrule.JavaScriptRule version="4.5.0"><name>Only 810</name><enabled>true</enabled><script>return connectorMessage.getRawData().indexOf('ST*810') &gt; 0;</script></com.mirth.connect.plugins.javascriptrule.JavaScriptRule>
+            </elements></filter>
+            <transportName>File Reader</transportName><mode>SOURCE</mode><enabled>true</enabled>
+          </sourceConnector>
+          <destinationConnectors>
+            <connector version="4.5.0">
+              <name>To ERP</name>
+              <properties class="com.mirth.connect.connectors.http.HttpDispatcherProperties" version="4.5.0">
+                <host>https://erp.example.com/in/${message.messageId}</host><method>post</method><contentType>application/json</contentType>
+                <username>svc</username><password>pw</password><content>${message.encodedData}</content>
+              </properties>
+              <transformer version="4.5.0"><elements/></transformer><filter version="4.5.0"><elements/></filter>
+              <transportName>HTTP Sender</transportName><mode>DESTINATION</mode><enabled>true</enabled>
+            </connector>
+            <connector version="4.5.0">
+              <name>To DB</name>
+              <properties class="com.mirth.connect.connectors.jdbc.DatabaseDispatcherProperties" version="4.5.0">
+                <url>jdbc:postgresql://db.local:5433/orders</url><username>u</username><password>p</password><query>insert into t(x) values (${message.encodedData})</query>
+              </properties>
+              <transformer version="4.5.0"><elements/></transformer><filter version="4.5.0"><elements/></filter>
+              <transportName>Database Writer</transportName><mode>DESTINATION</mode><enabled>true</enabled>
+            </connector>
+            <connector version="4.5.0">
+              <name>Weird</name>
+              <properties class="com.mirth.connect.connectors.ws.WebServiceDispatcherProperties" version="4.5.0"/>
+              <transportName>Web Service Sender</transportName><mode>DESTINATION</mode><enabled>true</enabled>
+            </connector>
+          </destinationConnectors>
+          <preprocessingScript>return message;</preprocessingScript>
+          <postprocessingScript>return;</postprocessingScript>
+        </channel>
+        """;
+
+    [Fact]
+    public void Converts_connectors_and_reports_what_needs_attention()
+    {
+        var r = MirthImporter.Import(Xml).Single();
+        Assert.Equal("ADT inbound", r.Name);
+        Assert.Equal("sftp", r.Config.Source.Type);
+        Assert.Equal("sftp.partner.com", r.Config.Source.Settings["host"]);
+        Assert.Equal("2222", r.Config.Source.Settings["port"]);
+        Assert.Equal("/outbound", r.Config.Source.Settings["remoteDirectory"]);
+        Assert.Equal("30", r.Config.Source.Settings["pollSeconds"]);
+        Assert.Equal("delete", r.Config.Source.Settings["afterRead"]);
+        Assert.Equal(2, r.Config.Destinations.Count);
+        var http = r.Config.Destinations[0];
+        Assert.Equal("http", http.Type);
+        Assert.Equal("https://erp.example.com/in/{{messageId}}", http.Settings["url"]);
+        Assert.Equal("basic", http.Settings["authType"]);
+        var db = r.Config.Destinations[1];
+        Assert.Equal("Host=db.local;Port=5433;Database=orders;Username=u;Password=p", db.Settings["connectionString"]);
+        Assert.Contains("@msg", db.Settings["statement"]);
+        // the plain script is live, the E4X one is imported switched off, the filter that reads Mirth objects is off
+        Assert.False(r.Config.Transformer!.Enabled);
+        Assert.Contains("channelMap.put", r.Config.Transformer.Code);
+        Assert.NotNull(r.Config.Filter);
+        Assert.Contains(r.Unsupported, u => u.Contains("Web Service Sender") || u.Contains("WebServiceDispatcherProperties"));
+        Assert.Contains(r.Warnings, w => w.Contains("switched OFF"));
+        Assert.Null(r.Config.Preprocessor);   // "return message;" is a no-op
+        Assert.False(r.Complete);
+    }
+
+    [Fact]
+    public void Rejects_files_that_are_not_channels()
+    {
+        Assert.Throws<FormatException>(() => MirthImporter.Import("<root/>"));
+        Assert.Throws<FormatException>(() => MirthImporter.Import("not xml"));
+    }
+}
+
+public partial class ApiIntegrationTests
+{
+    // ---------- helpers ----------
+
+    private static string UniqueName(string p) => p + "-" + Guid.NewGuid().ToString("N")[..6];
+
+    private async Task<JsonElement> Post(HttpClient c, string url, object body, HttpStatusCode expected = HttpStatusCode.OK)
+    {
+        var r = await c.PostAsJsonAsync(url, body);
+        var b = await Body(r);
+        Assert.True(r.StatusCode == expected, $"{url} -> {(int)r.StatusCode}: {b}");
+        return b;
+    }
+
+    private static object InvoiceCsvToX12Mapping() => new
+    {
+        sourceFormat = "csv", targetFormat = "x12",
+        source = new { hasHeader = true },
+        target = new { setId = "810", senderId = "ME", receiverId = "YOU" },
+        rules = new object[]
+        {
+            new { target = "BIG.BIG01", sources = new[] { "rows[0].date" } },
+            new { target = "BIG.BIG02", sources = new[] { "rows[0].invoice" } },
+            new { target = "N1[0].N1.N101", constant = "ST" },
+            new { target = "N1[0].N1.N102", sources = new[] { "rows[0].customer" } },
+            new { target = "TDS.TDS01", constant = "2550" },
+            new { target = "CTT.CTT01", sources = new[] { "$count:rows" } }
+        },
+        groups = new object[]
+        {
+            new
+            {
+                sourcePath = "rows", targetPath = "IT1",
+                rules = new object[]
+                {
+                    new { target = "IT1.IT101", sources = new[] { "$index" } },
+                    new { target = "IT1.IT102", sources = new[] { "qty" } },
+                    new { target = "IT1.IT103", constant = "EA" },
+                    new { target = "IT1.IT104", sources = new[] { "price" } },
+                    new { target = "IT1.IT106", constant = "VN" },
+                    new { target = "IT1.IT107", sources = new[] { "sku" } }
+                }
+            }
+        }
+    };
+
+    // ---------- mapping lifecycle ----------
+
+    [Fact]
+    public async Task Mapping_goes_through_draft_review_and_publish_and_runs_inside_a_channel()
+    {
+        var admin = await NewTenantAsync();
+        var editor = await NewEditorIn(admin);
+        var name = UniqueName("csv-810");
+        var created = await Post(editor, "/api/mappings", new { name, description = "t", definition = InvoiceCsvToX12Mapping() }, HttpStatusCode.Created);
+        var id = created.GetProperty("id").GetGuid();
+        Assert.Equal("DRAFT", created.GetProperty("status").GetString());
+
+        // a channel cannot be deployed with an unpublished mapping
+        var chBody = new
+        {
+            name = UniqueName("map-ch"),
+            config = new
+            {
+                source = new { type = "file", settings = new Dictionary<string, string> { ["directory"] = "csv-in", ["pattern"] = "*.csv", ["pollSeconds"] = "1" } },
+                mapping = new { mappingId = id, enabled = true },
+                destinations = new[] { new { name = "out", type = "file", settings = new Dictionary<string, string> { ["directory"] = "x12-out", ["fileName"] = "{{source.filename}}.edi" } } }
+            }
+        };
+        var ch = await Post(admin.Http, "/api/channels", chBody, HttpStatusCode.Created);
+        var chId = ch.GetProperty("id").GetGuid();
+        var early = await admin.Http.PostAsync($"/api/channels/{chId}/deploy", null);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, early.StatusCode);
+        Assert.Contains("not published", (await Body(early)).GetProperty("error").GetString());
+
+        var csv = "invoice,date,customer,sku,qty,price\r\nINV-9,20260105,CARE CENTER,A100,2,10.00\r\nINV-9,20260105,CARE CENTER,B200,1,5.50\r\n";
+        await Post(editor, $"/api/mappings/{id}/tests", new { name = "two lines", input = csv, expected = (string?)null }, HttpStatusCode.Created);
+
+        // editors may submit but not publish
+        await Post(editor, $"/api/mappings/{id}/submit", new { });
+        Assert.Equal(HttpStatusCode.Forbidden, (await editor.PostAsync($"/api/mappings/{id}/publish", null)).StatusCode);
+        // a failing saved test blocks publishing
+        var bad = await Post(editor, $"/api/mappings/{id}/tests", new { name = "wrong expectation", input = csv, expected = "ISA*nonsense~" }, HttpStatusCode.Created);
+        var blocked = await admin.Http.PostAsync($"/api/mappings/{id}/publish", null);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, blocked.StatusCode);
+        Assert.Contains("wrong expectation", (await Body(blocked)).GetProperty("error").GetString());
+        await editor.DeleteAsync($"/api/mappings/{id}/tests/{bad.GetProperty("id").GetGuid()}");
+
+        var pub = await admin.Http.PostAsync($"/api/mappings/{id}/publish", null);
+        Assert.Equal(HttpStatusCode.OK, pub.StatusCode);
+        var pubBody = await Body(pub);
+        Assert.Equal("PUBLISHED", pubBody.GetProperty("status").GetString());
+        Assert.False(pubBody.GetProperty("hasUnpublishedChanges").GetBoolean());
+
+        // end to end: CSV file in, valid X12 810 out
+        Assert.Equal(HttpStatusCode.OK, (await admin.Http.PostAsync($"/api/channels/{chId}/deploy", null)).StatusCode);
+        Directory.CreateDirectory(TenantPath(admin.TenantId, "csv-in"));
+        await File.WriteAllTextAsync(TenantPath(admin.TenantId, "csv-in/inv.csv"), csv);
+        var outFile = TenantPath(admin.TenantId, "x12-out/inv.csv.edi");
+        var edi = await Eventually(async () => File.Exists(outFile) ? await File.ReadAllTextAsync(outFile) : null);
+        var chk = await Post(admin.Http, "/api/x12/check", new { text = edi, ackKind = "997" });
+        Assert.True(chk.GetProperty("valid").GetBoolean(), chk.ToString());
+        Assert.Contains("IT1*1*2*EA*10.00", edi);
+
+        // editing after publishing does not change what runs, and shows as unpublished
+        var got = await Body(await editor.GetAsync($"/api/mappings/{id}"));
+        var upd = await editor.PutAsJsonAsync($"/api/mappings/{id}", new { name, description = "edited", definition = got.GetProperty("definition") });
+        var updBody = await Body(upd);
+        Assert.Equal("DRAFT", updBody.GetProperty("status").GetString());
+        Assert.True(updBody.GetProperty("hasUnpublishedChanges").GetBoolean());
+        Assert.Equal(1, updBody.GetProperty("publishedRevision").GetInt32());
+
+        // a mapping in use cannot be deleted; versions are kept
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.Http.DeleteAsync($"/api/mappings/{id}")).StatusCode);
+        var versions = await Body(await editor.GetAsync($"/api/mappings/{id}/versions"));
+        Assert.True(versions.GetArrayLength() >= 2);
+    }
+
+    private async Task<HttpClient> NewEditorIn(TestUser admin)
+    {
+        var email = $"ed-{Guid.NewGuid():N}"[..12] + "@x.test";
+        await Post(admin.Http, "/api/users", new { email, displayName = "Support", role = "Editor", password = "Tmp!Passw0rd12" }, HttpStatusCode.Created);
+        return await LoginAsync(email, "Tmp!Passw0rd12");
+    }
+
+    [Fact]
+    public async Task Mapping_preview_inspect_and_suggest_work_without_saving_anything()
+    {
+        var t = await NewTenantAsync("Editor");
+        var sample = "ISA*00*          *00*          *ZZ*S              *ZZ*R              *261027*2134*U*00401*000000001*0*P*>~GS*IN*S*R*20261027*2134*1*X*004010~ST*810*0001~BIG*20261027*INV1~N1*ST*ACME*92*55~IT1**3*EA*2.50**VN*SKU1~TDS*750~CTT*1~SE*8*0001~GE*1*1~IEA*1*000000001~";
+        var insp = await Post(t.Http, "/api/mappings/inspect", new { format = "x12", text = sample });
+        Assert.Equal(1, insp.GetProperty("documents").GetInt32());
+        Assert.Contains("BIG02", insp.GetProperty("tree").ToString());
+        var skel = await Post(t.Http, "/api/mappings/inspect", new { format = "x12", setId = "850" });
+        Assert.True(skel.GetProperty("fromSchema").GetBoolean());
+        Assert.Contains("Quantity Ordered", skel.ToString());
+
+        var def = new
+        {
+            sourceFormat = "x12", targetFormat = "json", source = new { eachRowIsDocument = true },
+            rules = new object[] { new { target = "total", sources = new[] { "body.TDS.TDS01" }, steps = new object[] { new { op = "implied", args = new { places = "2" } } } } }
+        };
+        var run = await Post(t.Http, "/api/mappings/run", new { definition = def, input = sample });
+        Assert.True(run.GetProperty("ok").GetBoolean(), run.ToString());
+        Assert.Contains("7.5", run.GetProperty("output").GetString());
+        var broken = await Post(t.Http, "/api/mappings/run", new { definition = def, input = "hello" });
+        Assert.False(broken.GetProperty("ok").GetBoolean());
+
+        var targetJson = "{\"invoiceNumber\":\"x\",\"customerName\":\"y\",\"totalAmount\":\"1\",\"lines\":[{\"quantity\":\"1\",\"sku\":\"s\"}]}";
+        var sug = await Post(t.Http, "/api/mappings/suggest", new { definition = new { sourceFormat = "x12", targetFormat = "json", source = new { eachRowIsDocument = true } }, sourceText = sample, targetText = targetJson });
+        Assert.Contains(sug.GetProperty("suggestions").EnumerateArray(), s => s.GetProperty("targetPath").GetString() == "invoiceNumber");
+        Assert.True(sug.GetProperty("preview").GetString()!.Length > 0);
+        Assert.False(sug.GetProperty("usedAi").GetBoolean());
+
+        var exp = await Post(t.Http, "/api/mappings/explain", new { name = "x", definition = def });
+        Assert.Contains("insert a decimal point", exp.GetProperty("lines").ToString());
+        Assert.Empty((await Body(await t.Http.GetAsync("/api/mappings"))).EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Mappings_are_private_to_their_tenant()
+    {
+        var a = await NewTenantAsync(); var b = await NewTenantAsync();
+        var m = await Post(a.Http, "/api/mappings", new { name = UniqueName("m"), definition = new { sourceFormat = "json", targetFormat = "json", rules = new object[] { new { target = "x", constant = "1" } } } }, HttpStatusCode.Created);
+        var id = m.GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.NotFound, (await b.Http.GetAsync($"/api/mappings/{id}")).StatusCode);
+        Assert.Empty((await Body(await b.Http.GetAsync("/api/mappings"))).EnumerateArray());
+    }
+
+    // ---------- X12 receive, validate, acknowledge ----------
+
+    [Fact]
+    public async Task X12_channel_validates_and_sends_997_back_and_stops_bad_files()
+    {
+        var t = await NewTenantAsync();
+        var body = new
+        {
+            name = UniqueName("x12-in"),
+            config = new
+            {
+                source = new { type = "file", settings = new Dictionary<string, string> { ["directory"] = "edi-in", ["pattern"] = "*.edi", ["pollSeconds"] = "1" } },
+                x12 = new { enabled = true, ackKind = "997", rejectInvalid = true },
+                destinations = new object[]
+                {
+                    new { name = "archive", type = "file", settings = new Dictionary<string, string> { ["directory"] = "edi-archive", ["fileName"] = "{{source.filename}}" } },
+                    new { name = "ack", sendsAck = true, type = "file", settings = new Dictionary<string, string> { ["directory"] = "edi-ack", ["fileName"] = "{{source.filename}}.997" } }
+                }
+            }
+        };
+        var id = await CreateAndDeploy(t, body);
+        var good = "ISA*00*          *00*          *ZZ*PARTNER        *ZZ*ME             *261027*2134*U*00401*000000011*0*P*>~GS*IN*PARTNER*ME*20261027*2134*11*X*004010~ST*810*0001~BIG*20261027*INV1~IT1**1*EA*2.00**VN*A~TDS*200~CTT*1~SE*6*0001~GE*1*11~IEA*1*000000011~";
+        var bad = "ISA*00*          *00*          *ZZ*PARTNER        *ZZ*ME             *261027*2134*U*00401*000000012*0*P*>~GS*IN*PARTNER*ME*20261027*2134*12*X*004010~ST*810*0001~IT1**abc*EA*2.00~TDS*20.5~SE*4*0001~GE*1*12~IEA*1*000000012~";
+        Directory.CreateDirectory(TenantPath(t.TenantId, "edi-in"));
+        await File.WriteAllTextAsync(TenantPath(t.TenantId, "edi-in/good.edi"), good);
+        await File.WriteAllTextAsync(TenantPath(t.TenantId, "edi-in/bad.edi"), bad);
+
+        var goodAck = await Eventually(async () => File.Exists(TenantPath(t.TenantId, "edi-ack/good.edi.997")) ? await File.ReadAllTextAsync(TenantPath(t.TenantId, "edi-ack/good.edi.997")) : null);
+        var badAck = await Eventually(async () => File.Exists(TenantPath(t.TenantId, "edi-ack/bad.edi.997")) ? await File.ReadAllTextAsync(TenantPath(t.TenantId, "edi-ack/bad.edi.997")) : null);
+        Assert.Contains("AK5*A", goodAck);
+        Assert.Contains("AK9*A", goodAck);
+        Assert.Contains("AK5*R", badAck);
+        Assert.Contains("AK3*IT1", badAck);
+        Assert.StartsWith("ISA*00*          *00*          *ZZ*ME ", goodAck);   // sender and receiver swapped
+
+        await Eventually(async () => File.Exists(TenantPath(t.TenantId, "edi-archive/good.edi")) ? "ok" : null);
+        Assert.False(File.Exists(TenantPath(t.TenantId, "edi-archive/bad.edi")));   // the bad file never reaches the archive
+        var errors = await EventuallyV(async () =>
+        {
+            var l = await Body(await t.Http.GetAsync($"/api/messages?channelId={id}&status=ERROR"));
+            return l.GetProperty("total").GetInt32() >= 1 ? l : (JsonElement?)null;
+        });
+        var mid = errors.GetProperty("items")[0].GetProperty("id").GetGuid();
+        var detail = await Body(await t.Http.GetAsync($"/api/messages/{mid}"));
+        Assert.Contains("X12 validation failed", detail.GetProperty("message").GetProperty("error").GetString());
+        Assert.Contains("AK5*R", detail.GetProperty("ack").GetString());
+        Assert.Contains("IT1", detail.GetProperty("validation").GetString());
+        // the 997 control numbers are unique per tenant
+        Assert.NotEqual(goodAck.Split('~')[0], badAck.Split('~')[0]);
+    }
+
+    // ---------- scheduler ----------
+
+    [Fact]
+    public async Task Source_with_poll_zero_waits_for_run_now_and_a_cron_schedule_triggers_it()
+    {
+        var t = await NewTenantAsync();
+        var body = new
+        {
+            name = UniqueName("sched"),
+            config = new
+            {
+                source = new { type = "file", settings = new Dictionary<string, string> { ["directory"] = "sch-in", ["pattern"] = "*.txt", ["pollSeconds"] = "0" } },
+                destinations = new[] { new { name = "o", type = "file", settings = new Dictionary<string, string> { ["directory"] = "sch-out", ["fileName"] = "{{source.filename}}" } } }
+            }
+        };
+        var id = await CreateAndDeploy(t, body);
+        Directory.CreateDirectory(TenantPath(t.TenantId, "sch-in"));
+        await File.WriteAllTextAsync(TenantPath(t.TenantId, "sch-in/a.txt"), "one");
+        await Task.Delay(3500);
+        Assert.False(File.Exists(TenantPath(t.TenantId, "sch-out/a.txt")));   // nobody asked it to look yet
+
+        Assert.Equal(HttpStatusCode.Accepted, (await t.Http.PostAsync($"/api/channels/{id}/run-now", null)).StatusCode);
+        await Eventually(async () => File.Exists(TenantPath(t.TenantId, "sch-out/a.txt")) ? "ok" : null);
+
+        // schedule preview and creation
+        var prev = await Post(t.Http, "/api/schedules/preview", new { name = "x", channelId = id, cron = "0 6 * * 1-5", timezone = "America/New_York", enabled = true });
+        Assert.Equal(5, prev.GetProperty("next").GetArrayLength());
+        Assert.Equal(HttpStatusCode.BadRequest, (await t.Http.PostAsJsonAsync("/api/schedules", new { name = "bad", channelId = id, cron = "nope", timezone = "UTC", enabled = true })).StatusCode);
+        await Post(t.Http, "/api/schedules", new { name = "every minute", channelId = id, cron = "* * * * *", timezone = "UTC", enabled = true }, HttpStatusCode.Created);
+
+        await File.WriteAllTextAsync(TenantPath(t.TenantId, "sch-in/b.txt"), "two");
+        await Task.Delay(1500);   // sources skip files that were touched in the last second
+        var sched = f.Services.GetRequiredService<SchedulerService>();
+        var now = DateTime.UtcNow;
+        await sched.TickAsync(now, default);                       // learns the next run time
+        await sched.TickAsync(now.AddMinutes(2), default);          // that time has passed: fire
+        await Eventually(async () => File.Exists(TenantPath(t.TenantId, "sch-out/b.txt")) ? "ok" : null);
+        var list = await Body(await t.Http.GetAsync("/api/schedules"));
+        Assert.Equal("Started", list[0].GetProperty("lastStatus").GetString());
+    }
+
+    [Fact]
+    public async Task Channel_switched_on_in_the_database_is_started_by_the_reconciler()
+    {
+        var t = await NewTenantAsync();
+        var r = await Post(t.Http, "/api/channels", FileToFileChannel(UniqueName("recon"), "rc-in", "rc-out"), HttpStatusCode.Created);
+        var id = r.GetProperty("id").GetGuid();
+        var db = f.Services.GetRequiredService<Db>();
+        await using (var c = await db.OpenSystemAsync()) await Dapper.SqlMapper.ExecuteAsync(c, "update channels set enabled=true where id=@id", new { id });
+        await EventuallyV(async () =>
+        {
+            var ch = await Body(await t.Http.GetAsync($"/api/channels/{id}"));
+            return ch.GetProperty("state").GetProperty("state").GetString() == "DEPLOYED" ? ch : (JsonElement?)null;
+        }, 40);
+    }
+
+    // ---------- alerts ----------
+
+    [Fact]
+    public async Task Alert_fires_with_webhook_once_per_cooldown()
+    {
+        var t = await NewTenantAsync();
+        var received = new List<string>();
+        using var hook = new HttpListener();
+        var port = FreePort();
+        hook.Prefixes.Add($"http://localhost:{port}/");
+        hook.Start();
+        var serve = Task.Run(async () =>
+        {
+            while (hook.IsListening)
+            {
+                HttpListenerContext c;
+                try { c = await hook.GetContextAsync(); } catch { break; }
+                using var sr = new StreamReader(c.Request.InputStream);
+                var text = await sr.ReadToEndAsync();
+                lock (received) received.Add(text);
+                c.Response.StatusCode = 200; c.Response.Close();
+            }
+        });
+
+        var chId = await CreateAndDeploy(t, new
+        {
+            name = UniqueName("alerting"),
+            config = new
+            {
+                source = new { type = "file", settings = new Dictionary<string, string> { ["directory"] = "al-in", ["pattern"] = "*.txt", ["pollSeconds"] = "1" } },
+                transformer = new { language = "javascript", code = "throw new Error('bad data');" },
+                destinations = new[] { new { name = "o", type = "file", settings = new Dictionary<string, string> { ["directory"] = "al-out" } } }
+            }
+        });
+        var rule = await Post(t.Http, "/api/alerts", new { name = "Errors", kind = "errors", channelId = chId, threshold = 1, windowMinutes = 60, cooldownMinutes = 60, webhookUrl = $"http://localhost:{port}/hook", enabled = true }, HttpStatusCode.Created);
+        var ruleId = rule.GetProperty("id").GetGuid();
+        Directory.CreateDirectory(TenantPath(t.TenantId, "al-in"));
+        await File.WriteAllTextAsync(TenantPath(t.TenantId, "al-in/x.txt"), "x");
+        await EventuallyV(async () =>
+        {
+            var l = await Body(await t.Http.GetAsync($"/api/messages?channelId={chId}&status=ERROR"));
+            return l.GetProperty("total").GetInt32() >= 1 ? l : (JsonElement?)null;
+        });
+
+        var test = await Post(t.Http, $"/api/alerts/{ruleId}/test", new { });
+        Assert.True(test.GetProperty("wouldFire").GetBoolean());
+
+        var svc = f.Services.GetRequiredService<AlertService>();
+        var fired = await svc.EvaluateAllAsync(DateTime.UtcNow, default);
+        Assert.True(fired >= 1);
+        Assert.Equal(0, await svc.EvaluateAllAsync(DateTime.UtcNow, default));   // second pass: cool-down
+        await Eventually(async () => { lock (received) return received.Count > 0 ? "ok" : null; });
+        Assert.Contains("failed", received[0]);
+        var events = await Body(await t.Http.GetAsync("/api/alerts/events"));
+        Assert.Contains("webhook ok", events[0].GetProperty("delivered").GetString());
+        hook.Stop();
+        await serve;
+        // a viewer cannot create rules
+        Assert.Equal(HttpStatusCode.Forbidden, (await (await NewTenantAsync("Viewer")).Http.PostAsJsonAsync("/api/alerts", new { name = "x", kind = "errors", threshold = 1, windowMinutes = 5, cooldownMinutes = 5, enabled = true })).StatusCode);
+    }
+
+    private static int FreePort()
+    {
+        var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        var p = ((IPEndPoint)l.LocalEndpoint).Port;
+        l.Stop();
+        return p;
+    }
+
+    // ---------- API source, SMTP, DICOM ----------
+
+    [Fact]
+    public async Task Api_source_pulls_list_items_once_each()
+    {
+        var t = await NewTenantAsync();
+        using var srv = new HttpListener();
+        var port = FreePort();
+        srv.Prefixes.Add($"http://localhost:{port}/");
+        srv.Start();
+        var hits = 0;
+        var serve = Task.Run(async () =>
+        {
+            while (srv.IsListening)
+            {
+                HttpListenerContext c;
+                try { c = await srv.GetContextAsync(); } catch { break; }
+                Interlocked.Increment(ref hits);
+                var bytes = Encoding.UTF8.GetBytes("{\"data\":[{\"id\":1,\"sku\":\"A\"},{\"id\":2,\"sku\":\"B\"}]}");
+                c.Response.ContentType = "application/json";
+                await c.Response.OutputStream.WriteAsync(bytes);
+                c.Response.Close();
+            }
+        });
+        var id = await CreateAndDeploy(t, new
+        {
+            name = UniqueName("api"),
+            config = new
+            {
+                source = new { type = "api", settings = new Dictionary<string, string> { ["url"] = $"http://localhost:{port}/orders", ["itemsPath"] = "data", ["idPath"] = "id", ["pollSeconds"] = "1" } },
+                destinations = new[] { new { name = "o", type = "file", settings = new Dictionary<string, string> { ["directory"] = "api-out", ["fileName"] = "{{messageId}}.json" } } }
+            }
+        });
+        await Eventually(async () => Directory.Exists(TenantPath(t.TenantId, "api-out")) && Directory.GetFiles(TenantPath(t.TenantId, "api-out")).Length == 2 ? "ok" : null);
+        await Task.Delay(3000);   // at least two more polls
+        Assert.True(hits >= 2);
+        Assert.Equal(2, Directory.GetFiles(TenantPath(t.TenantId, "api-out")).Length);   // no duplicates
+        srv.Stop(); await serve;
+    }
+
+    [Fact]
+    public async Task Smtp_destination_delivers_through_a_fake_mail_server()
+    {
+        var t = await NewTenantAsync();
+        var port = FreePort();
+        var listener = new TcpListener(IPAddress.Loopback, port);
+        listener.Start();
+        var mail = new StringBuilder();
+        var serve = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            using var s = client.GetStream();
+            using var rd = new StreamReader(s); using var wr = new StreamWriter(s) { NewLine = "\r\n", AutoFlush = true };
+            await wr.WriteLineAsync("220 fake ESMTP");
+            var inData = false;
+            while (await rd.ReadLineAsync() is { } line)
+            {
+                if (inData) { if (line == ".") { inData = false; await wr.WriteLineAsync("250 queued"); } else lock (mail) mail.AppendLine(line); continue; }
+                var u = line.ToUpperInvariant();
+                if (u.StartsWith("EHLO") || u.StartsWith("HELO")) await wr.WriteLineAsync("250 fake");
+                else if (u.StartsWith("DATA")) { inData = true; await wr.WriteLineAsync("354 go"); }
+                else if (u.StartsWith("QUIT")) { await wr.WriteLineAsync("221 bye"); break; }
+                else await wr.WriteLineAsync("250 ok");
+            }
+        });
+        var id = await CreateAndDeploy(t, new
+        {
+            name = UniqueName("mail"),
+            config = new
+            {
+                source = new { type = "http", settings = new Dictionary<string, string> { ["apiKey"] = "k-mail" } },
+                destinations = new[] { new { name = "m", type = "smtp", settings = new Dictionary<string, string> { ["host"] = "localhost", ["port"] = port.ToString(), ["security"] = "none", ["from"] = "a@x.test", ["to"] = "b@y.test", ["subject"] = "Order {{messageId}}" } } }
+            }
+        });
+        var req = new HttpRequestMessage(HttpMethod.Post, $"/ingest/{id}") { Content = new StringContent("order 4711 shipped") };
+        req.Headers.Add("X-Api-Key", "k-mail");
+        Assert.Equal(HttpStatusCode.Accepted, (await NewClient().SendAsync(req)).StatusCode);
+        await Eventually(async () => { lock (mail) return mail.ToString().Contains("4711") ? "ok" : null; }, 30);
+        Assert.Contains("Subject: Order", mail.ToString());
+        Assert.Contains("To: b@y.test", mail.ToString());
+        listener.Stop();
+        await Task.WhenAny(serve, Task.Delay(2000));
+    }
+
+    [Fact]
+    public async Task Dicom_image_is_received_and_forwarded_as_a_file()
+    {
+        var t = await NewTenantAsync();
+        var port = FreePort();
+        var id = await CreateAndDeploy(t, new
+        {
+            name = UniqueName("dicom"),
+            config = new
+            {
+                source = new { type = "dicom", settings = new Dictionary<string, string> { ["port"] = port.ToString() } },
+                destinations = new[] { new { name = "f", type = "file", settings = new Dictionary<string, string> { ["directory"] = "dicom-out", ["fileName"] = "{{source.filename}}", ["contentMode"] = "base64" } } }
+            }
+        });
+        var ds = new DicomDataset
+        {
+            { DicomTag.SOPClassUID, DicomUID.SecondaryCaptureImageStorage },
+            { DicomTag.SOPInstanceUID, DicomUIDGenerator.GenerateDerivedFromUUID() },
+            { DicomTag.StudyInstanceUID, DicomUIDGenerator.GenerateDerivedFromUUID() },
+            { DicomTag.SeriesInstanceUID, DicomUIDGenerator.GenerateDerivedFromUUID() },
+            { DicomTag.PatientID, "PAT-77" }, { DicomTag.PatientName, "Test^Patient" }, { DicomTag.Modality, "OT" }
+        };
+        var client = DicomClientFactory.Create("localhost", port, false, "SENDER", "NEXBRIDGE");
+        DicomStatus? status = null;
+        await client.AddRequestAsync(new DicomCStoreRequest(new DicomFile(ds)) { OnResponseReceived = (_, r) => status = r.Status });
+        await client.SendAsync();
+        Assert.Equal(DicomState.Success, status!.State);
+
+        var sop = ds.GetString(DicomTag.SOPInstanceUID);
+        var file = TenantPath(t.TenantId, $"dicom-out/{sop}.dcm");
+        var bytes = await Eventually(async () => File.Exists(file) && new FileInfo(file).Length > 0 ? await File.ReadAllBytesAsync(file) : null);
+        var back = DicomFile.Open(new MemoryStream(bytes));
+        Assert.Equal("PAT-77", back.Dataset.GetString(DicomTag.PatientID));
+        var msgs = await Body(await t.Http.GetAsync($"/api/messages?channelId={id}"));
+        Assert.Contains("PAT-77", (await Body(await t.Http.GetAsync($"/api/messages/{msgs.GetProperty("items")[0].GetProperty("id").GetGuid()}"))).GetProperty("message").GetProperty("sourceMap").GetString());
+    }
+
+    // ---------- Mirth import via API ----------
+
+    [Fact]
+    public async Task Mirth_import_endpoint_creates_disabled_channels_and_reports()
+    {
+        var t = await NewTenantAsync("Editor");
+        var xml = """
+            <channel version="4.5.0"><id>1</id><name>Imported A</name><description>d</description>
+              <sourceConnector version="4.5.0"><properties class="com.mirth.connect.connectors.file.FileReceiverProperties"><scheme>FILE</scheme><host>in</host><fileFilter>*.edi</fileFilter>
+                <pollConnectorProperties><pollingType>INTERVAL</pollingType><pollingFrequency>5000</pollingFrequency></pollConnectorProperties></properties>
+                <transformer><elements/></transformer><filter><elements/></filter></sourceConnector>
+              <destinationConnectors><connector><name>Out</name><properties class="com.mirth.connect.connectors.file.FileDispatcherProperties"><scheme>FILE</scheme><host>out</host><outputPattern>${originalFilename}</outputPattern></properties>
+                <transformer><elements/></transformer><filter><elements/></filter></connector></destinationConnectors></channel>
+            """;
+        var dry = await Post(t.Http, "/api/import/mirth", new { xml, create = false });
+        Assert.Empty(dry.GetProperty("created").EnumerateArray());
+        Assert.Equal("file", dry.GetProperty("channels")[0].GetProperty("config").GetProperty("source").GetProperty("type").GetString());
+        var real = await Post(t.Http, "/api/import/mirth", new { xml, create = true });
+        Assert.True(real.GetProperty("created")[0].GetProperty("created").GetBoolean());
+        var list = await Body(await t.Http.GetAsync("/api/channels"));
+        Assert.Equal("Imported A", list[0].GetProperty("name").GetString());
+        Assert.False(list[0].GetProperty("enabled").GetBoolean());
+        Assert.Equal(HttpStatusCode.BadRequest, (await t.Http.PostAsJsonAsync("/api/import/mirth", new { xml = "<nothing/>", create = false })).StatusCode);
+    }
+
+    // ---------- AI ----------
+
+    [Fact]
+    public async Task Ai_masks_data_validates_answers_and_falls_back_without_a_provider()
+    {
+        var t = await NewTenantAsync("Editor");
+        f.Ai.Enabled = false;
+        var status = await Body(await t.Http.GetAsync("/api/ai/status"));
+        Assert.False(status.GetProperty("available").GetBoolean());
+        Assert.True(status.GetProperty("masksData").GetBoolean());
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await t.Http.PostAsJsonAsync("/api/ai/generate-script", new { description = "x", format = "json", sample = "{}" })).StatusCode);
+
+        // knowledge base answers from the built-in X12 schemas even with no AI
+        var ask = await Post(t.Http, "/api/ai/ask", new { question = "What is TDS01 implied decimal places" });
+        Assert.False(ask.GetProperty("usedAi").GetBoolean());
+        Assert.True(ask.GetProperty("sources").GetArrayLength() > 0);
+
+        f.Ai.Enabled = true;
+        try
+        {
+            f.Ai.Prompts.Clear();
+            f.Ai.Responder = p => p.Contains("Map each TARGET")
+                ? "{\"mappings\":[{\"source\":\"body.BIG.BIG02\",\"target\":\"invoiceNumber\",\"reason\":\"invoice id\"},{\"source\":\"body.DOES.NOT.EXIST\",\"target\":\"customerName\"},{\"source\":\"body.TDS.TDS01\",\"target\":\"totalAmount\",\"steps\":[{\"op\":\"implied\",\"args\":{\"places\":\"2\"}},{\"op\":\"hackTheServer\"}]}]}"
+                : "return msg.toUpperCase();";
+            var sample = "ISA*00*          *00*          *ZZ*S              *ZZ*R              *261027*2134*U*00401*000000001*0*P*>~GS*IN*S*R*20261027*2134*1*X*004010~ST*810*0001~BIG*20261027*INV-SECRET-123~N1*ST*JANE DOE HOSPITAL*92*55~TDS*750~CTT*0~SE*6*0001~GE*1*1~IEA*1*000000001~";
+            var sug = await Post(t.Http, "/api/mappings/suggest", new
+            {
+                definition = new { sourceFormat = "x12", targetFormat = "json", source = new { eachRowIsDocument = true } },
+                sourceText = sample, targetText = "{\"invoiceNumber\":\"x\",\"customerName\":\"y\",\"totalAmount\":\"1\"}"
+            });
+            Assert.True(sug.GetProperty("usedAi").GetBoolean());
+            var items = sug.GetProperty("suggestions").EnumerateArray().ToList();
+            Assert.Contains(items, s => s.GetProperty("origin").GetString() == "ai" && s.GetProperty("targetPath").GetString() == "invoiceNumber");
+            Assert.DoesNotContain(items, s => s.GetProperty("sourcePath").GetString()!.Contains("DOES.NOT"));            // invented field dropped
+            var total = items.First(s => s.GetProperty("targetPath").GetString() == "totalAmount");
+            Assert.Single(total.GetProperty("steps").EnumerateArray());                                                  // unknown step dropped
+            var prompt = f.Ai.Prompts.Last(x => x.Contains("Map each TARGET"));
+            Assert.DoesNotContain("INV-SECRET-123", prompt);                                                              // real data never left
+            Assert.DoesNotContain("JANE DOE", prompt);
+
+            var gen = await Post(t.Http, "/api/ai/generate-script", new { description = "upper case it", format = "text", sample = "abc" });
+            Assert.True(gen.GetProperty("ran").GetBoolean());
+            Assert.Equal("ABC", gen.GetProperty("output").GetString());          // the code was executed in the sandbox before being offered
+
+            f.Ai.Responder = _ => "while(true){}";
+            var loop = await Post(t.Http, "/api/ai/generate-script", new { description = "bad", format = "text", sample = "abc" });
+            Assert.False(loop.GetProperty("ran").GetBoolean());
+            Assert.False(string.IsNullOrEmpty(loop.GetProperty("error").GetString()));
+        }
+        finally { f.Ai.Enabled = false; f.Ai.Responder = _ => ""; }
+    }
+
+    [Fact]
+    public async Task Ai_explains_errors_from_known_patterns_without_a_provider()
+    {
+        var t = await NewTenantAsync();
+        f.Ai.Enabled = false;
+        var id = await CreateAndDeploy(t, FileToFileChannel(UniqueName("exp"), "ex-in", "ex-out", transform: "throw new Error('boom');"));
+        Directory.CreateDirectory(TenantPath(t.TenantId, "ex-in"));
+        await File.WriteAllTextAsync(TenantPath(t.TenantId, "ex-in/a.txt"), "x");
+        var l = await EventuallyV(async () =>
+        {
+            var r = await Body(await t.Http.GetAsync($"/api/messages?channelId={id}&status=ERROR"));
+            return r.GetProperty("total").GetInt32() == 1 ? r : (JsonElement?)null;
+        });
+        var mid = l.GetProperty("items")[0].GetProperty("id").GetGuid();
+        var e = await Post(t.Http, "/api/ai/explain-error", new { messageId = mid });
+        Assert.Contains("script", e.GetProperty("text").GetString(), StringComparison.OrdinalIgnoreCase);
+    }
+}
