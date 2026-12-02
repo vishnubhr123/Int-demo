@@ -1,0 +1,77 @@
+# NexBridge compared with Mirth Connect 4.6+ (licensed)
+
+Target: replace Mirth Connect 4.6 and later, including the commercial extensions. "Done" means built and covered by an automated test. "Partly" means it works with limits written next to it. "Not yet" is not built.
+
+## Channels and messages
+| Mirth 4.6+ feature | NexBridge | Notes |
+|---|---|---|
+| Source and destination connectors per channel | Done | |
+| Filter, transformer, preprocessor | Done | JavaScript sandboxed; C# for platform admins |
+| Destination queue, retry, back-off, resend | Done | Persistent in PostgreSQL, survives restarts |
+| Message browser, search, reprocess, bulk reprocess | Done | Server-side paging and sort |
+| Channel dependencies, groups, tags | Not yet | Tabs and search replace groups for now |
+| Message pruning and archiving | Partly | Pruning by age; no separate archive store |
+| Attachments | Partly | Binary content as base64; no large-object store |
+| Code template libraries | Done | "Code library", shared JavaScript functions |
+| Global, channel and source maps | Done | `globalMap`, `channelMap`, `sourceMap` (`$g`, `$c`, `$s`) |
+| Channel history and rollback | Done | Every save keeps a version |
+| Import of Mirth channels | Partly | Connector settings convert; Mirth XML (E4X) scripts are imported switched off for a person to port |
+| Import of Mirth code templates | Not yet | |
+
+## Connectors
+| Mirth connector | NexBridge |
+|---|---|
+| File (local) | Done |
+| SFTP, FTP/FTPS | Done |
+| HTTP Listener / Sender | Done |
+| TCP / MLLP Listener and Sender | Done (HL7 ACK built in) |
+| Database Reader / Writer | Partly: PostgreSQL only |
+| Channel Reader / Writer | Done ("Another channel") |
+| SMTP Sender | Done |
+| DICOM Listener / Sender | Done (store only, no query/retrieve) |
+| JavaScript Reader / Writer | Not yet (use scheduled API/DB sources and transformer scripts) |
+| Web Service (SOAP) | Not yet |
+| JMS | Not yet (Kafka instead) |
+| Document Writer (PDF) | Not yet |
+| Kafka, Amazon S3, REST API polling | Done (beyond Mirth 4.6 core) |
+
+## Data types
+| Mirth | NexBridge |
+|---|---|
+| HL7 v2 | Done: parse, build, ACK; generic (no per-message-type schema) |
+| X12 | Done: full schemas for 810 820 824 834 835 850 855 856 860 997 999; any other set in generic mode; 997/999/TA1 |
+| EDI/X12 acknowledgments | Done |
+| JSON, XML, delimited text | Done |
+| Excel | Done (read) |
+| FHIR, CDA/HL7 v3 | Not yet |
+| NCPDP, EDIFACT | Not yet |
+| DICOM | Done (as binary payload) |
+
+## Administration
+| Mirth | NexBridge |
+|---|---|
+| Users and roles | Done: four roles, lockout, forced password change |
+| LDAP / SSO (commercial) | Not yet |
+| Multi-tenant isolation | Done (not in Mirth): row-level security |
+| Alerts | Done: errors, missing data, stuck queue, stopped channel; email and webhook |
+| Scheduler | Done: cron with time zones |
+| Audit log (commercial) | Done: append-only |
+| Clustering / HA (commercial) | Partly: API scales out; one worker for polling sources |
+| Role-based channel permissions (commercial) | Not yet (roles apply to everything in a tenant) |
+| Dashboard and statistics | Done |
+| Data pruner | Done (by age) |
+| Server and channel backup | Not yet (use PostgreSQL backups; channels export through the API) |
+
+## Where NexBridge goes further
+- Multi-tenant by design, with per-company data isolation.
+- A no-code Mapping Studio for support staff: two-pane mapper, lookup tables, saved tests, review and publish, plain-English explanation. Mirth has no equivalent.
+- X12 validation with automatic 997/999 acknowledgments and plain-language error messages.
+- Optional AI assistant (mapping suggestions, error explanations, script drafts) that masks data before it leaves the server and checks every answer.
+- Kafka, S3, REST polling and Excel sources.
+
+## Gaps worth closing next, in order
+1. SSO (OIDC) and per-channel permissions.
+2. FHIR and CDA conversion.
+3. SOAP web service connector and SQL Server / Oracle database connectors.
+4. Mirth code-template import and an E4X-to-JavaScript porting helper.
+5. Archive store and large-payload offload to S3.

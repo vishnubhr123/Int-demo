@@ -1,6 +1,6 @@
 # NexBridge
 
-Multi-tenant integration engine and mapping tool, built as a replacement for Mirth Connect. See `PLAN.md` for the plan and `docs/STATUS.md` for what is built and what is not.
+Multi-tenant integration engine and mapping tool, built to replace Mirth Connect 4.6+ (licensed). See `docs/MIRTH_PARITY.md` for what is covered and what is not. See `PLAN.md` for the plan and `docs/STATUS.md` for what is built and what is not.
 
 ## What it does
 - **Channels**: receive data (file, SFTP, FTP/FTPS, HTTP, MLLP/HL7, Kafka, PostgreSQL, REST API polling, Amazon S3, DICOM), filter and transform it (JavaScript, or C# for platform admins), deliver it (file, SFTP, FTP/FTPS, HTTP, MLLP, Kafka, PostgreSQL, email, S3, DICOM, another channel) with automatic retries.

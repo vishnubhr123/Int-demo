@@ -1,6 +1,6 @@
 /*
  * NexBridge design tokens.
- * The values follow the Leveraged Platform design system (Convergence) that the lp-ui-components library is built on,
+ * The values follow the Leveraged Platform design system (Convergence),
  * so NexBridge looks and behaves like the other platform applications. Override any token at :root to re-theme.
  */
 :root {

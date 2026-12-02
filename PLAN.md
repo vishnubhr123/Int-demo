@@ -317,7 +317,7 @@ Also supported in the same engine: EDIFACT (ORDERS, INVOIC, DESADV, CONTRL) as a
 
 | # | Decision | Source |
 |---|---|---|
-| 1 | Replace **Mirth Connect, licensed edition**. Version stated as 4.6 earlier and 5.6 later; confirm with `Settings > Server version`. Importer targets the channel/code-template XML of that version. | User (to confirm) |
+| 1 | Replace **Mirth Connect, licensed edition**. Confirmed as **4.6 and later (licensed)**. See docs/MIRTH_PARITY.md for the feature-by-feature comparison. | User (to confirm) |
 | 2 | Domain: **logistics / supply chain for healthcare facilities**. Data formats: X12 EDI, HL7, CSV, JSON, DICOM, raw. Original note: a **healthcare organisation, but the integration work is procurement and invoicing** (810, 850, 856 and related). All X12 sets, including 834 and the other healthcare sets, are built together in phase 3. HL7 v2/FHIR move to phase 7. | User (corrected) |
 | 3 | Primary database: **PostgreSQL (Aurora)**. | User |
 | 4 | **Multi-tenant** from day one: tenant id on every row, row-level security in PostgreSQL, per-tenant KMS keys, per-tenant Kafka topic prefixes and quotas, tenant-scoped RBAC. | User |
