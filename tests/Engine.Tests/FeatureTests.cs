@@ -942,6 +942,58 @@ public partial class ApiIntegrationTests
     }
 
     [Fact]
+    public async Task Backup_is_exported_and_restored_without_overwriting()
+    {
+        var t = await NewTenantAsync();
+        var tpl = await Body(await t.Http.GetAsync("/api/mapping/templates/csv-to-x12-810"));
+        var name = UniqueName("bk-map");
+        await Post(t.Http, "/api/mappings", new { name, description = "d", definition = tpl.GetProperty("definition") }, HttpStatusCode.Created);
+        await Post(t.Http, "/api/code-library", new { name = "bkHelper", description = "", code = "function bkHelper() { return 1; }", enabled = true });
+
+        var backup = await Body(await t.Http.GetAsync("/api/backup"));
+        Assert.Equal(1, backup.GetProperty("version").GetInt32());
+        Assert.Contains(backup.GetProperty("mappings").EnumerateArray(), m => m.GetProperty("name").GetString() == name);
+
+        // everything already exists, so nothing is added and nothing is overwritten
+        var again = await Post(t.Http, "/api/backup/restore", backup);
+        Assert.Equal(0, again.GetProperty("mappings").GetInt32());
+        Assert.True(again.GetProperty("skipped").GetInt32() >= 2);
+
+        // a second tenant gets the missing items back, as drafts
+        var other = await NewTenantAsync();
+        var back = await Post(other.Http, "/api/backup/restore", backup);
+        Assert.Equal(1, back.GetProperty("mappings").GetInt32());
+        Assert.Equal(1, back.GetProperty("codeTemplates").GetInt32());
+        var list = await Body(await other.Http.GetAsync("/api/mappings"));
+        Assert.Equal("DRAFT", list.EnumerateArray().First(m => m.GetProperty("name").GetString() == name).GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task Shadow_compare_reports_matching_and_differing_outputs()
+    {
+        var t = await NewTenantAsync();
+        var tpl = await Body(await t.Http.GetAsync("/api/mapping/templates/csv-to-x12-810"));
+        var def = tpl.GetProperty("definition");
+        var input = def.GetProperty("sourceSample").GetString();
+        var run = await Post(t.Http, "/api/mappings/run", new { definition = def, input });
+        var output = run.GetProperty("output").GetString()!;
+
+        var res = await Post(t.Http, "/api/mappings/shadow-compare", new
+        {
+            definition = def,
+            cases = new[]
+            {
+                new { name = "same", input, expected = output.Replace("\r\n", "\n") + "  " },
+                new { name = "different", input, expected = output.Replace("INV-1001", "INV-9999") }
+            }
+        });
+        Assert.Equal(1, res.GetProperty("same").GetInt32());
+        Assert.Equal(1, res.GetProperty("different").GetInt32());
+        var diff = res.GetProperty("results")[1];
+        Assert.False(diff.GetProperty("match").GetBoolean());
+        Assert.Contains("INV-1001", diff.GetProperty("firstDifference").GetString());
+    }
+    [Fact]
     public async Task Mirth_code_template_library_is_imported_and_unsafe_code_is_left_switched_off()
     {
         var t = await NewTenantAsync("Editor");

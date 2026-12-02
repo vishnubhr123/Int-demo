@@ -20,6 +20,7 @@ const Messages = lazy(() => import('./pages/Messages').then(m => ({ default: m.M
 const Alerts = lazy(() => import('./pages/Operations').then(m => ({ default: m.Alerts })))
 const Assistant = lazy(() => import('./pages/Operations').then(m => ({ default: m.Assistant })))
 const ImportMirth = lazy(() => import('./pages/Operations').then(m => ({ default: m.ImportMirth })))
+const Backup = lazy(() => import('./pages/Backup').then(m => ({ default: m.Backup })))
 const Schedules = lazy(() => import('./pages/Operations').then(m => ({ default: m.Schedules })))
 
 function Item({ to, icon, label, end }: { to: string; icon: string; label: string; end?: boolean }) {
@@ -95,6 +96,7 @@ function Shell() {
           {can('Admin') && <div className="section">Administration</div>}
           {can('Admin') && <Item to="/users" icon="users" label="Users" />}
           {can('Admin') && <Item to="/audit" icon="audit" label="Audit log" />}
+          {can('Admin') && <Item to="/backup" icon="import" label="Backup" />}
           {can('Super') && <Item to="/tenants" icon="tenants" label="Tenants" />}
         </nav>
         <div className="who">
@@ -124,6 +126,7 @@ function Shell() {
           <Route path="/assistant" element={page(<Assistant />)} />
           {can('Editor') && <Route path="/import" element={page(<ImportMirth />)} />}
           {can('Admin') && <Route path="/users" element={page(<Users />, true)} />}
+          {can('Admin') && <Route path="/backup" element={page(<Backup />)} />}
           {can('Admin') && <Route path="/audit" element={page(<AuditLog />, true)} />}
           {can('Super') && <Route path="/tenants" element={page(<Tenants />, true)} />}
           <Route path="*" element={<Navigate to="/" replace />} />

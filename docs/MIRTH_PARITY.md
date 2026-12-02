@@ -60,7 +60,7 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | Role-based channel permissions (commercial) | Done: optional per-channel access lists (view/edit) |
 | Dashboard and statistics | Done |
 | Data pruner | Done (by age) |
-| Server and channel backup | Not yet (use PostgreSQL backups; channels export through the API) |
+| Server and channel backup | Done per tenant: `GET /api/backup`, `POST /api/backup/restore` (adds missing items, secrets not included); use PostgreSQL backups for the whole server |
 
 ## Where NexBridge goes further
 - Multi-tenant by design, with per-company data isolation.

@@ -2,7 +2,7 @@
 
 All nine phases have working code. Honest limits are listed at the end.
 
-## Verified by automated tests (114 tests, plus a browser test)
+## Verified by automated tests (116 tests, plus a browser test)
 - Tenant isolation with PostgreSQL row-level security; login, lockout, forced password change, roles; audit log.
 - Channels: file, SFTP (against a real SFTP server), Kafka (real broker), HTTP in and out, MLLP, PostgreSQL, REST API polling, SMTP (against a fake mail server), DICOM (real C-STORE round trip), channel to channel.
 - Retries with back-off, resend, reprocess, message search, secret masking, path and network guards, script sandbox limits.
@@ -35,4 +35,13 @@ All nine phases have working code. Honest limits are listed at the end.
 - HL7 helper (Hl7.parse) and E4X conversion, Mirth code-template import, SSO (OIDC, fake IdP test), per-channel access lists, SQL Server and SOAP connectors, FHIR destination, EDIFACT with CONTRL, message archive before pruning, mapping template gallery with sum functions.
 
 ## Still not built
-- CDA, NCPDP, Oracle/MySQL, JMS, PDF writer, JavaScript Reader/Writer, server backup, S3 offload of large payloads, SSO state shared across nodes, live AWS tests (S3, Bedrock), Terraform, applying the Kubernetes manifest.
+- CDA, NCPDP, Oracle/MySQL, JMS, PDF writer, JavaScript Reader/Writer, S3 offload of large payloads, SSO state shared across nodes, live AWS tests (S3, Bedrock), Terraform, applying the Kubernetes manifest.
+
+## Added after that
+- Tenant backup and restore (Backup page, admin only).
+- Shadow check: run recorded input through a mapping and compare with the output the old system produced (Backup page, POST /api/mappings/shadow-compare). Only one message at a time in the UI; the API takes up to 500.
+- Browser test now also covers the template gallery and the Backup page.
+
+## Measured load (laptop, one channel, HTTP in, file out, PostgreSQL in Docker)
+- 5,000 messages of 500 bytes, 40 parallel senders: about 167 delivered per second (`web/e2e/load.mjs`).
+- The plan target is 5,000 per second per cluster. This is about 3% of it on one laptop node, so the target is not met and has not been tuned for. The ingest limit of 1,200 per minute (`RateLimits__IngestPerMinute`) was raised for the run.

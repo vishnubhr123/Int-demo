@@ -91,6 +91,7 @@ AuthAndAdminEndpoints.Map(app);
 EngineEndpoints.Map(app);
 MappingEndpoints.Map(app);
 MoreEndpoints.Map(app);
+BackupEndpoints.Map(app);
 app.MapFallbackToFile("index.html").AllowAnonymous();
 
 app.Run();

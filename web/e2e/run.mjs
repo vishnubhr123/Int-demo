@@ -151,7 +151,24 @@ try {
 
   await page.goto(BASE + '/mappings', { waitUntil: 'networkidle0' })
   check(await page.evaluate(n => document.body.innerText.includes(n), name), 'mapping appears in the list')
-  for (const p of ['/', '/channels', '/messages', '/schedules', '/alerts', '/assistant', '/import', '/users', '/audit']) {
+  // ---- template gallery ----
+  await page.goto(BASE + '/mappings/new', { waitUntil: 'networkidle0' })
+  await sleep(500)
+  check(await page.evaluate(() => document.querySelectorAll('.tpl').length >= 3), 'template gallery shows ready-made mappings')
+  await shot('08-templates')
+  // ---- backup and shadow check ----
+  await page.goto(BASE + '/backup', { waitUntil: 'networkidle0' })
+  check(await page.evaluate(() => document.body.innerText.includes('Download backup')), 'backup page opens')
+  const optValue = await page.evaluate(n => { const o = [...document.querySelectorAll('[data-testid=shadow-card] select option')].find(x => x.textContent === n); return o ? o.value : null }, name)
+  check(optValue !== null, 'shadow check lists the mapping')
+  await setValue('[data-testid=shadow-card] select', optValue)
+  await setValue('[data-testid=shadow-card] textarea', sample810, 0)
+  await setValue('[data-testid=shadow-card] textarea', 'something else', 1)
+  await clickText('[data-testid=shadow-card] button', 'Compare')
+  await page.waitForSelector('[data-testid=shadow-result]', { timeout: 10000 })
+  check(await page.evaluate(() => document.querySelector('[data-testid=shadow-result]').textContent.startsWith('Different:')), 'shadow check reports a difference')
+  await shot('09-backup')
+  for (const p of ['/', '/channels', '/messages', '/schedules', '/alerts', '/assistant', '/import', '/users', '/audit', '/backup']) {
     await page.goto(BASE + p, { waitUntil: 'networkidle0' })
     await sleep(900)
     const text = await page.evaluate(() => document.body.innerText)
