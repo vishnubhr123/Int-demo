@@ -45,3 +45,9 @@ All nine phases have working code. Honest limits are listed at the end.
 ## Measured load (laptop, one channel, HTTP in, file out, PostgreSQL in Docker)
 - 5,000 messages of 500 bytes, 40 parallel senders: about 167 delivered per second (`web/e2e/load.mjs`).
 - The plan target is 5,000 per second per cluster. This is about 3% of it on one laptop node, so the target is not met and has not been tuned for. The ingest limit of 1,200 per minute (`RateLimits__IngestPerMinute`) was raised for the run.
+
+## Partners and field rules
+- A partner (for example Medline or OnCare) records where each business field, such as SKU or Quantity, sits in its files (X12, EDIFACT, HL7, CSV, JSON, XML). People pick the field from a list read from a sample file.
+- Mapping Studio: 'Start from two partners' connects every business field both partners define, so Medline SKU in PO107 goes to OnCare SKU in PO109 without anyone writing EDI paths. The result is a normal mapping: review, test, publish, then use it in a scheduled channel to fetch and post.
+- 'Try a file' (Partners page) recognises the sender from a field value (for example ISA06), shows what each field holds, and converts for another partner.
+- Limits: each business field maps one-to-one with no change of value; add steps in the Studio for conversions. Channels do not yet choose a mapping by sender on their own; the mapping is chosen when you set up the channel. Fields are matched by name ignoring letter case.

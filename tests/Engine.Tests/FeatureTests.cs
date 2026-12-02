@@ -994,6 +994,42 @@ public partial class ApiIntegrationTests
         Assert.Contains("INV-1001", diff.GetProperty("firstDifference").GetString());
     }
     [Fact]
+    public async Task Partner_profiles_turn_one_vendors_850_into_anothers_by_business_field()
+    {
+        var t = await NewTenantAsync();
+        const string sample = Engine.Mapping.BuiltInTemplates.Edi850Sample;
+        var tree = await Post(t.Http, "/api/mappings/inspect", new { format = "x12", text = sample, options = new { } });
+        string Find(string suffix) { string? hit = null; void Walk(JsonElement n) { if (hit is null && n.GetProperty("name").GetString()!.EndsWith(suffix) && n.GetProperty("kind").GetString() == "value") hit = n.GetProperty("path").GetString(); if (n.TryGetProperty("children", out var ch)) foreach (var c in ch.EnumerateArray()) Walk(c); } Walk(tree.GetProperty("tree")); return hit ?? throw new Exception("no field " + suffix); }
+        var (sender, qty, sku) = (Find("ISA06"), Find("PO102"), Find("PO107"));
+
+        // Medline keeps the SKU in PO107; OnCare wants the same value in PO109 of its own 850
+        var medline = await Post(t.Http, "/api/partners", new
+        {
+            name = UniqueName("Medline"), format = "x12", options = new { }, identifyPath = sender, identifyValue = "BUYER", sample,
+            fields = new[] { new { key = "SKU", path = sku }, new { key = "Quantity", path = qty }, new { key = "Weight", path = qty } }
+        }, HttpStatusCode.Created);
+        var oncare = await Post(t.Http, "/api/partners", new
+        {
+            name = UniqueName("OnCare"), format = "x12", options = new { setId = "850", senderId = "ONCARE", receiverId = "HOSP" },
+            fields = new[] { new { key = "sku", path = sku.Replace("PO107", "PO109") }, new { key = "QUANTITY", path = qty } }
+        }, HttpStatusCode.Created);
+
+        // recognises the file and shows what the SKU is in it
+        var det = await Post(t.Http, "/api/partners/detect", new { text = sample });
+        var m = det.GetProperty("matches")[0];
+        Assert.Equal(medline.GetProperty("id").GetGuid(), m.GetProperty("id").GetGuid());
+        Assert.Equal("A100", m.GetProperty("values").GetProperty("SKU").GetString());
+
+        var built = await Post(t.Http, "/api/partners/build-mapping", new { fromId = medline.GetProperty("id").GetGuid(), toId = oncare.GetProperty("id").GetGuid() });
+        Assert.Equal(2, built.GetProperty("linked").GetArrayLength());           // names match whatever the letter case
+        Assert.Equal("Weight", built.GetProperty("notInReceiver")[0].GetString());
+
+        var conv = await Post(t.Http, "/api/partners/convert", new { text = sample, toId = oncare.GetProperty("id").GetGuid() });
+        Assert.Equal(medline.GetProperty("name").GetString(), conv.GetProperty("from").GetString());
+        var po1 = conv.GetProperty("output").GetString()!.Split('~').Select(s => s.Trim()).First(s => s.StartsWith("PO1*"));
+        Assert.Equal("A100", po1.Split('*')[9]);            // SKU now sits in PO109
+    }
+    [Fact]
     public async Task Mirth_code_template_library_is_imported_and_unsafe_code_is_left_switched_off()
     {
         var t = await NewTenantAsync("Editor");

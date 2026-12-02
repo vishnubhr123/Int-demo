@@ -491,3 +491,9 @@ web/e2e/node_modules/
 e2e-shots/
 docker-build.log
 api.log
+
+# Real Mirth exports contain credentials. Never commit them.
+/Sample/
+/samples/mirth/
+import-dryrun*.json
+dry.ps1

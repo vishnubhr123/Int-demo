@@ -90,6 +90,25 @@ export function MappingStudio() {
     }).catch(e => setError(e.message))
   }, [id, isNew, readSamples])
 
+  const partnerList = useAsync(() => (isNew ? api<{ id: string; name: string; format: string }[]>('/api/partners') : Promise.resolve([])), [isNew])
+  const [pFrom, setPFrom] = useState('')
+  const [pTo, setPTo] = useState('')
+  const [pReport, setPReport] = useState<string | null>(null)
+  async function buildFromPartners() {
+    setError(null); setPReport(null)
+    try {
+      const b = await api<{ name: string; description: string; definition: MappingDef; linked: { key: string }[]; notInSender: string[]; notInReceiver: string[] }>('/api/partners/build-mapping', { body: { fromId: pFrom, toId: pTo } })
+      const d = { ...emptyMapping(), ...b.definition, source: { ...emptyMapping().source, ...b.definition.source }, target: { ...emptyMapping().target, ...b.definition.target } }
+      setName(b.name); setDescription(b.description); setDefState(d); setDirty(true)
+      const r = await api<{ links: Link[] }>('/api/mappings/ops/links', { body: { definition: stripSamples(d) } })
+      setLinks(r.links)
+      await readSamples(d)
+      const miss = [b.notInReceiver.length ? `Not wanted by the receiver: ${b.notInReceiver.join(', ')}.` : '', b.notInSender.length ? `Receiver needs but sender has no rule for: ${b.notInSender.join(', ')}.` : ''].filter(Boolean).join(' ')
+      setPReport(`${b.linked.length} field(s) connected: ${b.linked.map(l => l.key).join(', ') || 'none'}. ${miss}`)
+      setTab('map')
+      toast.info('Built from the two partners. Check the lines, try it on the Test tab, then save.')
+    } catch (e) { setError((e as Error).message) }
+  }
   async function applyTemplate(key: string) {
     setError(null)
     try {
@@ -246,6 +265,18 @@ export function MappingStudio() {
                 ))}
               </div>
               <span className="small muted">Or build your own below.</span>
+            </div>
+          )}
+          {isNew && (partnerList.data?.length ?? 0) > 1 && (
+            <div className="card stack" style={{ marginBottom: 12 }} data-testid="partner-builder">
+              <strong>Start from two partners</strong>
+              <span className="small muted">Pick who sends the file and who receives it. Fields both partners have a rule for, like SKU, are connected for you.</span>
+              <div className="row">
+                <select value={pFrom} onChange={e => setPFrom(e.target.value)} aria-label="From partner"><option value="">From…</option>{partnerList.data!.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+                <select value={pTo} onChange={e => setPTo(e.target.value)} aria-label="To partner"><option value="">To…</option>{partnerList.data!.filter(p => p.id !== pFrom).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+                <button className="primary" disabled={!pFrom || !pTo} onClick={buildFromPartners} data-testid="partner-build">Build mapping</button>
+              </div>
+              {pReport && <span className="small">{pReport}</span>}
             </div>
           )}
           <div className="card stack" style={{ marginBottom: 12 }}>
