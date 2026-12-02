@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Engine.Api/Engine.Api.csproj" />
+    <Project Path="src/Engine.Core/Engine.Core.csproj" />
+    <Project Path="src/Engine.Formats.X12/Engine.Formats.X12.csproj" />
+    <Project Path="src/Engine.Worker/Engine.Worker.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Engine.Formats.X12.Tests/Engine.Formats.X12.Tests.csproj" />
+  </Folder>
+</Solution>
