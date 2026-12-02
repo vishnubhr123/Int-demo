@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ApiError, api, emptyConfig, type Channel, type ChannelConfig, type Connector, type ConnectorDef, type MappingRef, type MappingSummary, type Script } from '../api'
 import { useAuth } from '../auth'
+import { toast } from '../components/Toast'
 import { Badge, ErrorText, Field, Modal, useAsync } from '../ui'
 
 const SNIPPETS: Record<string, string> = {
@@ -129,7 +130,46 @@ function MappingPicker({ label, value, list, onChange }: { label: string; value?
   )
 }
 
-type Tab = 'general' | 'source' | 'steps' | 'destinations' | 'reliability'
+type Tab = 'general' | 'source' | 'steps' | 'destinations' | 'reliability' | 'access'
+
+interface UserLite { id: string; email: string; displayName: string; role: string }
+
+/** Who may see and change this channel. Empty list = everyone their role allows. */
+function AccessPanel({ channelId }: { channelId: string }) {
+  const users = useAsync(() => api<UserLite[]>('/api/users'), [])
+  const current = useAsync(() => api<{ restricted: boolean; entries: { userId: string; level: string }[] }>(`/api/channels/${channelId}/access`), [channelId])
+  const [levels, setLevels] = useState<Record<string, string> | null>(null)
+  const [msg, setMsg] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const value = levels ?? Object.fromEntries((current.data?.entries ?? []).map(e => [e.userId, e.level]))
+  async function save() {
+    setErr(null); setMsg(null)
+    try {
+      const entries = Object.entries(value).filter(([, l]) => l !== 'none').map(([userId, level]) => ({ userId, level }))
+      await api(`/api/channels/${channelId}/access`, { method: 'PUT', body: { entries } })
+      toast.success(entries.length ? 'Access list saved. Only these people (and administrators) can see this channel.' : 'Access list cleared. Everyone their role allows can see this channel.')
+      setLevels(null); current.reload()
+    } catch (e) { setErr((e as Error).message) }
+  }
+  return (
+    <div className="card stack">
+      <p className="muted">By default everyone can see this channel according to their role. Choose people below to restrict it: only they, and administrators, will see it. Use this for channels with payroll, patient or other sensitive data.</p>
+      <ErrorText error={err ?? current.error ?? users.error} />
+      {msg && <div className="notice">{msg}</div>}
+      <table>
+        <thead><tr><th>Person</th><th>Role</th><th>Access</th></tr></thead>
+        <tbody>
+          {(users.data ?? []).filter(u => u.role !== 'TenantAdmin' && u.role !== 'SuperAdmin').map(u => (
+            <tr key={u.id}><td>{u.displayName || u.email}<div className="small muted">{u.email}</div></td><td>{u.role}</td>
+              <td><select value={value[u.id] ?? 'none'} onChange={e => setLevels({ ...value, [u.id]: e.target.value })} aria-label={`Access for ${u.email}`}>
+                <option value="none">No access (when restricted)</option><option value="view">Can view</option><option value="edit">Can view and change</option></select></td></tr>
+          ))}
+        </tbody>
+      </table>
+      <div><button className="primary" onClick={save}>Save access list</button></div>
+    </div>
+  )
+}
 
 export function ChannelEditor() {
   const { id } = useParams()
@@ -189,7 +229,7 @@ export function ChannelEditor() {
   if (!loaded || !catalog.data) return error ? <div className="error">{error}</div> : <p className="muted">Loading…</p>
   const defs = catalog.data
   const canCs = me?.role === 'SuperAdmin'
-  const tabs: [Tab, string][] = [['general', 'General'], ['source', 'Source'], ['steps', 'Filter & transform'], ['destinations', 'Destinations'], ['reliability', 'Retries']]
+  const tabs: [Tab, string][] = [['general', 'General'], ['source', 'Source'], ['steps', 'Filter & transform'], ['destinations', 'Destinations'], ['reliability', 'Retries'], ...(can('Admin') && !isNew ? [['access', 'Access'] as [Tab, string]] : [])]
 
   return (
     <>
@@ -274,6 +314,7 @@ export function ChannelEditor() {
           </div>
         )}
       </fieldset>
+      {tab === 'access' && !isNew && <AccessPanel channelId={id!} />}
     </>
   )
 }

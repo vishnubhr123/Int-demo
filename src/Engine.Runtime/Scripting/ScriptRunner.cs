@@ -72,6 +72,10 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
         var $s = function(k){ return __sm.Get(k); };
         var logger = { info: function(m){ __log.Info(String(m)); }, warn: function(m){ __log.Warn(String(m)); },
                        error: function(m){ __log.Error(String(m)); }, debug: function(m){ __log.Debug(String(m)); } };
+        var Hl7 = { parse: function(text){ var m = __hl7.Parse(String(text)); return {
+            get: function(p){ return m.Get(p); }, set: function(p, v){ m.Set(p, String(v)); }, has: function(p){ return m.Has(p); },
+            count: function(id){ return m.Count(id); }, remove: function(id, i){ m.Remove(id, i === undefined ? -1 : i); },
+            addSegment: function(t){ m.AddSegment(t); }, toString: function(){ return m.ToText(); } }; } };
         function uuid(){ return __util.Uuid(); }
         var DateUtil = { now: function(f){ return __util.Now(f); } };
         var Base64 = { encode: function(s){ return __util.Base64Encode(s); }, decode: function(s){ return __util.Base64Decode(s); } };
@@ -84,7 +88,7 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
         {
             var engine = new Jint.Engine(o => { o.TimeoutInterval(TimeSpan.FromSeconds(2)); o.LimitMemory(32L * 1024 * 1024); o.LimitRecursion(128); });
             engine.SetValue("__cm", new MapShim(new Dictionary<string, object?>())); engine.SetValue("__gm", new MapShim(new Dictionary<string, object?>()));
-            engine.SetValue("__sm", new MapShim(new Dictionary<string, object?>())); engine.SetValue("__log", new ScriptLogger(new List<string>(), log)); engine.SetValue("__util", new ScriptUtil());
+            engine.SetValue("__sm", new MapShim(new Dictionary<string, object?>())); engine.SetValue("__log", new ScriptLogger(new List<string>(), log)); engine.SetValue("__util", new ScriptUtil()); engine.SetValue("__hl7", new Hl7Factory());
             engine.Execute(Prelude);
             engine.Execute(code);
             return null;
@@ -146,6 +150,7 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
             engine.SetValue("__sm", new MapShim(ctx.SourceMap));
             engine.SetValue("__log", logger);
             engine.SetValue("__util", new ScriptUtil());
+            engine.SetValue("__hl7", new Hl7Factory());
             engine.SetValue("__input", ctx.Msg);
             engine.Execute(Prelude);
             if (ctx.Library.Length > 0) engine.Execute(ctx.Library);

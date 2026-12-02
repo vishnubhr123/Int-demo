@@ -100,7 +100,7 @@ public static class MirthImporter
                 }
             case "DatabaseReceiverProperties":
                 cfg.Type = "db";
-                cfg.Settings["connectionString"] = ConvertJdbc(T(p!, "url"), T(p!, "username"), T(p!, "password"), T(p!, "driver"), r);
+                cfg.Settings["connectionString"] = ConvertJdbc(T(p!, "url"), T(p!, "username"), T(p!, "password"), T(p!, "driver"), r, cfg);
                 cfg.Settings["query"] = T(p!, "select");
                 if (T(p!, "update") is { Length: > 0 } up) cfg.Settings["updateStatement"] = Regex.Replace(up, @"\$\{([A-Za-z0-9_]+)\}", "@$1");
                 Poll(cfg, p!, r);
@@ -186,7 +186,7 @@ public static class MirthImporter
                 break;
             case "DatabaseDispatcherProperties":
                 d.Type = "db";
-                d.Settings["connectionString"] = ConvertJdbc(T(p!, "url"), T(p!, "username"), T(p!, "password"), T(p!, "driver"), r);
+                d.Settings["connectionString"] = ConvertJdbc(T(p!, "url"), T(p!, "username"), T(p!, "password"), T(p!, "driver"), r, d);
                 d.Settings["statement"] = Regex.Replace(T(p!, "query"), @"\$\{message\.encodedData\}|\$\{message\.rawData\}", "@msg");
                 if (Regex.IsMatch(d.Settings["statement"], @"\$\{")) r.Warnings.Add($"Destination \"{d.Name}\": the SQL still contains Mirth variables (${{...}}). Use @msg, @messageId, @map_<name> or @source_<name>.");
                 break;
@@ -270,12 +270,18 @@ public static class MirthImporter
         if (T(p, "binary") == "true") cfg.Settings["contentMode"] = "base64";
     }
 
-    private static string ConvertJdbc(string url, string user, string pass, string driver, MirthImportResult r)
+    private static string ConvertJdbc(string url, string user, string pass, string driver, MirthImportResult r, ConnectorConfig? target = null)
     {
+        var ms = Regex.Match(url, @"^jdbc:sqlserver://(?<host>[^:;/]+)(:(?<port>\d+))?;.*?(?:databaseName|database)=(?<db>[^;]+)", RegexOptions.IgnoreCase);
+        if (ms.Success)
+        {
+            target?.Settings.TryAdd("dbType", "sqlserver");
+            return $"Server={ms.Groups["host"].Value}{(ms.Groups["port"].Success ? "," + ms.Groups["port"].Value : "")};Database={ms.Groups["db"].Value};User Id={user};Password={pass};Encrypt=True;TrustServerCertificate=False";
+        }
         var m = Regex.Match(url, @"^jdbc:postgresql://(?<host>[^:/]+)(:(?<port>\d+))?/(?<db>[^?]+)");
         if (!m.Success)
         {
-            r.Unsupported.Add($"Database URL \"{url}\" is not PostgreSQL. Only PostgreSQL databases are supported at the moment.");
+            r.Unsupported.Add($"Database URL \"{url}\" is not PostgreSQL or SQL Server. Only those two are supported at the moment.");
             return "";
         }
         return $"Host={m.Groups["host"].Value};Port={(m.Groups["port"].Success ? m.Groups["port"].Value : "5432")};Database={m.Groups["db"].Value};Username={user};Password={pass}";
@@ -330,6 +336,13 @@ public static class MirthImporter
         if (needsPort.Count == 0)
         {
             return new ScriptConfig { Language = "javascript", Code = text, Enabled = true };
+        }
+        // common HL7 patterns (msg['PID']['PID.5'] and so on) are converted to the HL7 helper
+        var conv = Scripting.E4xConverter.Convert(text);
+        if (conv.Complete)
+        {
+            r.Warnings.Add($"The {what} script was converted automatically from Mirth's XML syntax to the HL7 helper. It is switched on; please read it once to confirm it does what you expect.");
+            return new ScriptConfig { Language = "javascript", Code = conv.Code, Enabled = true };
         }
         r.Warnings.Add($"The {what} script uses Mirth-specific objects ({string.Join(", ", needsPort.Take(4))}). It was imported but switched OFF. Port it, or rebuild it in the Mapping Studio, then switch it on.");
         var commented = string.Join("\n", text.Split('\n').Select(l => "// " + l.TrimEnd('\r')));

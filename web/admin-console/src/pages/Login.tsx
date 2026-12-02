@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { api, session } from '../api'
 import { useAuth } from '../auth'
 import { ErrorText, Field } from '../ui'
@@ -9,6 +9,12 @@ export function Login() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [sso, setSso] = useState<{ enabled: boolean; label: string } | null>(null)
+  useEffect(() => {
+    api<{ enabled: boolean; label: string }>('/api/auth/sso/config').then(setSso).catch(() => setSso(null))
+    const e = new URLSearchParams(location.search).get('sso_error')
+    if (e) { setError(e); history.replaceState(null, '', location.pathname) }
+  }, [])
 
   async function submit(e: FormEvent) {
     e.preventDefault()
@@ -25,6 +31,7 @@ export function Login() {
         <Field label="Password"><input type="password" required value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" /></Field>
         <ErrorText error={error} />
         <button className="primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+        {sso?.enabled && <a className="btn" href="/api/auth/sso/start" style={{ justifyContent: 'center' }}>{sso.label}</a>}
       </form>
     </div>
   )

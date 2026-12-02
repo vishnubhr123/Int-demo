@@ -28,6 +28,9 @@ Development sign-ins (each must change the password at first login):
 | `ConnectionStrings__App` / `__Owner` | Runtime user (non-superuser, so row-level security applies) and migration user. |
 | `Seed__AdminEmail` / `Seed__AdminPassword` | Creates the first platform admin. |
 | `Engine__RunEngine` | `false` on API-only nodes. |
+| `Engine__ArchiveBeforePrune` | Archive messages before pruning (default on). |
+| `Engine__ArchiveBucket`, `Engine__ArchiveRegion` | Archive to S3 instead of `DataRoot`. |
+| `Sso__*` (`TenantSlug`, `AllowedDomains__0`, `GroupRoles__<group>`, issuer, client id/secret) | OIDC single sign-on. Single node only. |
 | `Engine__AllowAbsolutePaths`, `AllowPrivateNetworkTargets`, `AllowCSharpScripts` | Keep `false` in production. |
 | `Ai__Provider` | `none` (default), `bedrock` or `openai` (any OpenAI-compatible endpoint, including local models). |
 | `Ai__SendRealData` | `false` (default): samples are masked before they reach an AI service. |

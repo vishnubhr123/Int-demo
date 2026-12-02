@@ -116,6 +116,8 @@ public sealed class MessageQuery
     /// <summary>received, status, channel or reference</summary>
     public string? Sort { get; set; }
     public bool Desc { get; set; } = true;
+    /// <summary>Channels the current user may not see.</summary>
+    public Guid[]? ExcludeChannels { get; set; }
 }
 
 public sealed class TenantRepo(Db db)
@@ -350,6 +352,7 @@ public sealed class MessageRepo(Db db)
         var where = new List<string> { "1=1" };
         var p = new DynamicParameters();
         if (q.ChannelId is { } ch) { where.Add("m.channel_id=@ch"); p.Add("ch", ch); }
+        if (q.ExcludeChannels is { Length: > 0 } ex) { where.Add("not (m.channel_id = any(@ex))"); p.Add("ex", ex); }
         if (!string.IsNullOrWhiteSpace(q.Status)) { where.Add("m.status=@st"); p.Add("st", q.Status.ToUpperInvariant()); }
         if (q.From is { } f) { where.Add("m.received_at>=@f"); p.Add("f", f); }
         if (q.To is { } t) { where.Add("m.received_at<=@t"); p.Add("t", t); }
@@ -383,10 +386,10 @@ public sealed class MessageRepo(Db db)
         return $"{col} {(q.Desc ? "desc" : "asc")}, m.id";
     }
 
-    public async Task<Dictionary<string, long>> StatusCountsAsync(Guid tenantId, Guid? channelId, CancellationToken ct = default)
+    public async Task<Dictionary<string, long>> StatusCountsAsync(Guid tenantId, Guid? channelId, Guid[]? exclude = null, CancellationToken ct = default)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);
-        var rows = await c.QueryAsync<(string Status, long N)>("select status, count(*) from messages where (@channelId::uuid is null or channel_id=@channelId) group by 1", new { channelId });
+        var rows = await c.QueryAsync<(string Status, long N)>("select status, count(*) from messages where (@channelId::uuid is null or channel_id=@channelId) and not (channel_id = any(@exclude)) group by 1", new { channelId, exclude = exclude ?? [] });
         return rows.ToDictionary(r => r.Status, r => r.N);
     }
 

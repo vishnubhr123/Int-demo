@@ -240,6 +240,14 @@ public static class Migrator
             unique (tenant_id, name)
         );
 
+        create table if not exists channel_access (
+            tenant_id uuid not null,
+            channel_id uuid not null references channels(id) on delete cascade,
+            user_id uuid not null,
+            level text not null default 'view',
+            primary key (channel_id, user_id)
+        );
+
         create table if not exists kb_documents (
             id uuid primary key default gen_random_uuid(),
             tenant_id uuid null,
@@ -259,7 +267,7 @@ public static class Migrator
         do $$
         declare t text;
         begin
-            foreach t in array array['users','channels','channel_versions','messages','message_content','message_destinations','audit_log','mappings','mapping_versions','mapping_tests','control_numbers','alert_rules','alert_events','schedules','code_templates'] loop
+            foreach t in array array['users','channels','channel_versions','messages','message_content','message_destinations','audit_log','mappings','mapping_versions','mapping_tests','control_numbers','alert_rules','alert_events','schedules','code_templates','channel_access'] loop
                 execute format('alter table %I enable row level security', t);
                 execute format('alter table %I force row level security', t);
                 execute format('drop policy if exists tenant_isolation on %I', t);

@@ -13,7 +13,7 @@ public sealed record ChannelState(string State, string? Error, DateTime? Deploye
 
 /// <summary>Deploys channels, runs the destination dispatcher (retry queue), and prunes old messages.</summary>
 public sealed class EngineManager(
-    ChannelRepo channels, MessageRepo messages, ScriptRunner scripts, MappingResolver mappings, ControlNumberRepo controls, TemplateLibrary library,
+    ChannelRepo channels, MessageRepo messages, ScriptRunner scripts, MappingResolver mappings, ControlNumberRepo controls, TemplateLibrary library, MessageArchiver archiver,
     EngineOptions options, ILogger<EngineManager> log)
     : BackgroundService, IChannelRouter
 {
@@ -104,7 +104,7 @@ public sealed class EngineManager(
                 if (DateTime.UtcNow - lastPrune > TimeSpan.FromHours(1))
                 {
                     lastPrune = DateTime.UtcNow;
-                    var n = await messages.PruneAsync(options.RetentionDays, stoppingToken);
+                    var n = await archiver.RunAsync(null, stoppingToken);
                     if (n > 0) log.LogInformation("Pruned {Count} messages older than {Days} days", n, options.RetentionDays);
                 }
                 if (sent == 0) await Task.Delay(TimeSpan.FromMilliseconds(500), stoppingToken);

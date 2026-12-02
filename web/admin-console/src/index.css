@@ -236,3 +236,6 @@ td.actions { white-space: nowrap; text-align: right; display: flex; gap: 6px; ju
 .lpgrid .ag-paging-page-summary-panel { display: flex; align-items: center; gap: 6px; }
 .lpgrid .ag-floating-filter-input .ag-input-field-input { border: 0; }
 .lpgrid .ag-floating-filter-button button { color: var(--lp-color-text-muted); }
+
+.tpl { height: auto; padding: 12px 14px; text-align: left; justify-content: flex-start; white-space: normal; border-color: var(--lp-color-border-field); color: var(--lp-color-text); }
+.tpl:hover { border-color: var(--lp-color-primary); }

@@ -34,6 +34,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
     private const string AdminCs = "Host=localhost;Port=5432;Database=postgres;Username=nexbridge;Password=nexbridge_dev";
 
     public FakeAiProvider Ai { get; } = new();
+    public FakeIdp Idp { get; } = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
         => builder.ConfigureTestServices(s => s.AddSingleton<IAiProvider>(Ai));
@@ -54,12 +55,16 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
         Set("Engine__AllowAbsolutePaths", "false");
         Set("Engine__AllowCSharpScripts", "true");
         Set("RateLimits__LoginPerMinute", "1000");
+        Set("Sso__Enabled", "true"); Set("Sso__Authority", Idp.Authority); Set("Sso__ClientId", Idp.ClientId); Set("Sso__ClientSecret", Idp.ClientSecret);
+        Set("Sso__AutoProvision", "true"); Set("Sso__AllowedDomains__0", "acme-sso.test"); Set("Sso__TenantSlug", "sso-co");
+        Set("Sso__GroupRoles__nexbridge-admins", "TenantAdmin");
         _ = Server; // boot
     }
 
     public new async Task DisposeAsync()
     {
         await base.DisposeAsync();
+        Idp.Dispose();
         NpgsqlConnection.ClearAllPools();
         await using var c = new NpgsqlConnection(AdminCs);
         await c.OpenAsync();

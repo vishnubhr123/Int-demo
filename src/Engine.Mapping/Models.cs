@@ -106,7 +106,7 @@ public sealed class MappingDef
     public List<string> Validate()
     {
         var errors = new List<string>();
-        string[] formats = ["x12", "json", "csv", "xml", "hl7", "xlsx"];
+        string[] formats = ["x12", "json", "csv", "xml", "hl7", "xlsx", "edifact"];
         if (!formats.Contains(SourceFormat)) errors.Add($"Unknown source format '{SourceFormat}'.");
         if (!formats.Contains(TargetFormat)) errors.Add($"Unknown target format '{TargetFormat}'.");
         if (TargetFormat == "xlsx") errors.Add("Excel can only be used as the incoming format. Choose CSV for the output; it opens in Excel.");

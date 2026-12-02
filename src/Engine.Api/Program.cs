@@ -24,6 +24,8 @@ builder.Services.AddNexBridgeEngine(cfg);
 var dbOptions = new DbOptions { App = cfg.GetConnectionString("App")!, Owner = cfg.GetConnectionString("Owner")! };
 builder.Services.AddSingleton(jwt);
 builder.Services.AddSingleton<TokenService>();
+builder.Services.AddSingleton(cfg.GetSection("Sso").Get<SsoOptions>() ?? new SsoOptions());
+builder.Services.AddSingleton<SsoService>();
 
 builder.Services.ConfigureHttpJsonOptions(o =>
 {

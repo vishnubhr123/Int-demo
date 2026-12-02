@@ -23,7 +23,8 @@ public static class ServiceRegistration
         s.AddSingleton(db).AddSingleton(engine).AddSingleton(ai);
         s.AddSingleton<Db>();
         s.AddSingleton<TenantRepo>().AddSingleton<UserRepo>().AddSingleton<ChannelRepo>().AddSingleton<MessageRepo>().AddSingleton<AuditRepo>()
-         .AddSingleton<MappingRepo>().AddSingleton<ControlNumberRepo>().AddSingleton<AlertRepo>().AddSingleton<ScheduleRepo>().AddSingleton<KbRepo>().AddSingleton<CodeTemplateRepo>();
+         .AddSingleton<MappingRepo>().AddSingleton<ControlNumberRepo>().AddSingleton<AlertRepo>().AddSingleton<ScheduleRepo>().AddSingleton<KbRepo>().AddSingleton<CodeTemplateRepo>().AddSingleton<ChannelAccessRepo>().AddSingleton<ArchiveRepo>();
+        s.AddSingleton<MessageArchiver>();
         s.AddSingleton<TemplateLibrary>();
         s.AddSingleton<MappingResolver>();
         s.AddSingleton<IAiProvider>(_ => ai.Provider.ToLowerInvariant() switch

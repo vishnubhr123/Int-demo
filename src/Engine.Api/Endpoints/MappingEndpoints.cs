@@ -35,6 +35,19 @@ public static class MappingEndpoints
             conditions = new[] { "equals", "notEquals", "contains", "startsWith", "endsWith", "exists", "empty", "notEmpty", "gt", "lt", "matches" }
         })).RequireAuthorization(Policies.Viewer);
 
+        app.MapGet("/api/mapping/templates", () => Results.Ok(BuiltInTemplates.All.Select(x => new
+        {
+            x.Template.Key, x.Template.Name, x.Template.Description, sourceFormat = x.Template.Definition.SourceFormat, targetFormat = x.Template.Definition.TargetFormat
+        }))).RequireAuthorization(Policies.Viewer);
+        app.MapGet("/api/mapping/templates/{key}", (string key) =>
+        {
+            var hit = BuiltInTemplates.All.FirstOrDefault(x => x.Template.Key == key);
+            if (hit.Template is null) return Results.NotFound();
+            var def = MappingDef.FromJson(hit.Template.Definition.ToJson());
+            def.SourceSample = hit.Sample;
+            return Results.Ok(new { hit.Template.Name, hit.Template.Description, definition = def });
+        }).RequireAuthorization(Policies.Viewer);
+
         var g = app.MapGroup("/api/mappings").RequireAuthorization(Policies.Viewer);
 
         g.MapGet("", async (HttpContext http, MappingRepo repo) =>
@@ -233,6 +246,27 @@ public static class MappingEndpoints
         g.MapPost("/ops/add-many", (OpsRequest req) => Ops(req, () => MappingOps.AddMany(req.Definition, (req.Pairs ?? []).Select(p => (p.Source, p.Target, p.Steps))))).RequireAuthorization(Policies.Editor);
         g.MapPost("/ops/update", (OpsRequest req) => Ops(req, () => MappingOps.Update(req.Definition, req.Id ?? "", req.Link ?? throw new ArgumentException("Nothing to update.")))).RequireAuthorization(Policies.Editor);
         g.MapPost("/ops/remove", (OpsRequest req) => Ops(req, () => MappingOps.Remove(req.Definition, req.Id ?? ""))).RequireAuthorization(Policies.Editor);
+
+        // ---- EDIFACT checker ----
+        app.MapPost("/api/edifact/check", (X12CheckRequest req) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.Text)) return Results.BadRequest(new { error = "Paste an EDIFACT file." });
+            if (req.Text.Length > MaxInput) return Results.BadRequest(new { error = "File is too large for the checker (8 MB max)." });
+            try
+            {
+                var ics = Engine.Formats.Edifact.EdifactParser.Parse(req.Text);
+                var all = ics.Select(ic => (ic, issues: Engine.Formats.Edifact.EdifactParser.Validate(ic))).ToList();
+                var n = 0;
+                return Results.Ok(new
+                {
+                    interchanges = ics.Count, valid = all.All(a => a.issues.Count == 0),
+                    messages = ics.SelectMany(i => i.Messages.Select(m => new { reference = m.Reference, type = m.Type, segments = m.Body.Count + 2 })),
+                    plain = all.SelectMany(a => a.issues),
+                    ack = req.AckKind == "CONTRL" ? string.Join("\n", all.Select(a => Engine.Formats.Edifact.EdifactParser.BuildContrl(a.ic, a.issues, (++n).ToString()))) : null
+                });
+            }
+            catch (Engine.Formats.Edifact.EdifactException ex) { return Results.Ok(new { valid = false, interchanges = 0, plain = new[] { ex.Message }, error = ex.Message }); }
+        }).RequireAuthorization(Policies.Viewer);
 
         // ---- X12 checker for support staff ----
         app.MapPost("/api/x12/check", (X12CheckRequest req) =>

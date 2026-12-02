@@ -1,7 +1,7 @@
 import type { FormatOptions, MappingCatalog, MappingDef } from '../api'
 import { Field } from '../ui'
 
-const LABELS: Record<string, string> = { x12: 'EDI (X12)', json: 'JSON', csv: 'CSV / Excel export', xml: 'XML', hl7: 'HL7 v2', xlsx: 'Excel (.xlsx), reading only' }
+const LABELS: Record<string, string> = { x12: 'EDI (X12)', json: 'JSON', csv: 'CSV / Excel export', xml: 'XML', hl7: 'HL7 v2', xlsx: 'Excel (.xlsx), reading only', edifact: 'EDIFACT' }
 
 function Options({ side, format, o, set, catalog }: { side: 'source' | 'target'; format: string; o: FormatOptions; set: (p: Partial<FormatOptions>) => void; catalog: MappingCatalog }) {
   if (format === 'xlsx') return (

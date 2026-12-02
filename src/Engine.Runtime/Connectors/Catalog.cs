@@ -66,9 +66,10 @@ public static class ConnectorCatalog
             new("key", "Message key (destination)", "text", false, "{{messageId}}"),
             new("username", "SASL username", "text"), new("password", "SASL password", "password")
         ]),
-        new("db", "Database (PostgreSQL)", "both", "Poll rows with a query or run a statement per message.",
+        new("db", "Database", "both", "Poll rows with a query or run a statement per message. PostgreSQL and Microsoft SQL Server.",
         [
-            new("connectionString", "Connection string", "password", true),
+            new("dbType", "Database product", "select", false, "postgres", null, ["postgres", "sqlserver"]),
+            new("connectionString", "Connection string", "password", true, null, "PostgreSQL: Host=..;Database=..;Username=..;Password=..   SQL Server: Server=..;Database=..;User Id=..;Password=..;Encrypt=True"),
             new("query", "Query (source)", "textarea", false, null, "SELECT id, ... FROM table WHERE processed = false"),
             new("updateStatement", "After-read statement (source)", "textarea", false, null, "UPDATE table SET processed = true WHERE id = @id"),
             new("statement", "Statement (destination)", "textarea", false, null, "INSERT INTO t(payload) VALUES (@msg). Also @messageId, @channel, @map_<key>, @source_<key>"),
@@ -104,6 +105,23 @@ public static class ConnectorCatalog
             new("subject", "Subject", "text", false, "NexBridge message {{messageId}}"),
             new("body", "Body", "textarea", false, null, "Empty = the message itself. {{content}} inserts it."),
             new("attachAs", "Attach as file name", "text", false, null, "For example {{messageId}}.edi")
+        ]),
+        new("soap", "SOAP web service", "destination", "Calls a SOAP service. Plain XML is wrapped in an envelope for you; a SOAP fault makes the delivery retry.",
+        [
+            new("url", "Service address *", "text", true), new("soapAction", "SOAP action", "text"),
+            new("soapVersion", "SOAP version", "select", false, "1.1", null, ["1.1", "1.2"]),
+            new("authType", "Authentication", "select", false, "none", null, ["none", "basic", "bearer"]),
+            new("username", "Username", "text"), new("password", "Password", "password"), new("token", "Bearer token", "password"),
+            new("headers", "Extra headers", "textarea", false, null, "One per line: Name: value"), new("timeoutSeconds", "Timeout (seconds)", "number", false, "60")
+        ]),
+        new("fhir", "FHIR server", "destination", "Sends FHIR resources (JSON) to a FHIR server: create, update by id, or a transaction Bundle. The server's error text is shown when it refuses.",
+        [
+            new("baseUrl", "Server address *", "text", true, null, "For example https://fhir.example.com/r4"),
+            new("update", "Update when the resource has an id", "select", false, "true", null, ["true", "false"]),
+            new("authType", "Authentication", "select", false, "none", null, ["none", "basic", "bearer", "apikey"]),
+            new("username", "Username", "text"), new("password", "Password", "password"), new("token", "Bearer token", "password"),
+            new("apiKeyHeader", "API key header name", "text", false, "X-Api-Key"), new("apiKey", "API key", "password"),
+            new("headers", "Extra headers", "textarea", false, null, "One per line: Name: value"), new("timeoutSeconds", "Timeout (seconds)", "number", false, "60")
         ]),
         new("dicom", "DICOM (images)", "both", "Receive images (Storage SCP) or send them (C-STORE).",
         [

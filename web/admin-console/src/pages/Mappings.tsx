@@ -15,7 +15,7 @@ export function Mappings() {
   const { data, error, loading } = useAsync(() => api<MappingSummary[]>('/api/mappings'), [], 8000)
   const [tab, setTab] = useState('all')
   const [filters, setFilters] = useState(true)
-  const all = data ?? []
+  const all = useMemo(() => [...(data ?? [])].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))), [data])
   const count = (s: string) => all.filter(m => m.status === s).length
   const rows = tab === 'all' ? all : all.filter(m => m.status === tab)
   const formats = ['x12', 'csv', 'json', 'xml', 'hl7', 'xlsx']

@@ -4,6 +4,7 @@ import {
   api, emptyMapping, type FieldNode, type Link, type MappingCatalog, type MappingDef, type MappingSummary,
 } from '../api'
 import { useAuth } from '../auth'
+import { toast } from '../components/Toast'
 import { Badge, ErrorText, Field, Modal, fmt, useAsync } from '../ui'
 import { LinkEditor } from '../studio/LinkEditor'
 import { Lookups, Setup } from '../studio/Setup'
@@ -28,6 +29,7 @@ export function MappingStudio() {
   const nav = useNavigate()
   const { can } = useAuth()
   const catalog = useAsync(() => api<MappingCatalog>('/api/mapping/catalog'), [])
+  const templates = useAsync(() => (isNew ? api<{ key: string; name: string; description: string; sourceFormat: string; targetFormat: string }[]>('/api/mapping/templates') : Promise.resolve([])), [isNew])
 
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -87,6 +89,20 @@ export function MappingStudio() {
       if (d.sourceSample) setTab('map')
     }).catch(e => setError(e.message))
   }, [id, isNew, readSamples])
+
+  async function applyTemplate(key: string) {
+    setError(null)
+    try {
+      const tpl = await api<{ name: string; description: string; definition: MappingDef }>(`/api/mapping/templates/${key}`)
+      const d = { ...emptyMapping(), ...tpl.definition, source: { ...emptyMapping().source, ...tpl.definition.source }, target: { ...emptyMapping().target, ...tpl.definition.target } }
+      setName(tpl.name); setDescription(tpl.description); setDefState(d); setDirty(true)
+      const r = await api<{ links: Link[] }>('/api/mappings/ops/links', { body: { definition: stripSamples(d) } })
+      setLinks(r.links)
+      await readSamples(d)
+      setTab('map')
+      toast.info('Template loaded. Change what you need, try it on the Test tab, then save.')
+    } catch (e) { setError((e as Error).message) }
+  }
 
   // ---------- operations on lines ----------
   async function ops(kind: string, body: object): Promise<OpsResult | undefined> {
@@ -219,6 +235,19 @@ export function MappingStudio() {
 
       {tab === 'setup' && (
         <>
+          {isNew && (templates.data?.length ?? 0) > 0 && (
+            <div className="card stack" style={{ marginBottom: 12 }}>
+              <strong>Start from a ready-made mapping</strong>
+              <div className="grid2">
+                {templates.data!.map(x => (
+                  <button key={x.key} className="tpl" onClick={() => applyTemplate(x.key)}>
+                    <span><strong>{x.name}</strong><span className="small muted" style={{ display: 'block', fontWeight: 400 }}>{x.description}</span></span>
+                  </button>
+                ))}
+              </div>
+              <span className="small muted">Or build your own below.</span>
+            </div>
+          )}
           <div className="card stack" style={{ marginBottom: 12 }}>
             <div className="grid2">
               <Field label="Mapping name *"><input value={name} onChange={e => { setName(e.target.value); setDirty(true) }} maxLength={100} /></Field>

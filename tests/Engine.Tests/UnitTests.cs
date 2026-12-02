@@ -179,3 +179,75 @@ public class CoreTests
         Assert.Empty(ok.Validate());
     }
 }
+
+public class Hl7HelperTests
+{
+    private const string Adt = "MSH|^~\\&|LAB|FAC|EHR|HOSP|20260101||ADT^A01|C1|P|2.5\rPID|1||123^^^MRN~456||Smith^John^Q||19800203|M\rOBX|1|ST|A||x\rOBX|2|ST|B||y\rOBX|3|ST|C||z";
+
+    [Fact]
+    public void Reads_fields_components_repetitions_and_repeated_segments()
+    {
+        var h = Hl7Message.Parse(Adt);
+        Assert.Equal("Smith", h.Get("PID.5.1"));
+        Assert.Equal("John", h.Get("PID.5.2"));
+        Assert.Equal("123", h.Get("PID.3.1"));
+        Assert.Equal("456", h.Get("PID.3[1]"));
+        Assert.Equal("ADT", h.Get("MSH.9.1"));
+        Assert.Equal("|", h.Get("MSH.1"));
+        Assert.Equal("y", h.Get("OBX[1].5"));
+        Assert.Equal(3, h.Count("OBX"));
+        Assert.Equal("", h.Get("PID.99"));
+        Assert.Equal("", h.Get("ZZZ.1"));
+    }
+
+    [Fact]
+    public void Changes_values_and_rebuilds_the_message()
+    {
+        var h = Hl7Message.Parse(Adt);
+        h.Set("PID.5.1", "Jones");
+        h.Set("PID.19", "999-99-9999");
+        h.Set("OBX[2].5", "changed");
+        h.Set("NTE.3", "note");          // segment is created
+        h.Remove("OBX", 0);
+        var text = h.ToText();
+        Assert.Contains("PID|1||123^^^MRN~456||Jones^John^Q||19800203|M", text);
+        Assert.Contains("999-99-9999", text);
+        Assert.Contains("OBX|3|ST|C||changed", text);
+        Assert.DoesNotContain("OBX|1|ST|A", text);
+        Assert.Contains("NTE|||note", text);
+        Assert.StartsWith("MSH|^~\\&|LAB|FAC|EHR|HOSP|20260101||ADT^A01|C1|P|2.5", text);
+        Assert.Throws<ArgumentException>(() => h.Set("MSH.1", "x"));
+        Assert.Throws<ArgumentException>(() => Hl7Message.Parse("hello"));
+    }
+
+    [Fact]
+    public async Task Scripts_can_use_the_helper()
+    {
+        var runner = new ScriptRunner(new EngineOptions(), NullLogger<ScriptRunner>.Instance);
+        var ctx = new ScriptContext { Msg = Adt };
+        var outText = await runner.TransformAsync(new ScriptConfig { Language = "javascript", Code = "var h = Hl7.parse(msg); h.set('PID.5.1', h.get('PID.5.1').toUpperCase()); return h.toString();" }, ctx, default);
+        Assert.Contains("SMITH^John^Q", outText);
+    }
+
+    [Fact]
+    public async Task Mirth_xml_style_code_is_converted_and_runs()
+    {
+        const string mirth = "msg['PID']['PID.5']['PID.5.1'] = msg['PID']['PID.5']['PID.5.1'].toString().toUpperCase();\ndelete msg['OBX'][0];\nchannelMap.put('n', msg['OBX'].length());";
+        var conv = E4xConverter.Convert(mirth);
+        Assert.True(conv.Complete, string.Join(",", conv.Left));
+        Assert.Contains("h.set('PID.5.1'", conv.Code);
+        var runner = new ScriptRunner(new EngineOptions(), NullLogger<ScriptRunner>.Instance);
+        var ctx = new ScriptContext { Msg = Adt };
+        var outText = await runner.TransformAsync(new ScriptConfig { Language = "javascript", Code = conv.Code }, ctx, default);
+        Assert.Contains("SMITH^John^Q", outText);
+        Assert.DoesNotContain("OBX|1|ST|A", outText);
+    }
+
+    [Fact]
+    public void Code_that_cannot_be_converted_is_left_alone_and_explained()
+    {
+        var conv = E4xConverter.Convert("var x = new XML('<a/>'); msg['PID']['PID.5']['PID.5.1'] = 'a';");
+        Assert.False(conv.Complete);
+        Assert.Contains(conv.Left, l => l.Contains("XML"));
+    }
+}

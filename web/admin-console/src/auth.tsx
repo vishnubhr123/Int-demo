@@ -30,7 +30,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try { setMe(await api<Me>('/api/auth/me')) } catch { logout() } finally { setLoading(false) }
   }, [logout])
 
-  useEffect(() => { hooks.unauthorized = logout; refresh() }, [logout, refresh])
+  useEffect(() => {
+    // returning from single sign-on: the token arrives in the address fragment
+    const m = location.hash.match(/sso=([^&]+)/)
+    if (m) { session.token = decodeURIComponent(m[1]); session.tenant = null; history.replaceState(null, '', location.pathname + location.search) }
+    hooks.unauthorized = logout; refresh()
+  }, [logout, refresh])
   useEffect(() => { hooks.passwordChange = () => setMe(m => (m ? { ...m, mustChangePassword: true } : m)) }, [])
 
   const login = useCallback(async (email: string, password: string) => {

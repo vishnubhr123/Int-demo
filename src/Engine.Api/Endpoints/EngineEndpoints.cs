@@ -11,6 +11,7 @@ namespace Engine.Api.Endpoints;
 
 public sealed record SaveChannelRequest(string Name, string? Description, ChannelConfig Config);
 public sealed record BulkIds(List<Guid>? Ids);
+public sealed record AccessRequest(List<AccessEntry>? Entries);
 public sealed record CodeTemplateRequest(string Name, string? Description, string Code, bool Enabled);
 public sealed record TestScriptRequest(string Language, string Kind, string Code, string Input, Dictionary<string, string>? SourceMap);
 
@@ -22,11 +23,31 @@ public static class EngineEndpoints
 
         var cg = app.MapGroup("/api/channels").RequireAuthorization(Policies.Viewer);
 
-        cg.MapGet("", async (HttpContext http, ChannelRepo repo, EngineManager engine) =>
-            Results.Ok((await repo.ListAsync(http.TenantId())).Select(r => ToDto(r, engine, includeConfig: false))));
+        cg.MapGet("", async (HttpContext http, ChannelRepo repo, EngineManager engine, ChannelAccessRepo access) =>
+        {
+            var d = await access.DeniedAsync(http);
+            return Results.Ok((await repo.ListAsync(http.TenantId())).Where(r => d.CanView(r.Id)).Select(r => ToDto(r, engine, includeConfig: false)));
+        });
 
-        cg.MapGet("/{id:guid}", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine) =>
-            await repo.GetAsync(http.TenantId(), id) is { } r ? Results.Ok(ToDto(r, engine, true)) : Results.NotFound());
+        cg.MapGet("/{id:guid}", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine, ChannelAccessRepo access) =>
+            (await access.DeniedAsync(http)).CanView(id) && await repo.GetAsync(http.TenantId(), id) is { } r ? Results.Ok(ToDto(r, engine, true)) : Results.NotFound());
+
+        cg.MapGet("/{id:guid}/access", async (Guid id, HttpContext http, ChannelAccessRepo access) =>
+        {
+            var entries = await access.ListAsync(http.TenantId(), id);
+            return Results.Ok(new { restricted = entries.Count > 0, entries });
+        }).RequireAuthorization(Policies.Admin);
+
+        cg.MapPut("/{id:guid}/access", async (Guid id, AccessRequest req, HttpContext http, ChannelRepo repo, ChannelAccessRepo access, UserRepo users, AuditRepo audit) =>
+        {
+            var tid = http.TenantId();
+            if (await repo.GetAsync(tid, id) is null) return Results.NotFound();
+            var known = (await users.ListAsync(tid)).Select(u => u.Id).ToHashSet();
+            var entries = (req.Entries ?? []).Where(e => known.Contains(e.UserId)).ToList();
+            await access.SetAsync(tid, id, entries);
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.access_changed", "channel", id.ToString(), new { people = entries.Count }, http.Ip());
+            return Results.Ok(new { restricted = entries.Count > 0, count = entries.Count });
+        }).RequireAuthorization(Policies.Admin);
 
         cg.MapPost("", async (SaveChannelRequest req, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit) =>
         {
@@ -44,9 +65,10 @@ public static class EngineEndpoints
             }
         }).RequireAuthorization(Policies.Editor);
 
-        cg.MapPut("/{id:guid}", async (Guid id, SaveChannelRequest req, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit) =>
+        cg.MapPut("/{id:guid}", async (Guid id, SaveChannelRequest req, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit, ChannelAccessRepo access) =>
         {
             var tid = http.TenantId();
+            if (await Guard(http, access, id) is { } denied) return denied;
             var existing = await repo.GetAsync(tid, id);
             if (existing is null) return Results.NotFound();
             SecretMasker.RestoreMasked(req.Config, existing.ParseConfig());
@@ -67,18 +89,20 @@ public static class EngineEndpoints
             return Results.Ok(new { channel = ToDto(row, engine, true), deployError });
         }).RequireAuthorization(Policies.Editor);
 
-        cg.MapDelete("/{id:guid}", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit) =>
+        cg.MapDelete("/{id:guid}", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit, ChannelAccessRepo access) =>
         {
             var tid = http.TenantId();
+            if (await Guard(http, access, id) is { } denied) return denied;
             await engine.UndeployAsync(id);
             if (!await repo.DeleteAsync(tid, id)) return Results.NotFound();
             await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.deleted", "channel", id.ToString(), null, http.Ip());
             return Results.NoContent();
         }).RequireAuthorization(Policies.Admin);
 
-        cg.MapPost("/{id:guid}/deploy", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit) =>
+        cg.MapPost("/{id:guid}/deploy", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit, ChannelAccessRepo access) =>
         {
             var tid = http.TenantId();
+            if (await Guard(http, access, id) is { } denied) return denied;
             var row = await repo.GetAsync(tid, id);
             if (row is null) return Results.NotFound();
             await repo.SetEnabledAsync(tid, id, true);   // first, so the background reconciler never sees a running channel marked off
@@ -92,9 +116,10 @@ public static class EngineEndpoints
             return Results.Ok(engine.StateOf(id));
         }).RequireAuthorization(Policies.Editor);
 
-        cg.MapPost("/{id:guid}/undeploy", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit) =>
+        cg.MapPost("/{id:guid}/undeploy", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit, ChannelAccessRepo access) =>
         {
             var tid = http.TenantId();
+            if (await Guard(http, access, id) is { } denied) return denied;
             if (await repo.GetAsync(tid, id) is null) return Results.NotFound();
             await engine.UndeployAsync(id);
             await repo.SetEnabledAsync(tid, id, false);
@@ -102,39 +127,40 @@ public static class EngineEndpoints
             return Results.Ok(engine.StateOf(id));
         }).RequireAuthorization(Policies.Editor);
 
-        cg.MapGet("/{id:guid}/versions", async (Guid id, HttpContext http, ChannelRepo repo) =>
-            Results.Ok((await repo.VersionsAsync(http.TenantId(), id)).Select(v =>
+        cg.MapGet("/{id:guid}/versions", async (Guid id, HttpContext http, ChannelRepo repo, ChannelAccessRepo access) =>
+            !(await access.DeniedAsync(http)).CanView(id) ? Results.NotFound() : Results.Ok((await repo.VersionsAsync(http.TenantId(), id)).Select(v =>
                 new { v.Revision, v.ChangedBy, v.ChangedAt, config = SecretMasker.MaskCopy(ChannelConfig.FromJson(v.Config)) })));
 
         // ---- messages ----
         var mg = app.MapGroup("/api/messages").RequireAuthorization(Policies.Viewer);
 
-        mg.MapGet("", async (HttpContext http, MessageRepo repo, Guid? channelId, string? status, string? q, DateTime? from, DateTime? to, int? limit, int? offset, string? sort, bool? desc) =>
+        mg.MapGet("", async (HttpContext http, MessageRepo repo, ChannelAccessRepo access, Guid? channelId, string? status, string? q, DateTime? from, DateTime? to, int? limit, int? offset, string? sort, bool? desc) =>
         {
             var (items, total) = await repo.SearchAsync(http.TenantId(), new MessageQuery
             {
                 ChannelId = channelId, Status = status, Text = q, From = from?.ToUniversalTime(), To = to?.ToUniversalTime(),
-                Limit = limit ?? 50, Offset = offset ?? 0, Sort = sort, Desc = desc ?? true
+                Limit = limit ?? 50, Offset = offset ?? 0, Sort = sort, Desc = desc ?? true, ExcludeChannels = (await access.DeniedAsync(http)).View
             });
             return Results.Ok(new { total, items });
         });
 
-        mg.MapGet("/counts", async (HttpContext http, MessageRepo repo, Guid? channelId) =>
+        mg.MapGet("/counts", async (HttpContext http, MessageRepo repo, ChannelAccessRepo access, Guid? channelId) =>
         {
-            var c = await repo.StatusCountsAsync(http.TenantId(), channelId);
+            var c = await repo.StatusCountsAsync(http.TenantId(), channelId, (await access.DeniedAsync(http)).View);
             return Results.Ok(new { all = c.Values.Sum(), byStatus = c });
         });
 
-        mg.MapPost("/bulk-reprocess", async (BulkIds req, HttpContext http, MessageRepo repo, EngineManager engine, AuditRepo audit, CancellationToken ct) =>
+        mg.MapPost("/bulk-reprocess", async (BulkIds req, HttpContext http, MessageRepo repo, EngineManager engine, AuditRepo audit, ChannelAccessRepo access, CancellationToken ct) =>
         {
             var tid = http.TenantId();
+            var denied = await access.DeniedAsync(http);
             var ids = (req.Ids ?? []).Distinct().Take(100).ToList();
             if (ids.Count == 0) return Results.BadRequest(new { error = "Select at least one message." });
             var done = 0; var skipped = new List<string>();
             foreach (var id in ids)
             {
                 var (m, content, _) = await repo.GetAsync(tid, id, ct);
-                if (m is null) { skipped.Add($"{id.ToString()[..8]}: not found"); continue; }
+                if (m is null || !denied.CanEdit(m.ChannelId)) { skipped.Add($"{id.ToString()[..8]}: not found"); continue; }
                 var rt = engine.Get(m.ChannelId);
                 if (rt is null) { skipped.Add($"{id.ToString()[..8]}: channel {m.ChannelName} is not running"); continue; }
                 var src = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(m.SourceMap) ?? new();
@@ -145,11 +171,11 @@ public static class EngineEndpoints
             return Results.Ok(new { done, skipped });
         }).RequireAuthorization(Policies.Editor);
 
-        mg.MapGet("/{id:guid}", async (Guid id, HttpContext http, MessageRepo repo, AuditRepo audit) =>
+        mg.MapGet("/{id:guid}", async (Guid id, HttpContext http, MessageRepo repo, AuditRepo audit, ChannelAccessRepo access) =>
         {
             var tid = http.TenantId();
             var (m, content, dests) = await repo.GetAsync(tid, id);
-            if (m is null) return Results.NotFound();
+            if (m is null || !(await access.DeniedAsync(http)).CanView(m.ChannelId)) return Results.NotFound();
             await audit.WriteAsync(tid, http.UserId(), http.Email(), "message.viewed", "message", id.ToString(), null, http.Ip());
             return Results.Ok(new
             {
@@ -162,11 +188,11 @@ public static class EngineEndpoints
             });
         });
 
-        mg.MapPost("/{id:guid}/reprocess", async (Guid id, HttpContext http, MessageRepo repo, EngineManager engine, AuditRepo audit, CancellationToken ct) =>
+        mg.MapPost("/{id:guid}/reprocess", async (Guid id, HttpContext http, MessageRepo repo, EngineManager engine, AuditRepo audit, ChannelAccessRepo access, CancellationToken ct) =>
         {
             var tid = http.TenantId();
             var (m, content, _) = await repo.GetAsync(tid, id);
-            if (m is null) return Results.NotFound();
+            if (m is null || !(await access.DeniedAsync(http)).CanEdit(m.ChannelId)) return Results.NotFound();
             var rt = engine.Get(m.ChannelId);
             if (rt is null) return Results.Conflict(new { error = "Channel is not deployed." });
             var src = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(m.SourceMap) ?? new();
@@ -175,21 +201,24 @@ public static class EngineEndpoints
             return Results.Ok(res);
         }).RequireAuthorization(Policies.Editor);
 
-        mg.MapPost("/{id:guid}/destinations/{destId:guid}/resend", async (Guid id, Guid destId, HttpContext http, MessageRepo repo, AuditRepo audit) =>
+        mg.MapPost("/{id:guid}/destinations/{destId:guid}/resend", async (Guid id, Guid destId, HttpContext http, MessageRepo repo, AuditRepo audit, ChannelAccessRepo access) =>
         {
             var tid = http.TenantId();
+            var (mm, _, _) = await repo.GetAsync(tid, id);
+            if (mm is null || !(await access.DeniedAsync(http)).CanEdit(mm.ChannelId)) return Results.NotFound();
             if (!await repo.RequeueDestinationAsync(tid, id, destId)) return Results.NotFound();
             await audit.WriteAsync(tid, http.UserId(), http.Email(), "message.resent", "message", id.ToString(), new { destId }, http.Ip());
             return Results.Accepted();
         }).RequireAuthorization(Policies.Editor);
 
         // ---- dashboard ----
-        app.MapGet("/api/dashboard", async (HttpContext http, ChannelRepo channels, MessageRepo messages, EngineManager engine, int? hours) =>
+        app.MapGet("/api/dashboard", async (HttpContext http, ChannelRepo channels, MessageRepo messages, EngineManager engine, ChannelAccessRepo access, int? hours) =>
         {
             var tid = http.TenantId();
+            var denied = await access.DeniedAsync(http);
             var since = DateTime.UtcNow.AddHours(-Math.Clamp(hours ?? 24, 1, 720));
             var counts = await messages.CountsAsync(tid, since);
-            var rows = await channels.ListAsync(tid);
+            var rows = (await channels.ListAsync(tid)).Where(r => denied.CanView(r.Id)).ToList();
             var list = rows.Select(r =>
             {
                 long Of(string s) => counts.GetValueOrDefault((r.Id, s));
@@ -289,6 +318,15 @@ public static class EngineEndpoints
             return Results.Ok(row);
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation) { return Results.Conflict(new { error = "A library entry with this name already exists." }); }
+    }
+
+    /// <summary>404 when the user may not see the channel, 403 when they may see it but not change it.</summary>
+    private static async Task<IResult?> Guard(HttpContext http, ChannelAccessRepo access, Guid channelId)
+    {
+        var d = await access.DeniedAsync(http);
+        if (!d.CanView(channelId)) return Results.NotFound();
+        if (!d.CanEdit(channelId)) return Results.Json(new { error = "You can view this channel but not change it. Ask an administrator for edit access." }, statusCode: 403);
+        return null;
     }
 
     private const string CSharpNotAllowed = "C# scripts run inside the server process, so only platform administrators can create or test them. Use JavaScript, which is sandboxed.";

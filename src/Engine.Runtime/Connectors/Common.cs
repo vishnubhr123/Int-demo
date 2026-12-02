@@ -111,11 +111,13 @@ public static class ConnectorFactory
         "db" or "postgres" => new DbDestination(c),
         "channel" => new ChannelDestination(c),
         "smtp" or "email" => new SmtpDestination(c),
+        "soap" => new SoapDestination(c),
+        "fhir" => new FhirDestination(c),
         "s3" => new S3Destination(c),
         "dicom" => new DicomDestination(c),
         _ => throw new ArgumentException($"Unknown destination connector type '{c.Config.Type}'.")
     };
 
     public static readonly string[] SourceTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "api", "s3", "dicom"];
-    public static readonly string[] DestinationTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "channel", "smtp", "s3", "dicom"];
+    public static readonly string[] DestinationTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "channel", "smtp", "s3", "dicom", "soap", "fhir"];
 }

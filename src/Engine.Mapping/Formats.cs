@@ -10,7 +10,7 @@ public sealed class FormatException2(string message) : Exception(message);
 
 public static class FormatIO
 {
-    public static readonly string[] Supported = ["x12", "json", "csv", "xml", "hl7", "xlsx"];
+    public static readonly string[] Supported = ["x12", "json", "csv", "xml", "hl7", "xlsx", "edifact"];
 
     // ================= parse: text -> documents =================
 
@@ -43,6 +43,8 @@ public static class FormatIO
                     }
                 case "hl7":
                     return ParseHl7(text);
+                case "edifact":
+                    return Engine.Formats.Edifact.EdifactParser.Parse(text).SelectMany(ic => Engine.Formats.Edifact.EdifactParser.Documents(ic)).Cast<JsonNode>().ToList();
                 case "xlsx":
                     {
                         var rows = ParseXlsx(text, o);
@@ -55,6 +57,7 @@ public static class FormatIO
         catch (JsonException ex) { throw new FormatException2("The JSON could not be read: " + ex.Message); }
         catch (System.Xml.XmlException ex) { throw new FormatException2("The XML could not be read: " + ex.Message); }
         catch (X12ParseException ex) { throw new FormatException2(ex.Message); }
+        catch (Engine.Formats.Edifact.EdifactException ex) { throw new FormatException2(ex.Message); }
     }
 
     // ================= write: documents -> text =================
@@ -89,6 +92,11 @@ public static class FormatIO
                     }, schemas, nextControl);
                 }
             case "hl7": return string.Join("\r", docs.Select(WriteHl7));
+            case "edifact":
+                {
+                    var n = (int)(DateTime.UtcNow.Ticks % 99_999_999) + 1;
+                    return Engine.Formats.Edifact.EdifactParser.Write(docs.OfType<JsonObject>(), o.SenderId, o.ReceiverId, nextControl is null ? n.ToString() : nextControl().ToString(), null, o.NewLines);
+                }
             case "xlsx": throw new FormatException2("Excel files can be read but not written. Choose CSV as the output; it opens in Excel.");
             default: throw new FormatException2($"Unknown format '{format}'.");
         }

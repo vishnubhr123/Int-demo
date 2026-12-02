@@ -5,6 +5,7 @@ using Engine.Data;
 using Engine.Runtime.Ai;
 using Engine.Runtime.Engine;
 using Engine.Runtime.Migration;
+using Engine.Runtime.Scripting;
 using Npgsql;
 
 namespace Engine.Api.Endpoints;
@@ -22,9 +23,10 @@ public static class MoreEndpoints
     public static void Map(WebApplication app)
     {
         // ---------- run now ----------
-        app.MapPost("/api/channels/{id:guid}/run-now", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit) =>
+        app.MapPost("/api/channels/{id:guid}/run-now", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit, ChannelAccessRepo access) =>
         {
             var tid = http.TenantId();
+            if (!(await access.DeniedAsync(http)).CanEdit(id)) return Results.NotFound();
             if (await repo.GetAsync(tid, id) is null) return Results.NotFound();
             if (!engine.Trigger(id)) return Results.Conflict(new { error = "The channel is not running, or its source does not check for data on request (only file, SFTP, FTP, database, API and S3 sources do)." });
             await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.run_now", "channel", id.ToString(), null, http.Ip());
@@ -135,6 +137,32 @@ public static class MoreEndpoints
                 channels = results.Select(r => new { r.Name, r.Description, r.MirthId, r.Complete, r.Warnings, r.Unsupported, config = SecretMasker.MaskCopy(r.Config) }),
                 created
             });
+        }).RequireAuthorization(Policies.Editor);
+
+        // ---------- Mirth code templates ----------
+        app.MapPost("/api/import/mirth-code-templates", async (ImportRequest req, HttpContext http, CodeTemplateRepo repo, TemplateLibrary cache, ScriptRunner runner, AuditRepo audit) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.Xml) || req.Xml.Length > 20_000_000) return Results.BadRequest(new { error = "Upload a Mirth code template export (.xml)." });
+            List<ImportedTemplate> items;
+            try { items = MirthCodeTemplates.Import(req.Xml, runner); }
+            catch (FormatException ex) { return Results.BadRequest(new { error = ex.Message }); }
+            var tid = http.TenantId();
+            var created = 0;
+            if (req.Create)
+            {
+                var existing = (await repo.ListAsync(tid)).Select(x => x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var t in items)
+                {
+                    var n = t.Name; var i = 2;
+                    while (existing.Contains(n)) n = $"{t.Name} (imported {i++})";
+                    existing.Add(n);
+                    await repo.SaveAsync(tid, Guid.Empty, n, t.Description, t.Code, t.Enabled, http.Email());
+                    created++;
+                }
+                cache.Invalidate(tid);
+                await audit.WriteAsync(tid, http.UserId(), http.Email(), "library.imported", "code-template", "", new { created, from = "mirth" }, http.Ip());
+            }
+            return Results.Ok(new { templates = items.Select(t => new { t.Name, t.Description, t.Enabled, t.Warnings, lines = t.Code.Split('\n').Length }), created });
         }).RequireAuthorization(Policies.Editor);
 
         // ---------- AI ----------

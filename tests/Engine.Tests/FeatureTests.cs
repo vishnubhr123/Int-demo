@@ -122,11 +122,12 @@ public class MirthImporterTests
         Assert.Equal("Host=db.local;Port=5433;Database=orders;Username=u;Password=p", db.Settings["connectionString"]);
         Assert.Contains("@msg", db.Settings["statement"]);
         // the plain script is live, the E4X one is imported switched off, the filter that reads Mirth objects is off
-        Assert.False(r.Config.Transformer!.Enabled);
+        Assert.True(r.Config.Transformer!.Enabled);                       // E4X patterns were converted to the HL7 helper
         Assert.Contains("channelMap.put", r.Config.Transformer.Code);
+        Assert.Contains("h.set('PID.5.1'", r.Config.Transformer.Code);
         Assert.NotNull(r.Config.Filter);
         Assert.Contains(r.Unsupported, u => u.Contains("Web Service Sender") || u.Contains("WebServiceDispatcherProperties"));
-        Assert.Contains(r.Warnings, w => w.Contains("switched OFF"));
+        Assert.Contains(r.Warnings, w => w.Contains("converted automatically"));
         Assert.Null(r.Config.Preprocessor);   // "return message;" is a no-op
         Assert.False(r.Complete);
     }
@@ -766,4 +767,203 @@ public partial class ApiIntegrationTests
         var viewer = await NewTenantAsync("Viewer");
         Assert.Equal(HttpStatusCode.Forbidden, (await viewer.Http.PostAsJsonAsync("/api/messages/bulk-reprocess", new { ids })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await t.Http.PostAsJsonAsync("/api/messages/bulk-reprocess", new { ids = new Guid[0] })).StatusCode);
+    }
+    [Fact]
+    public async Task Channel_access_lists_hide_and_protect_restricted_channels()
+    {
+        var admin = await NewTenantAsync();
+        var e1 = await NewEditorIn(admin); var e2 = await NewEditorIn(admin);
+        async Task<Guid> IdOf(HttpClient c) => (await Body(await c.GetAsync("/api/auth/me"))).GetProperty("id").GetGuid();
+        var (id1, id2) = (await IdOf(e1), await IdOf(e2));
+
+        var chId = await CreateAndDeploy(admin, new
+        {
+            name = UniqueName("secret"),
+            config = new
+            {
+                source = new { type = "http", settings = new Dictionary<string, string> { ["apiKey"] = "k-acl" } },
+                destinations = new[] { new { name = "o", type = "file", settings = new Dictionary<string, string> { ["directory"] = "acl-out", ["fileName"] = "{{messageId}}.txt" } } }
+            }
+        });
+        var req = new HttpRequestMessage(HttpMethod.Post, $"/ingest/{chId}") { Content = new StringContent("payroll") };
+        req.Headers.Add("X-Api-Key", "k-acl");
+        var msgId = (await Body(await NewClient().SendAsync(req))).GetProperty("messageId").GetGuid();
+        await EventuallyV(async () => (await Body(await admin.Http.GetAsync($"/api/messages/counts?channelId={chId}"))).GetProperty("byStatus").TryGetProperty("SENT", out var s) && s.GetInt32() == 1 ? s : (JsonElement?)null);
+
+        // open to everyone until an access list exists
+        Assert.Equal(HttpStatusCode.OK, (await e2.GetAsync($"/api/channels/{chId}")).StatusCode);
+
+        // only e1 (edit) and e2 (view only) may see it
+        var set = await admin.Http.PutAsJsonAsync($"/api/channels/{chId}/access", new { entries = new[] { new { userId = id1, level = "edit" }, new { userId = id2, level = "view" } } });
+        Assert.Equal(HttpStatusCode.OK, set.StatusCode);
+        var e3 = await NewEditorIn(admin);
+        Assert.Equal(HttpStatusCode.NotFound, (await e3.GetAsync($"/api/channels/{chId}")).StatusCode);
+        Assert.DoesNotContain((await Body(await e3.GetAsync("/api/channels"))).EnumerateArray(), c => c.GetProperty("id").GetGuid() == chId);
+        Assert.Equal(0, (await Body(await e3.GetAsync($"/api/messages?channelId={chId}"))).GetProperty("total").GetInt32());
+        Assert.Equal(0, (await Body(await e3.GetAsync("/api/messages/counts"))).GetProperty("all").GetInt32());
+        Assert.Equal(HttpStatusCode.NotFound, (await e3.GetAsync($"/api/messages/{msgId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await e3.PostAsync($"/api/messages/{msgId}/reprocess", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await e3.PostAsync($"/api/channels/{chId}/undeploy", null)).StatusCode);
+        Assert.DoesNotContain((await Body(await e3.GetAsync("/api/dashboard"))).GetProperty("channels").EnumerateArray(), c => c.GetProperty("id").GetGuid() == chId);
+
+        // view-only: may read but not change or reprocess
+        Assert.Equal(HttpStatusCode.OK, (await e2.GetAsync($"/api/channels/{chId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await e2.GetAsync($"/api/messages/{msgId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await e2.PostAsync($"/api/channels/{chId}/undeploy", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await e2.PostAsync($"/api/messages/{msgId}/reprocess", null)).StatusCode);
+        Assert.Equal(0, (await Body(await e2.PostAsJsonAsync("/api/messages/bulk-reprocess", new { ids = new[] { msgId } }))).GetProperty("done").GetInt32());
+
+        // edit access: may run it again
+        Assert.Equal(HttpStatusCode.OK, (await e1.PostAsync($"/api/messages/{msgId}/reprocess", null)).StatusCode);
+        // editors cannot change who has access
+        Assert.Equal(HttpStatusCode.Forbidden, (await e1.PutAsJsonAsync($"/api/channels/{chId}/access", new { entries = Array.Empty<object>() })).StatusCode);
+
+        // administrators always see it; clearing the list opens it again
+        Assert.Equal(HttpStatusCode.OK, (await admin.Http.GetAsync($"/api/channels/{chId}")).StatusCode);
+        await admin.Http.PutAsJsonAsync($"/api/channels/{chId}/access", new { entries = Array.Empty<object>() });
+        Assert.Equal(HttpStatusCode.OK, (await e3.GetAsync($"/api/channels/{chId}")).StatusCode);
+    }
+    [Fact]
+    public async Task Soap_destination_wraps_the_body_sends_the_action_and_retries_on_fault()
+    {
+        var t = await NewTenantAsync();
+        using var srv = new HttpListener();
+        var port = FreePort();
+        srv.Prefixes.Add($"http://localhost:{port}/");
+        srv.Start();
+        var seen = new List<(string Action, string Body)>();
+        var fail = true;
+        var serve = Task.Run(async () =>
+        {
+            while (srv.IsListening)
+            {
+                HttpListenerContext c;
+                try { c = await srv.GetContextAsync(); } catch { break; }
+                using var sr = new StreamReader(c.Request.InputStream);
+                var body = await sr.ReadToEndAsync();
+                lock (seen) seen.Add((c.Request.Headers["SOAPAction"] ?? "", body));
+                var reply = fail
+                    ? "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><s:Fault><faultcode>s:Server</faultcode><faultstring>Order service is down</faultstring></s:Fault></s:Body></s:Envelope>"
+                    : "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><OkResponse/></s:Body></s:Envelope>";
+                var bytes = Encoding.UTF8.GetBytes(reply);
+                c.Response.StatusCode = fail ? 500 : 200; c.Response.ContentType = "text/xml";
+                await c.Response.OutputStream.WriteAsync(bytes); c.Response.Close();
+            }
+        });
+        var id = await CreateAndDeploy(t, new
+        {
+            name = UniqueName("soap"),
+            config = new
+            {
+                source = new { type = "http", settings = new Dictionary<string, string> { ["apiKey"] = "k-soap" } },
+                destinations = new[] { new { name = "svc", type = "soap", settings = new Dictionary<string, string> { ["url"] = $"http://localhost:{port}/orders", ["soapAction"] = "urn:CreateOrder" } } },
+                maxRetries = 3, retryBackoffSeconds = 1
+            }
+        });
+        var req = new HttpRequestMessage(HttpMethod.Post, $"/ingest/{id}") { Content = new StringContent("<CreateOrder><Id>7</Id></CreateOrder>") };
+        req.Headers.Add("X-Api-Key", "k-soap");
+        var mid = (await Body(await NewClient().SendAsync(req))).GetProperty("messageId").GetGuid();
+        await Eventually(async () => { lock (seen) return seen.Count >= 1 ? "ok" : null; }, 30);
+        Assert.Equal("\"urn:CreateOrder\"", seen[0].Action);
+        Assert.Contains("<soap:Body><CreateOrder><Id>7</Id></CreateOrder></soap:Body>", seen[0].Body);
+        var d1 = await Body(await t.Http.GetAsync($"/api/messages/{mid}"));
+        await EventuallyV(async () => { var d = await Body(await t.Http.GetAsync($"/api/messages/{mid}")); var e = d.GetProperty("destinations")[0].GetProperty("lastError").GetString(); return e is not null && e.Contains("Order service is down") ? d : (JsonElement?)null; }, 30);
+
+        fail = false;   // the service recovers; the retry succeeds
+        await EventuallyV(async () => { var d = await Body(await t.Http.GetAsync($"/api/messages/{mid}")); return d.GetProperty("message").GetProperty("status").GetString() == "SENT" ? d : (JsonElement?)null; }, 40);
+        srv.Stop(); await serve;
+        _ = d1;
+    }
+
+    [Fact]
+    public async Task Sql_server_destination_refuses_the_cloud_metadata_address()
+    {
+        var t = await NewTenantAsync();
+        var id = await CreateAndDeploy(t, new
+        {
+            name = UniqueName("mssql"),
+            config = new
+            {
+                source = new { type = "http", settings = new Dictionary<string, string> { ["apiKey"] = "k-ms" } },
+                destinations = new[] { new { name = "db", type = "db", settings = new Dictionary<string, string> { ["dbType"] = "sqlserver", ["connectionString"] = "Server=169.254.169.254,1433;Database=x;User Id=u;Password=p;Encrypt=True", ["statement"] = "insert into t(x) values (@msg)" } } },
+                maxRetries = 0, retryBackoffSeconds = 1
+            }
+        });
+        var req = new HttpRequestMessage(HttpMethod.Post, $"/ingest/{id}") { Content = new StringContent("x") };
+        req.Headers.Add("X-Api-Key", "k-ms");
+        var mid = (await Body(await NewClient().SendAsync(req))).GetProperty("messageId").GetGuid();
+        var d = await EventuallyV(async () => { var x = await Body(await t.Http.GetAsync($"/api/messages/{mid}")); return x.GetProperty("message").GetProperty("status").GetString() == "ERROR" ? x : (JsonElement?)null; }, 30);
+        Assert.Contains("blocked", d.GetProperty("destinations")[0].GetProperty("lastError").GetString());
+    }
+    [Fact]
+    public async Task Messages_are_archived_before_they_are_removed_and_nothing_is_lost_if_archiving_fails()
+    {
+        var t = await NewTenantAsync();
+        var id = await CreateAndDeploy(t, new
+        {
+            name = UniqueName("arch"),
+            config = new
+            {
+                source = new { type = "http", settings = new Dictionary<string, string> { ["apiKey"] = "k-arch" } },
+                destinations = new[] { new { name = "o", type = "file", settings = new Dictionary<string, string> { ["directory"] = "arch-out", ["fileName"] = "{{messageId}}.txt" } } }
+            }
+        });
+        foreach (var n in new[] { "one", "two", "three" })
+        {
+            var req = new HttpRequestMessage(HttpMethod.Post, $"/ingest/{id}") { Content = new StringContent("payload " + n) };
+            req.Headers.Add("X-Api-Key", "k-arch");
+            await NewClient().SendAsync(req);
+        }
+        await EventuallyV(async () => { var c = await Body(await t.Http.GetAsync($"/api/messages/counts?channelId={id}")); return c.GetProperty("byStatus").TryGetProperty("SENT", out var s) && s.GetInt32() == 3 ? c : (JsonElement?)null; });
+
+        var opts = f.Services.GetRequiredService<EngineOptions>();
+        var repo = f.Services.GetRequiredService<ArchiveRepo>();
+        var archiver = f.Services.GetRequiredService<MessageArchiver>();
+        var saved = opts.RetentionDays;
+        opts.RetentionDays = -1;   // everything counts as old
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => repo.ArchiveAndPruneAsync(-1, (_, _) => throw new InvalidOperationException("disk full"), t.TenantId));
+            Assert.Equal(3, (await Body(await t.Http.GetAsync($"/api/messages?channelId={id}"))).GetProperty("total").GetInt32());   // nothing was deleted
+
+            Assert.Equal(3, await archiver.RunAsync(t.TenantId));
+            Assert.Equal(0, (await Body(await t.Http.GetAsync($"/api/messages?channelId={id}"))).GetProperty("total").GetInt32());
+        }
+        finally { opts.RetentionDays = saved; }
+
+        var dir = TenantPath(t.TenantId, "archive");
+        var file = Directory.GetFiles(dir, "*.jsonl.gz").Single();
+        using var gz = new System.IO.Compression.GZipStream(File.OpenRead(file), System.IO.Compression.CompressionMode.Decompress);
+        var lines = (await new StreamReader(gz).ReadToEndAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, lines.Length);
+        var first = JsonDocument.Parse(lines[0]).RootElement;
+        Assert.StartsWith("payload ", first.GetProperty("content").GetProperty("raw").GetString());
+        Assert.Equal("SENT", first.GetProperty("destinations")[0].GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task Mirth_code_template_library_is_imported_and_unsafe_code_is_left_switched_off()
+    {
+        var t = await NewTenantAsync("Editor");
+        const string xml = """
+            <codeTemplateLibrary version="4.5.0"><name>Helpers</name><codeTemplates>
+              <codeTemplate version="4.5.0"><name>padZero</name><properties class="x"><type>FUNCTION</type><code>function padZero(n, w) { var s = String(n); while (s.length &lt; w) s = '0' + s; return s; }</code></properties></codeTemplate>
+              <codeTemplate version="4.5.0"><name>readFile</name><properties class="x"><type>FUNCTION</type><code>function readFile(p) { return new Packages.java.io.File(p).length(); }</code></properties></codeTemplate>
+              <codeTemplate version="4.5.0"><name>firstName</name><properties class="x"><type>FUNCTION</type><code>function firstName() { return msg['PID']['PID.5']['PID.5.2'].toString(); }</code></properties></codeTemplate>
+              <codeTemplate version="4.5.0"><name>empty</name><properties class="x"><type>FUNCTION</type><code></code></properties></codeTemplate>
+            </codeTemplates></codeTemplateLibrary>
+            """;
+        var dry = await Post(t.Http, "/api/import/mirth-code-templates", new { xml, create = false });
+        Assert.Equal(3, dry.GetProperty("templates").GetArrayLength());     // the empty one is skipped
+        var byName = dry.GetProperty("templates").EnumerateArray().ToDictionary(x => x.GetProperty("name").GetString()!);
+        Assert.True(byName["padZero"].GetProperty("enabled").GetBoolean());
+        Assert.False(byName["readFile"].GetProperty("enabled").GetBoolean());
+        Assert.Contains("Mirth or Java", byName["readFile"].GetProperty("warnings")[0].GetString());
+        Assert.Empty((await Body(await t.Http.GetAsync("/api/code-library"))).EnumerateArray());   // dry run saved nothing
+
+        var made = await Post(t.Http, "/api/import/mirth-code-templates", new { xml, create = true });
+        Assert.Equal(3, made.GetProperty("created").GetInt32());
+        var run = await Post(t.Http, "/api/scripts/test", new { language = "javascript", kind = "transform", code = "return padZero(7, 3);", input = "x" });
+        Assert.Equal("007", run.GetProperty("output").GetString());
+        Assert.Equal(HttpStatusCode.BadRequest, (await t.Http.PostAsJsonAsync("/api/import/mirth-code-templates", new { xml = "<channel/>", create = false })).StatusCode);
     }}

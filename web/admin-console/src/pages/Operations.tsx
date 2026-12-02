@@ -173,25 +173,43 @@ function AlertForm({ initial, kinds, onClose, onDone }: { initial: Partial<Rule>
 interface ImportChannel { name: string; description: string; complete: boolean; warnings: string[]; unsupported: string[]; config: { source: { type: string }; destinations: { name: string; type: string }[] } }
 interface ImportResponse { channels: ImportChannel[]; created: { name: string; created: boolean; reason?: string }[] }
 
+interface TemplateResult { templates: { name: string; description: string; enabled: boolean; warnings: string[]; lines: number }[]; created: number }
+
 export function ImportMirth() {
   const [xml, setXml] = useState('')
   const [res, setRes] = useState<ImportResponse | null>(null)
+  const [tpl, setTpl] = useState<TemplateResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // a code template library has no channels in it
+  const isTemplates = xml.includes('<codeTemplate') && !xml.includes('<sourceConnector')
   async function go(create: boolean) {
-    setError(null); setBusy(true)
-    try { setRes(await api<ImportResponse>('/api/import/mirth', { body: { xml, create } })) } catch (e) { setRes(null); setError((e as Error).message) } finally { setBusy(false) }
+    setError(null); setBusy(true); setRes(null); setTpl(null)
+    try {
+      if (isTemplates) { const r = await api<TemplateResult>('/api/import/mirth-code-templates', { body: { xml, create } }); setTpl(r); if (create) toast.success(`${r.created} code template(s) added to the Code library.`) }
+      else { const r = await api<ImportResponse>('/api/import/mirth', { body: { xml, create } }); setRes(r); if (create) toast.success(`${r.created.filter(c => c.created).length} channel(s) created, switched off.`) }
+    } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
   }
   return (
     <>
       <PageHead title="Import from Mirth Connect" />
-      <p className="muted">In Mirth, open <em>Channels</em>, select channels and choose <em>Export Channel</em> (or export a channel group). Upload the file here. First press <strong>Check</strong> to see what would be converted. Nothing is created until you press <strong>Create channels</strong>, and imported channels start switched off.</p>
+      <p className="muted">In Mirth, open <em>Channels</em>, select channels and choose <em>Export Channel</em> (or export a channel group). For shared functions use <em>Settings, Code Templates, Export Library</em>. Upload the file here. First press <strong>Check</strong> to see what would be converted. Nothing is created until you press <strong>Create</strong>, and imported channels start switched off.</p>
       <div className="card stack">
         <input type="file" accept=".xml,text/xml" onChange={e => { const f = e.target.files?.[0]; if (f) { const r = new FileReader(); r.onload = () => setXml(String(r.result ?? '')); r.readAsText(f) } }} />
-        <textarea className="code" rows={8} value={xml} onChange={e => setXml(e.target.value)} placeholder="…or paste the channel XML here" spellCheck={false} />
-        <div className="row"><button disabled={!xml || busy} onClick={() => go(false)}>Check</button><button className="primary" disabled={!xml || busy} onClick={() => go(true)}>Create channels</button></div>
+        <textarea className="code" rows={8} value={xml} onChange={e => setXml(e.target.value)} placeholder="…or paste the XML here" spellCheck={false} />
+        {xml && <div className="small muted">Detected: {isTemplates ? 'a code template library' : 'channel export'}</div>}
+        <div className="row"><button disabled={!xml || busy} onClick={() => go(false)}>Check</button><button className="primary" disabled={!xml || busy} onClick={() => go(true)}>Create {isTemplates ? 'code templates' : 'channels'}</button></div>
       </div>
       <ErrorText error={error} />
+      {tpl && (
+        <div className="card stack" style={{ marginTop: 12 }}>
+          <strong>{tpl.templates.length} code template(s) found</strong>
+          {tpl.templates.map((t, i) => (
+            <div key={i} className="row between"><span>{t.name} <span className="small muted">{t.lines} line(s)</span></span><Badge status={t.enabled ? 'ACTIVE' : 'DISABLED'} />
+              {t.warnings.map((w, k) => <div key={k} className="small notice" style={{ width: '100%' }}>{w}</div>)}</div>
+          ))}
+        </div>
+      )}
       {res?.channels.map((c, i) => (
         <div className="card stack" key={i} style={{ marginTop: 12 }}>
           <div className="row between"><strong>{c.name}</strong>{c.complete ? <Badge status="SENT" /> : c.unsupported.length ? <Badge status="ERROR" /> : <Badge status="QUEUED" />}</div>
@@ -204,7 +222,6 @@ export function ImportMirth() {
     </>
   )
 }
-
 // ====================== assistant ======================
 interface Answer { text: string; usedAi: boolean; sources: { title: string; snippet: string }[] }
 interface KbDoc { id: string; title: string; source: string; mine: boolean; preview: string }

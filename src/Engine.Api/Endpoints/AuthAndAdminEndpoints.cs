@@ -48,6 +48,21 @@ public static class AuthAndAdminEndpoints
             return Results.Ok(new { token, expiresAt = expires, user = ToMe(user, tenant) });
         }).AllowAnonymous().RequireRateLimiting("login");
 
+        // ---- single sign-on (OpenID Connect) ----
+        auth.MapGet("/sso/config", (SsoService sso) => Results.Ok(new { enabled = sso.Enabled, label = sso.Label })).AllowAnonymous();
+        auth.MapGet("/sso/start", async (SsoService sso, HttpContext http, CancellationToken ct) =>
+        {
+            if (!sso.Enabled) return Results.NotFound();
+            try { return Results.Redirect(await sso.StartAsync(http.Request, ct)); }
+            catch (Exception) { return Results.Redirect("/?sso_error=" + Uri.EscapeDataString("Single sign-on is not available right now.")); }
+        }).AllowAnonymous().RequireRateLimiting("login");
+        auth.MapGet("/sso/callback", async (SsoService sso, HttpContext http, string? code, string? state, string? error, CancellationToken ct) =>
+        {
+            if (!sso.Enabled) return Results.NotFound();
+            var r = await sso.CompleteAsync(http.Request, code, state, error, http.Ip(), ct);
+            return r.Token is not null ? Results.Redirect("/#sso=" + r.Token) : Results.Redirect("/?sso_error=" + Uri.EscapeDataString(r.Error ?? "Sign-in failed."));
+        }).AllowAnonymous().RequireRateLimiting("login");
+
         auth.MapGet("/me", async (HttpContext http, UserRepo users, TenantRepo tenants) =>
         {
             var u = await users.GetAsync(Guid.Parse(http.User.FindFirst("tid")!.Value), http.UserId());

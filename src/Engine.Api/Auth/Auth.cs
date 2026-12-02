@@ -48,6 +48,10 @@ public static class Policies
 
 public static class HttpContextExtensions
 {
+    /// <summary>Channels this user may not see or change because of per-channel access lists. Administrators are never restricted.</summary>
+    public static Task<DeniedChannels> DeniedAsync(this ChannelAccessRepo r, HttpContext h)
+        => r.DeniedAsync(h.TenantId(), h.UserId(), h.Role() is Roles.TenantAdmin or Roles.SuperAdmin);
+
     public static Guid UserId(this HttpContext h) => Guid.Parse(h.User.FindFirstValue("uid")!);
     public static string Email(this HttpContext h) => h.User.FindFirstValue("email") ?? "";
     public static string Role(this HttpContext h) => h.User.FindFirstValue("role") ?? "";

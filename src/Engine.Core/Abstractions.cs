@@ -20,6 +20,11 @@ public sealed class EngineOptions
     public int ScriptTimeoutSeconds { get; set; } = 10;
     public int MaxMessageBytes { get; set; } = 25 * 1024 * 1024;
     public int RetentionDays { get; set; } = 30;
+    /// <summary>Write messages to the archive before they are deleted after RetentionDays.</summary>
+    public bool ArchiveBeforePrune { get; set; } = true;
+    /// <summary>Set to archive to Amazon S3 instead of the local folder.</summary>
+    public string ArchiveBucket { get; set; } = "";
+    public string ArchiveRegion { get; set; } = "us-east-1";
     public int DispatcherBatchSize { get; set; } = 50;
     public int DispatcherParallelism { get; set; } = 8;
 }

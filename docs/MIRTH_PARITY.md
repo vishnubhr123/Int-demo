@@ -10,13 +10,13 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | Destination queue, retry, back-off, resend | Done | Persistent in PostgreSQL, survives restarts |
 | Message browser, search, reprocess, bulk reprocess | Done | Server-side paging and sort |
 | Channel dependencies, groups, tags | Not yet | Tabs and search replace groups for now |
-| Message pruning and archiving | Partly | Pruning by age; no separate archive store |
+| Message pruning and archiving | Done | Pruning by age; messages are archived first to a gzip file or S3 (S3 untested live) |
 | Attachments | Partly | Binary content as base64; no large-object store |
 | Code template libraries | Done | "Code library", shared JavaScript functions |
 | Global, channel and source maps | Done | `globalMap`, `channelMap`, `sourceMap` (`$g`, `$c`, `$s`) |
 | Channel history and rollback | Done | Every save keeps a version |
 | Import of Mirth channels | Partly | Connector settings convert; Mirth XML (E4X) scripts are imported switched off for a person to port |
-| Import of Mirth code templates | Not yet | |
+| Import of Mirth code templates | Done | `POST /api/import/mirth-code-templates`; E4X converted to the `Hl7` helper where possible |
 
 ## Connectors
 | Mirth connector | NexBridge |
@@ -25,12 +25,12 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | SFTP, FTP/FTPS | Done |
 | HTTP Listener / Sender | Done |
 | TCP / MLLP Listener and Sender | Done (HL7 ACK built in) |
-| Database Reader / Writer | Partly: PostgreSQL only |
+| Database Reader / Writer | Partly: PostgreSQL and SQL Server (no Oracle/MySQL) |
 | Channel Reader / Writer | Done ("Another channel") |
 | SMTP Sender | Done |
 | DICOM Listener / Sender | Done (store only, no query/retrieve) |
 | JavaScript Reader / Writer | Not yet (use scheduled API/DB sources and transformer scripts) |
-| Web Service (SOAP) | Not yet |
+| Web Service (SOAP) | Done (sender only) |
 | JMS | Not yet (Kafka instead) |
 | Document Writer (PDF) | Not yet |
 | Kafka, Amazon S3, REST API polling | Done (beyond Mirth 4.6 core) |
@@ -43,21 +43,21 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | EDI/X12 acknowledgments | Done |
 | JSON, XML, delimited text | Done |
 | Excel | Done (read) |
-| FHIR, CDA/HL7 v3 | Not yet |
-| NCPDP, EDIFACT | Not yet |
+| FHIR, CDA/HL7 v3 | Partly: FHIR destination and template; no CDA |
+| NCPDP, EDIFACT | Partly: EDIFACT done with CONTRL; no NCPDP |
 | DICOM | Done (as binary payload) |
 
 ## Administration
 | Mirth | NexBridge |
 |---|---|
 | Users and roles | Done: four roles, lockout, forced password change |
-| LDAP / SSO (commercial) | Not yet |
+| LDAP / SSO (commercial) | Partly: OIDC with PKCE, group to role; no LDAP; state kept in memory (single node) |
 | Multi-tenant isolation | Done (not in Mirth): row-level security |
 | Alerts | Done: errors, missing data, stuck queue, stopped channel; email and webhook |
 | Scheduler | Done: cron with time zones |
 | Audit log (commercial) | Done: append-only |
 | Clustering / HA (commercial) | Partly: API scales out; one worker for polling sources |
-| Role-based channel permissions (commercial) | Not yet (roles apply to everything in a tenant) |
+| Role-based channel permissions (commercial) | Done: optional per-channel access lists (view/edit) |
 | Dashboard and statistics | Done |
 | Data pruner | Done (by age) |
 | Server and channel backup | Not yet (use PostgreSQL backups; channels export through the API) |

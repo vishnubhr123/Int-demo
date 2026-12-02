@@ -7,6 +7,7 @@ using System.Text.Json;
 using Confluent.Kafka;
 using Engine.Core;
 using Microsoft.Extensions.Logging;
+using System.Data.Common;
 using Npgsql;
 
 namespace Engine.Runtime.Connectors;
@@ -344,13 +345,44 @@ public sealed class KafkaDestination : IDestinationConnector
     public ValueTask DisposeAsync() { _producer.Flush(TimeSpan.FromSeconds(5)); _producer.Dispose(); return ValueTask.CompletedTask; }
 }
 
-internal static class DbGuard
+/// <summary>Opens a connection for the chosen database product. PostgreSQL and Microsoft SQL Server are supported.</summary>
+internal static class Db
 {
-    public static async Task EnsureAsync(string connectionString, EngineOptions o, CancellationToken ct)
+    public static string Kind(ConnectorConfig cfg) => cfg.Get("dbType", "postgres").ToLowerInvariant() is "sqlserver" or "mssql" ? "sqlserver" : "postgres";
+
+    public static async Task<DbConnection> OpenAsync(ConnectorConfig cfg, EngineOptions o, CancellationToken ct)
     {
-        var b = new NpgsqlConnectionStringBuilder(connectionString);
-        foreach (var host in (b.Host ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            await NetworkGuard.EnsureAllowedAsync(host, o, ct);
+        var cs = cfg.Require("connectionString");
+        string[] hosts;
+        DbConnection conn;
+        if (Kind(cfg) == "sqlserver")
+        {
+            var b = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(cs);
+            // "tcp:server,1433" and "server\instance" both reduce to the host name
+            hosts = [b.DataSource.Replace("tcp:", "").Split(',')[0].Split('\\')[0]];
+            conn = new Microsoft.Data.SqlClient.SqlConnection(cs);
+        }
+        else
+        {
+            var b = new NpgsqlConnectionStringBuilder(cs);
+            hosts = (b.Host ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            conn = new NpgsqlConnection(cs);
+        }
+        try
+        {
+            foreach (var h in hosts) await NetworkGuard.EnsureAllowedAsync(h, o, ct);
+            await conn.OpenAsync(ct);
+            return conn;
+        }
+        catch { await conn.DisposeAsync(); throw; }
+    }
+
+    public static void AddParam(DbCommand cmd, string name, object? value)
+    {
+        var p = cmd.CreateParameter();
+        p.ParameterName = name;
+        p.Value = value ?? DBNull.Value;
+        cmd.Parameters.Add(p);
     }
 }
 
@@ -359,14 +391,12 @@ public sealed class DbSource(ConnectorContext ctx) : PollingSource(ctx)
     protected override async Task PollAsync(MessageSink sink, CancellationToken ct)
     {
         var cfg = Ctx.Config;
-        var cs = cfg.Require("connectionString");
-        await DbGuard.EnsureAsync(cs, Ctx.Options, ct);
-        await using var conn = new NpgsqlConnection(cs);
-        await conn.OpenAsync(ct);
+        await using var conn = await Db.OpenAsync(cfg, Ctx.Options, ct);
         var rows = new List<Dictionary<string, object?>>();
-        await using (var cmd = new NpgsqlCommand(cfg.Require("query"), conn) { CommandTimeout = 60 })
-        await using (var r = await cmd.ExecuteReaderAsync(ct))
+        await using (var cmd = conn.CreateCommand())
         {
+            cmd.CommandText = cfg.Require("query"); cmd.CommandTimeout = 60;
+            await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct) && rows.Count < 500)
             {
                 var row = new Dictionary<string, object?>();
@@ -377,11 +407,12 @@ public sealed class DbSource(ConnectorContext ctx) : PollingSource(ctx)
         var update = cfg.Get("updateStatement");
         foreach (var row in rows)
         {
-            var res = await sink(new InboundMessage(JsonSerializer.Serialize(row), new Dictionary<string, string> { ["source"] = "db" }), ct);
+            await sink(new InboundMessage(JsonSerializer.Serialize(row), new Dictionary<string, string> { ["source"] = "db" }), ct);
             if (string.IsNullOrWhiteSpace(update)) continue;
-            await using var up = new NpgsqlCommand(update, conn);
+            await using var up = conn.CreateCommand();
+            up.CommandText = update;
             foreach (var (k, v) in row)
-                if (update.Contains("@" + k, StringComparison.OrdinalIgnoreCase)) up.Parameters.AddWithValue(k, v ?? DBNull.Value);
+                if (update.Contains("@" + k, StringComparison.OrdinalIgnoreCase)) Db.AddParam(up, k, v);
             await up.ExecuteNonQueryAsync(ct);
         }
     }
@@ -392,13 +423,11 @@ public sealed class DbDestination(ConnectorContext ctx) : IDestinationConnector
     public async Task SendAsync(OutboundMessage m, CancellationToken ct)
     {
         var cfg = ctx.Config;
-        var cs = cfg.Require("connectionString");
         var sql = cfg.Require("statement");
-        await DbGuard.EnsureAsync(cs, ctx.Options, ct);
-        await using var conn = new NpgsqlConnection(cs);
-        await conn.OpenAsync(ct);
-        await using var cmd = new NpgsqlCommand(sql, conn) { CommandTimeout = 60 };
-        void Add(string name, object? v) { if (sql.Contains("@" + name, StringComparison.OrdinalIgnoreCase)) cmd.Parameters.AddWithValue(name, v ?? DBNull.Value); }
+        await using var conn = await Db.OpenAsync(cfg, ctx.Options, ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql; cmd.CommandTimeout = 60;
+        void Add(string name, object? v) { if (sql.Contains("@" + name, StringComparison.OrdinalIgnoreCase)) Db.AddParam(cmd, name, v); }
         Add("msg", m.Content);
         Add("messageId", m.MessageId);
         Add("channel", ctx.ChannelName);
@@ -410,6 +439,39 @@ public sealed class DbDestination(ConnectorContext ctx) : IDestinationConnector
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
 
+/// <summary>Calls a SOAP web service. A plain XML body is wrapped in an envelope; a complete envelope is sent as it is. A SOAP fault makes the delivery fail and retry.</summary>
+public sealed class SoapDestination : IDestinationConnector
+{
+    private readonly ConnectorContext _ctx;
+    private readonly HttpClient _http;
+    public SoapDestination(ConnectorContext ctx) { _ctx = ctx; _http = SafeHttp.Create(ctx.Options, ctx.Config.GetInt("timeoutSeconds", 60)); }
+
+    public async Task SendAsync(OutboundMessage m, CancellationToken ct)
+    {
+        var cfg = _ctx.Config;
+        var url = Templates.Render(cfg.Require("url"), m, _ctx.ChannelName);
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https")) throw new ArgumentException("The service address must be an http(s) URL.");
+        var v12 = cfg.Get("soapVersion", "1.1") == "1.2";
+        var ns = v12 ? "http://www.w3.org/2003/05/soap-envelope" : "http://schemas.xmlsoap.org/soap/envelope/";
+        var body = m.Content.TrimStart();
+        if (body.StartsWith("<?xml")) body = body[(body.IndexOf("?>") + 2)..].TrimStart();
+        var isEnvelope = System.Text.RegularExpressions.Regex.IsMatch(body, @"^<\s*(\w+:)?Envelope\b");
+        var xml = isEnvelope ? m.Content : $"<soap:Envelope xmlns:soap=\"{ns}\"><soap:Body>{body}</soap:Body></soap:Envelope>";
+        using var req = new HttpRequestMessage(HttpMethod.Post, uri) { Content = new StringContent(xml, Encoding.UTF8) };
+        var action = Templates.Render(cfg.Get("soapAction"), m, _ctx.ChannelName);
+        if (v12) req.Content.Headers.ContentType = MediaTypeHeaderValue.Parse("application/soap+xml; charset=utf-8" + (action.Length > 0 ? $"; action=\"{action}\"" : ""));
+        else { req.Content.Headers.ContentType = MediaTypeHeaderValue.Parse("text/xml; charset=utf-8"); req.Headers.TryAddWithoutValidation("SOAPAction", $"\"{action}\""); }
+        SafeHttp.Auth(req, cfg);
+        using var resp = await _http.SendAsync(req, ct);
+        var text = await resp.Content.ReadAsStringAsync(ct);
+        var fault = System.Text.RegularExpressions.Regex.Match(text, @"<(?:\w+:)?(?:faultstring|Text)[^>]*>(?<m>[^<]*)<");
+        if (System.Text.RegularExpressions.Regex.IsMatch(text, @"<(?:\w+:)?Fault\b"))
+            throw new HttpRequestException("The web service returned a SOAP fault: " + (fault.Success ? fault.Groups["m"].Value : "no details"));
+        if (!resp.IsSuccessStatusCode) throw new HttpRequestException($"HTTP {(int)resp.StatusCode} from the web service: {(text.Length > 300 ? text[..300] : text)}");
+    }
+
+    public ValueTask DisposeAsync() { _http.Dispose(); return ValueTask.CompletedTask; }
+}
 public sealed class ChannelDestination(ConnectorContext ctx) : IDestinationConnector
 {
     public async Task SendAsync(OutboundMessage m, CancellationToken ct)

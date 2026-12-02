@@ -105,7 +105,7 @@ public static class Steps
             case "toNumber": return TryNum(out var num) ? num : str.Length == 0 ? null : str;
             case "multiply": return TryNum(out var m1) ? m1 * Dec("by", 1) : str;
             case "add": return TryNum(out var a1) ? a1 + Dec("value", 0) : str;
-            case "round": return TryNum(out var r1) ? Math.Round(r1, I("places", 0), MidpointRounding.AwayFromZero) : str;
+            case "round": return TryNum(out var r1) ? Math.Round(r1, I("places", 0), MidpointRounding.AwayFromZero) / 1.0000000000000000000000000000m : str;
             case "negate": return TryNum(out var n2) ? -n2 : str;
             case "abs": return TryNum(out var n3) ? Math.Abs(n3) : str;
             case "digitsOnly": return new string(str.Where(char.IsDigit).ToArray());

@@ -112,12 +112,24 @@ public static class MappingEngine
         if (s == "$index") return ctx.Index.ToString();
         if (s == "$count") return ctx.Count.ToString();
         if (s.StartsWith("$count:")) return PathEval.Select(ctx, s[7..]).Count.ToString();
+        if (s.StartsWith("$sum:")) return SumOf(ctx, s[5..]).ToString(CultureInfo.InvariantCulture);
+        if (s.StartsWith("$sumproduct:"))
+        {
+            // $sumproduct:rows.qty|rows.price  = sum over the rows of qty * price
+            var parts = s[12..].Split('|');
+            var a = PathEval.Select(ctx, parts[0]).Select(PathEval.Scalar).Select(ToDec).ToList();
+            var b = parts.Length > 1 ? PathEval.Select(ctx, parts[1]).Select(PathEval.Scalar).Select(ToDec).ToList() : a.Select(_ => 1m).ToList();
+            return a.Zip(b, (x, y) => x * y).Sum().ToString(CultureInfo.InvariantCulture);
+        }
         if (s == "$uuid") return Guid.NewGuid().ToString();
         if (s == "$now") return sc.Now.ToString("yyyy-MM-ddTHH:mm:ss");
         if (s.StartsWith("$now:")) return sc.Now.ToString(s[5..], CultureInfo.InvariantCulture);
         if (s.StartsWith("$const:")) return s[7..];
         return PathEval.FirstScalar(ctx, s);
     }
+
+    private static decimal ToDec(string? s) => decimal.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : 0m;
+    private static decimal SumOf(Ctx ctx, string path) => PathEval.Select(ctx, path).Select(PathEval.Scalar).Select(ToDec).Sum();
 
     private static JsonNode? ToNode(object v) => v switch
     {

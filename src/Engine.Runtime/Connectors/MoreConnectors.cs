@@ -314,3 +314,47 @@ public sealed class DicomDestination(ConnectorContext ctx) : IDestinationConnect
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
+
+/// <summary>
+/// Sends FHIR resources to a FHIR server. A Bundle of type transaction or batch is posted to the base address;
+/// any other resource is created (POST) or, when it has an id, updated (PUT). Failures include the server's OperationOutcome text.
+/// </summary>
+public sealed class FhirDestination : IDestinationConnector
+{
+    private readonly ConnectorContext _ctx;
+    private readonly HttpClient _http;
+    public FhirDestination(ConnectorContext ctx) { _ctx = ctx; _http = SafeHttp.Create(ctx.Options, ctx.Config.GetInt("timeoutSeconds", 60)); }
+
+    public async Task SendAsync(OutboundMessage m, CancellationToken ct)
+    {
+        var cfg = _ctx.Config;
+        var baseUrl = Templates.Render(cfg.Require("baseUrl"), m, _ctx.ChannelName).TrimEnd('/');
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var b) || (b.Scheme != "http" && b.Scheme != "https")) throw new ArgumentException("The FHIR server address must be an http(s) URL.");
+        JsonNode? res;
+        try { res = JsonNode.Parse(m.Content); }
+        catch (JsonException) { throw new ArgumentException("The message is not valid JSON, so it cannot be sent as a FHIR resource."); }
+        var type = res?["resourceType"]?.ToString();
+        if (string.IsNullOrEmpty(type)) throw new ArgumentException("The message has no resourceType, so it is not a FHIR resource.");
+        var id = res?["id"]?.ToString();
+        var isBundleCall = type == "Bundle" && res?["type"]?.ToString() is "transaction" or "batch";
+        var (method, url) = isBundleCall ? (HttpMethod.Post, baseUrl) : !string.IsNullOrEmpty(id) && cfg.Get("update", "true") != "false" ? (HttpMethod.Put, $"{baseUrl}/{type}/{Uri.EscapeDataString(id)}") : (HttpMethod.Post, $"{baseUrl}/{type}");
+        using var req = new HttpRequestMessage(method, url) { Content = new StringContent(m.Content, Encoding.UTF8) };
+        req.Content.Headers.ContentType = MediaTypeHeaderValue.Parse("application/fhir+json; charset=utf-8");
+        req.Headers.Accept.ParseAdd("application/fhir+json");
+        SafeHttp.Auth(req, cfg);
+        using var resp = await _http.SendAsync(req, ct);
+        var text = await resp.Content.ReadAsStringAsync(ct);
+        if (resp.IsSuccessStatusCode) return;
+        string detail = text.Length > 300 ? text[..300] : text;
+        try
+        {
+            var outcome = JsonNode.Parse(text);
+            if (outcome?["resourceType"]?.ToString() == "OperationOutcome")
+                detail = string.Join("; ", (outcome["issue"] as JsonArray ?? []).Select(i => $"{i?["severity"]}: {i?["diagnostics"] ?? i?["details"]?["text"] ?? i?["code"]}"));
+        }
+        catch (JsonException) { }
+        throw new HttpRequestException($"The FHIR server answered HTTP {(int)resp.StatusCode}: {detail}");
+    }
+
+    public ValueTask DisposeAsync() { _http.Dispose(); return ValueTask.CompletedTask; }
+}

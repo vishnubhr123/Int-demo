@@ -310,3 +310,67 @@ public class MappingTests
         // Excel is not an output format
         Assert.Contains(new MappingDef { SourceFormat = "json", TargetFormat = "xlsx" }.Validate(), e => e.Contains("Excel"));
     }}
+
+public class TemplateTests
+{
+    private static int _c = 900;
+    private static MappingRunOptions Run => new() { NextControl = () => ++_c };
+
+    [Fact]
+    public void Every_template_is_valid_and_runs_on_its_own_sample()
+    {
+        foreach (var (tpl, sample) in BuiltInTemplates.All)
+        {
+            Assert.Empty(tpl.Definition.Validate());
+            var r = MappingEngine.Run(tpl.Definition, sample, Run);
+            Assert.False(string.IsNullOrWhiteSpace(r.Output), tpl.Key);
+            Assert.True(r.InputDocuments >= 1, tpl.Key);
+        }
+    }
+
+    private static string Out(string key)
+    {
+        var (tpl, sample) = BuiltInTemplates.All.First(x => x.Template.Key == key);
+        return MappingEngine.Run(tpl.Definition, sample, Run).Output;
+    }
+
+    [Fact]
+    public void Hl7_adt_becomes_a_fhir_patient()
+    {
+        var p = JsonNode.Parse(Out("hl7-adt-to-fhir-patient"))!;
+        Assert.Equal("Patient", p["resourceType"]!.ToString());
+        Assert.Equal("MRN12345", p["identifier"]![0]!["value"]!.ToString());
+        Assert.Equal("Smith", p["name"]![0]!["family"]!.ToString());
+        Assert.Equal("John", p["name"]![0]!["given"]![0]!.ToString());
+        Assert.Equal("Quincy", p["name"]![0]!["given"]![1]!.ToString());
+        Assert.Equal("male", p["gender"]!.ToString());
+        Assert.Equal("1980-02-03", p["birthDate"]!.ToString());
+        Assert.Equal("Dayton", p["address"]![0]!["city"]!.ToString());
+        Assert.Equal("45402", p["address"]![0]!["postalCode"]!.ToString());
+    }
+
+    [Fact]
+    public void Csv_lines_become_a_valid_810_with_a_calculated_total()
+    {
+        var edi = Out("csv-to-x12-810");
+        var ic = X12Parser.Parse(edi).Single();
+        var v = X12Validator.Validate(ic, X12Schemas.Default);
+        Assert.True(v.Issues.Count == 0, string.Join("\n", X12Ack.Describe(v)));
+        Assert.Equal("2550", ic.Groups[0].Transactions[0].Body.First(b => b.Id == "TDS").E(1));    // 2 x 10.00 + 1 x 5.50 = 25.50
+        Assert.Equal(2, ic.Groups[0].Transactions[0].Body.Count(b => b.Id == "IT1"));
+    }
+
+    [Fact]
+    public void Po_850_becomes_csv_rows_and_invoice_810_becomes_json()
+    {
+        var csv = Out("x12-850-to-csv").Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal("po_number,po_date,ship_to,line,sku,qty,unit,price", csv[0]);
+        Assert.Equal("PO-5001,2026-01-05,Care Center,1,A100,6,CA,12.50", csv[1]);
+        Assert.Equal(3, csv.Length);
+
+        var inv = JsonNode.Parse(Out("x12-810-to-json"))!;
+        Assert.Equal("INV-1001", inv["invoice"]!["number"]!.ToString());
+        Assert.Equal("25.5", inv["invoice"]!["total"]!.ToString());
+        Assert.Equal("Case", inv["lines"]![1]!["unit"]!.ToString());
+    }
+}

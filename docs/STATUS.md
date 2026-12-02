@@ -2,7 +2,7 @@
 
 All nine phases have working code. Honest limits are listed at the end.
 
-## Verified by automated tests (95 tests, plus a browser test)
+## Verified by automated tests (114 tests, plus a browser test)
 - Tenant isolation with PostgreSQL row-level security; login, lockout, forced password change, roles; audit log.
 - Channels: file, SFTP (against a real SFTP server), Kafka (real broker), HTTP in and out, MLLP, PostgreSQL, REST API polling, SMTP (against a fake mail server), DICOM (real C-STORE round trip), channel to channel.
 - Retries with back-off, resend, reprocess, message search, secret masking, path and network guards, script sandbox limits.
@@ -30,3 +30,9 @@ All nine phases have working code. Honest limits are listed at the end.
 - **HL7 v2** parsing and writing is generic (no per-message-type validation). No FHIR or CDA converters.
 - **Not built**: SSO/LDAP, high-availability clustering of sources (use one worker for file/SFTP/FTP/DB/MLLP), EDIFACT, SQL Server connector, Excel as an output format.
 - **Worker node**: `Engine.Worker` runs channels, scheduler and alerts without the web server; HTTP-source channels are only served by the API node.
+
+## Added in the latest round (tested)
+- HL7 helper (Hl7.parse) and E4X conversion, Mirth code-template import, SSO (OIDC, fake IdP test), per-channel access lists, SQL Server and SOAP connectors, FHIR destination, EDIFACT with CONTRL, message archive before pruning, mapping template gallery with sum functions.
+
+## Still not built
+- CDA, NCPDP, Oracle/MySQL, JMS, PDF writer, JavaScript Reader/Writer, server backup, S3 offload of large payloads, SSO state shared across nodes, live AWS tests (S3, Bedrock), Terraform, applying the Kubernetes manifest.
