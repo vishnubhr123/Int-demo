@@ -129,6 +129,8 @@ public static class ConnectorCatalog
             new("calledAE", "Called AE title (destination)", "text", false, "ANY-SCP"), new("callingAE", "Our AE title (destination)", "text", false, "NEXBRIDGE"),
             new("timeoutSeconds", "Timeout (seconds)", "number", false, "60")
         ]),
+        new("script", "Script (JavaScript Reader)", "source", "Runs a script on a schedule. Each value the script returns becomes a message (for example rows read with DatabaseConnectionFactory).",
+            [new("pollSeconds", "Run every (seconds)", "number", false, "60"), new("cron", "Or run at these times (schedule)", "text", false, null, "Five fields, for example 0 6 * * 1-5"), new("timezone", "Time zone", "text", false, "UTC")]),
         new("channel", "Channel Reader", "source", "Receives messages that other channels send to this one (by name, or with router.routeMessage).", []),
         new("script", "Script only", "destination", "Delivers nothing. The destination script does the work, for example routing to other channels.", []),
         new("channel", "Another channel", "destination", "Hands the message to another deployed channel of your tenant.",

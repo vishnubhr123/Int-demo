@@ -120,6 +120,6 @@ public static class ConnectorFactory
         _ => throw new ArgumentException($"Unknown destination connector type '{c.Config.Type}'.")
     };
 
-    public static readonly string[] SourceTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "api", "s3", "dicom", "channel"];
+    public static readonly string[] SourceTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "api", "s3", "dicom", "channel", "script"];
     public static readonly string[] DestinationTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "channel", "smtp", "s3", "dicom", "soap", "fhir", "script"];
 }

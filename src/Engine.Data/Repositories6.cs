@@ -105,3 +105,55 @@ public sealed class HealthRepo(Db db)
             """, new { minutes })).ToList();
     }
 }
+public sealed class ConfigValue
+{
+    public string Key { get; set; } = "";
+    public string Value { get; set; } = "";
+    public bool Secret { get; set; }
+    public string Description { get; set; } = "";
+    public string UpdatedBy { get; set; } = "";
+    public DateTime UpdatedAt { get; set; }
+}
+
+/// <summary>
+/// Per-tenant settings such as host names, folders and passwords that differ between test and production
+/// (Mirth configuration map). Channels use them as {{cfg.KEY}}; scripts read configurationMap.get('KEY').
+/// </summary>
+public sealed class ConfigRepo(Db db)
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, (DateTime At, Dictionary<string, string> Map)> _cache = new();
+
+    public async Task<List<ConfigValue>> ListAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return (await c.QueryAsync<ConfigValue>("select key, value, secret, description, updated_by, updated_at from config_values order by key")).ToList();
+    }
+
+    /// <summary>All values for one tenant, cached for 5 seconds so a change reaches running scripts quickly.</summary>
+    public async Task<Dictionary<string, string>> MapAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        if (_cache.TryGetValue(tenantId, out var hit) && DateTime.UtcNow - hit.At < TimeSpan.FromSeconds(5)) return hit.Map;
+        var map = (await ListAsync(tenantId, ct)).ToDictionary(v => v.Key, v => v.Value, StringComparer.OrdinalIgnoreCase);
+        _cache[tenantId] = (DateTime.UtcNow, map);
+        return map;
+    }
+
+    public async Task SetAsync(Guid tenantId, ConfigValue v, string by, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        await c.ExecuteAsync(
+            """
+            insert into config_values(tenant_id, key, value, secret, description, updated_by) values (@tenantId, @Key, @Value, @Secret, @Description, @by)
+            on conflict (tenant_id, key) do update set value = excluded.value, secret = excluded.secret, description = excluded.description, updated_by = excluded.updated_by, updated_at = now()
+            """, new { tenantId, v.Key, v.Value, v.Secret, v.Description, by });
+        _cache.TryRemove(tenantId, out _);
+    }
+
+    public async Task<bool> DeleteAsync(Guid tenantId, string key, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        var n = await c.ExecuteAsync("delete from config_values where key = @key", new { key });
+        _cache.TryRemove(tenantId, out _);
+        return n > 0;
+    }
+}

@@ -44,17 +44,23 @@ public static class DiagnosticsEndpoints
             var conns = monitor.For(tid).Where(s => denied.CanView(s.ChannelId)).ToList();
             var dests = (await health.DestinationsAsync(tid, window, ct)).Where(s => denied.CanView(s.ChannelId)).ToList();
             var points = await health.ThroughputAsync(tid, window, ct);
+            var withState = dests.Select(x => new
+            {
+                x.ChannelId, x.ChannelName, x.DestinationName, x.Sent, x.Failed, x.Waiting, x.AvgSeconds, x.P95Seconds, x.OldestWaitingMinutes, x.LastError,
+                channelState = engine.StateOf(x.ChannelId).State
+            }).ToList();
+            var stoppedWaiting = withState.Where(x => x.channelState != "DEPLOYED").Sum(x => x.Waiting);
             return Results.Ok(new
             {
                 window, checkEveryMinutes = options.ConnectivityCheckMinutes, engineOnThisNode = options.RunEngine,
                 summary = new
                 {
                     connectionsOk = conns.Count(c => c.Ok), connectionsDown = conns.Count(c => !c.Ok),
-                    sent = dests.Sum(d => d.Sent), failed = dests.Sum(d => d.Failed), waiting = dests.Sum(d => d.Waiting),
+                    sent = dests.Sum(d => d.Sent), failed = dests.Sum(d => d.Failed), waiting = dests.Sum(d => d.Waiting) - stoppedWaiting, waitingOnStoppedChannels = stoppedWaiting,
                     avgSeconds = dests.Where(d => d.AvgSeconds is not null).Select(d => d.AvgSeconds!.Value).DefaultIfEmpty().Average(),
                     perMinute = points.Count == 0 ? 0 : Math.Round(points.Sum(p => p.Received) / (double)window, 1)
                 },
-                connections = conns, destinations = dests, throughput = points
+                connections = conns, destinations = withState, throughput = points
             });
         }).RequireAuthorization(Policies.Viewer);
 

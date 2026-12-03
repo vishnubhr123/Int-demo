@@ -109,6 +109,14 @@ public sealed class ChannelConfig
     public MappingRef? Mapping { get; set; }
     public X12Options? X12 { get; set; }
     public List<DestinationConfig> Destinations { get; set; } = new();
+    /// <summary>Script that produces messages when the source type is "script" (Mirth JavaScript Reader).</summary>
+    public ScriptConfig? SourceScript { get; set; }
+    /// <summary>Runs once when the channel starts (Mirth deploy script).</summary>
+    public ScriptConfig? DeployScript { get; set; }
+    /// <summary>Runs once when the channel stops (Mirth undeploy script).</summary>
+    public ScriptConfig? UndeployScript { get; set; }
+    /// <summary>Runs after each message has been processed and its deliveries queued (Mirth postprocessor).</summary>
+    public ScriptConfig? Postprocessor { get; set; }
     public int MaxRetries { get; set; } = 5;
     public int RetryBackoffSeconds { get; set; } = 5;
 
@@ -125,6 +133,7 @@ public sealed class ChannelConfig
     {
         var errors = new List<string>();
         if (string.IsNullOrWhiteSpace(Source.Type)) errors.Add("Source connector type is required.");
+        if (Source.Type == "script" && string.IsNullOrWhiteSpace(SourceScript?.Code)) errors.Add("A script source needs a script that returns the messages.");
         if (Destinations.Count == 0) errors.Add("At least one destination is required.");
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var d in Destinations)
@@ -142,7 +151,7 @@ public sealed class ChannelConfig
 
     public IEnumerable<ScriptConfig> AllScripts()
     {
-        foreach (var s in new[] { Preprocessor, Filter, Transformer }) if (s is not null) yield return s;
+        foreach (var s in new[] { Preprocessor, Filter, Transformer, SourceScript, DeployScript, UndeployScript, Postprocessor }) if (s is not null) yield return s;
         foreach (var d in Destinations)
         {
             if (d.Filter is not null) yield return d.Filter;

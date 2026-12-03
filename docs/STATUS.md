@@ -2,7 +2,7 @@
 
 All nine phases have working code. Honest limits are listed at the end.
 
-## Verified by automated tests (130 tests, plus a browser test)
+## Verified by automated tests (135 tests, plus a browser test)
 - Tenant isolation with PostgreSQL row-level security; login, lockout, forced password change, roles; audit log.
 - Channels: file, SFTP (against a real SFTP server), Kafka (real broker), HTTP in and out, MLLP, PostgreSQL, REST API polling, SMTP (against a fake mail server), DICOM (real C-STORE round trip), channel to channel.
 - Retries with back-off, resend, reprocess, message search, secret masking, path and network guards, script sandbox limits.
@@ -63,3 +63,7 @@ All nine phases have working code. Honest limits are listed at the end.
 - Microsoft Teams: alert webhooks to Teams Workflows get an Adaptive Card, classic connectors (webhook.office.com) a MessageCard, others plain JSON. Not yet sent to a real Teams channel.
 - Dispatcher marks a whole batch as sent in one transaction, intake writes in one round trip, and the database pool is capped at 40 per node so bursts wait instead of failing. Local load test (5,000 messages, one laptop): about 250 delivered per second, stable with 100 parallel senders (before: about 167 per second, and 100 senders exhausted PostgreSQL connections).
 - UI: grid toolbar (search, row count, filter chip, refresh, export, columns), tooltips for cut-off text, columns that do not fit are hidden on narrow screens (name and status are kept); phone and tablet layout with a top bar and a slide-in menu.
+
+## Configuration and lifecycle scripts
+- Configuration page (per tenant, secrets masked), JavaScript Reader source, deploy/undeploy/postprocessor scripts, DatabaseConnectionFactory, Apache HttpClient look-alike, FileUtil, java.util collections. Monitoring separates messages waiting on stopped channels.
+- Limits: a configuration change restarts channels on the node that handled the request only; postprocessor runs after queueing, not after delivery.

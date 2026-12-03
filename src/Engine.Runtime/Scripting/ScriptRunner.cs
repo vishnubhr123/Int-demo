@@ -71,6 +71,10 @@ public sealed class ScriptContext
     public List<string> Logs { get; } = new();
     /// <summary>Sends text to another channel by name (router.routeMessage). Null when routing is not available.</summary>
     public Action<string, string>? Route { get; set; }
+    /// <summary>Tenant configuration values (configurationMap / $cfg).</summary>
+    public IReadOnlyDictionary<string, string> Config { get; init; } = new Dictionary<string, string>();
+    /// <summary>Used for file access from scripts (FileUtil). Empty turns it off.</summary>
+    public Guid TenantId { get; init; }
     /// <summary>Shared functions from the tenant code library (JavaScript only).</summary>
     public string Library { get; set; } = "";
 }
@@ -108,6 +112,10 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
         var Base64 = { encode: function(s){ return __util.Base64Encode(s); }, decode: function(s){ return __util.Base64Decode(s); } };
         """;
 
+    // parsed once; every run reuses them
+    private static readonly Jint.Prepared<Acornima.Ast.Script> PreludeP = Jint.Engine.PrepareScript(Prelude);
+    private static readonly Jint.Prepared<Acornima.Ast.Script> MirthP = Jint.Engine.PrepareScript(MirthPrelude.Js);
+
     /// <summary>Checks that library code loads (syntax and top-level code). Returns an error message, or null when it is fine.</summary>
     public string? CheckLibrary(string code)
     {
@@ -116,8 +124,10 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
             var engine = new Jint.Engine(o => { o.TimeoutInterval(TimeSpan.FromSeconds(2)); o.LimitMemory(32L * 1024 * 1024); o.LimitRecursion(128); });
             engine.SetValue("__cm", new MapShim(new Dictionary<string, object?>())); engine.SetValue("__gm", new MapShim(new Dictionary<string, object?>()));
             engine.SetValue("__sm", new MapShim(new Dictionary<string, object?>())); engine.SetValue("__log", new ScriptLogger(new List<string>(), log)); engine.SetValue("__util", new ScriptUtil()); engine.SetValue("__hl7", new Hl7Factory());
-            engine.Execute(Prelude);
-            engine.Execute(code);
+            using var db = Services(engine, new ScriptContext(), CancellationToken.None);
+            engine.Execute(PreludeP);
+            engine.Execute(MirthP);
+            engine.Execute(MirthPrelude.Rewrite(code));
             return null;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return ex.Message; }
@@ -180,8 +190,10 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
             engine.SetValue("__util", new ScriptUtil());
             engine.SetValue("__hl7", new Hl7Factory());
             engine.SetValue("__input", ctx.Msg);
-            engine.Execute(Prelude);
-            if (ctx.Library.Length > 0) engine.Execute(ctx.Library);
+            using var db = Services(engine, ctx, ct);
+            engine.Execute(PreludeP);
+            // shared libraries usually come from Mirth, so they get the Mirth helpers too
+            if (ctx.Library.Length > 0) { engine.Execute(MirthP); engine.Execute(ctx.Library); }
 
             var defaultUndefined = filter ? "true" : "msg";
             var wrapped = "(function(msg){ var r = (function(){\n" + code + "\n})(); if (r === undefined) r = " + defaultUndefined +
@@ -241,9 +253,9 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
             engine.SetValue("__log", new ScriptLogger(ctx.Logs, log));
             engine.SetValue("__util", new ScriptUtil());
             engine.SetValue("__hl7", new Hl7Factory());
-            engine.SetValue("__route", ctx.Route);
-            engine.Execute(Prelude);
-            engine.Execute(MirthPrelude.Js);
+            using var db = Services(engine, ctx, ct);
+            engine.Execute(PreludeP);
+            engine.Execute(MirthP);
             if (ctx.Library.Length > 0) engine.Execute(ctx.Library);
             var inType = MessageXml.Normalize(script.InType);
             var outType = MessageXml.Normalize(script.OutType == "" ? script.InType : script.OutType);
@@ -254,7 +266,7 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
             var body = MirthPrelude.Rewrite(script.Code);
             var wrapped = "(function(){ var msg = " + (raw ? "__inRaw" : "__X.fromTree(__inTree)") + "; var tmp = (__tplTree === '' ? undefined : __X.fromTree(__tplTree));\n" +
                 "var r = (function(){\n" + body + "\n})();\n" +
-                "var out = (tmp !== undefined ? tmp : msg);\n" +
+                (raw ? "var out = (typeof r === 'string') ? r : (tmp !== undefined ? tmp : msg);\n" : "var out = (tmp !== undefined ? tmp : msg);\n") +
                 "return { v: (typeof r === 'boolean' || typeof r === 'number') ? r : null, tree: " + (raw ? "String(out)" : "__X.toTree(out)") + " }; })()";
             var res = engine.Evaluate(wrapped).AsObject();
             if (filter)
@@ -280,6 +292,59 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
             throw new ScriptException($"JavaScript error: {ex.Message}", ex);
         }
     }
+    private ScriptDb Services(Jint.Engine engine, ScriptContext ctx, CancellationToken ct)
+    {
+        var db = new ScriptDb(options, ct);
+        db.Http = new ScriptHttp(options, ct);
+        engine.SetValue("__http", db.Http);
+        engine.SetValue("__route", ctx.Route);
+        engine.SetValue("__db", db);
+        engine.SetValue("__file", new ScriptFiles(options, ctx.TenantId));
+        engine.SetValue("__cfgm", new MapShim(ctx.Config.ToDictionary(k => k.Key, k => (object?)k.Value, StringComparer.OrdinalIgnoreCase)));
+        return db;
+    }
+
+    /// <summary>
+    /// Runs a JavaScript Reader script. Whatever it returns becomes messages: a string is one message,
+    /// an array gives one message per item, XML is sent as XML, objects as JSON, nothing means no message.
+    /// </summary>
+    public Task<List<string>> ReadAsync(ScriptConfig script, ScriptContext ctx, CancellationToken ct)
+    {
+        if (!script.Enabled || string.IsNullOrWhiteSpace(script.Code)) return Task.FromResult(new List<string>());
+        return Task.Run(() =>
+        {
+            try
+            {
+                var engine = new Jint.Engine(o =>
+                {
+                    o.TimeoutInterval(TimeSpan.FromSeconds(Math.Max(options.ScriptTimeoutSeconds, 60)));
+                    o.LimitMemory(128L * 1024 * 1024);
+                    o.LimitRecursion(256);
+                    o.CancellationToken(ct);
+                });
+                engine.SetValue("__cm", new MapShim(ctx.ChannelMap));
+                engine.SetValue("__gm", new MapShim(ctx.GlobalMap));
+                engine.SetValue("__sm", new MapShim(ctx.SourceMap));
+                engine.SetValue("__log", new ScriptLogger(ctx.Logs, log));
+                engine.SetValue("__util", new ScriptUtil());
+                engine.SetValue("__hl7", new Hl7Factory());
+                using var db = Services(engine, ctx, ct);
+                engine.Execute(PreludeP);
+                engine.Execute(MirthP);
+                if (ctx.Library.Length > 0) engine.Execute(ctx.Library);
+                var body = MirthPrelude.Rewrite(script.Code);
+                var wrapped = "(function(){ var msg = ''; var r = (function(){\n" + body + "\n})(); var out = [];\n" +
+                    "function add(v){ if (v === null || v === undefined) return; if (__X.isList(v)) out.push(v.toXMLString()); else if (typeof v === 'object') out.push(JSON.stringify(v)); else out.push(String(v)); }\n" +
+                    "if (Array.isArray(r)) r.forEach(add); else if (r && typeof r.size === 'function' && typeof r.get === 'function') { for (var i = 0; i < r.size(); i++) add(r.get(i)); } else add(r);\n" +
+                    "return JSON.stringify(out); })()";
+                var json = engine.Evaluate(wrapped).AsString();
+                return JsonSerializer.Deserialize<List<string>>(json) ?? new List<string>();
+            }
+            catch (Jint.Runtime.JavaScriptException ex) { throw new ScriptException($"JavaScript error: {ex.Message} (line {ex.Location.Start.Line - 1})", ex); }
+            catch (Exception ex) when (ex is not ScriptException && ex is not OperationCanceledException) { throw new ScriptException($"JavaScript error: {ex.Message}", ex); }
+        }, ct);
+    }
+
     /// <summary>Checks that a Mirth-style script parses once Mirth-only syntax is rewritten. Null when it is fine.</summary>
     public static string? CheckMirthSyntax(string code)
     {

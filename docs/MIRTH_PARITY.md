@@ -30,7 +30,7 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | SMTP Sender | Done |
 | DICOM Listener / Sender | Done (store only, no query/retrieve) |
 | JavaScript Writer | Done ("Script only" destination; script runs per message) |
-| JavaScript Reader | Not yet |
+| JavaScript Reader | Done ("Script" source on a schedule; each returned value is a message) |
 | Web Service (SOAP) | Done (sender only) |
 | JMS | Not yet (Kafka instead) |
 | Document Writer (PDF) | Not yet |
@@ -76,3 +76,15 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 3. SOAP web service connector and SQL Server / Oracle database connectors.
 4. Mirth code-template import and an E4X-to-JavaScript porting helper.
 5. Archive store and large-payload offload to S3.
+
+## Added for the real exports
+| Mirth | NexBridge |
+|---|---|
+| Configuration map, properties loaded in deploy scripts | Done: Configuration page; `{{cfg.KEY}}` in connector settings, `configurationMap`, `$cfg`, `globalMap.get('props').getProperty`. Secrets masked |
+| Deploy and undeploy scripts | Done |
+| Postprocessor | Done, but it runs after deliveries are queued, not after they are delivered |
+| DatabaseConnectionFactory (executeCachedQuery, executeUpdate) | Done for PostgreSQL and SQL Server |
+| Apache HttpClient in scripts (DefaultHttpClient, HttpGet/Post, EntityUtils, BufferedReader) | Done (look-alike over NexBridge's guarded HTTP client) |
+| FileUtil | Done, inside the tenant data folder |
+| java.util lists and maps | Done (ArrayList, LinkedList, HashMap and similar) |
+| Other Java classes (java.io.File, java.net.URL, Apache POI, net.sf.json) | Not supported; such scripts import switched off |

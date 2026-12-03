@@ -12,11 +12,11 @@ import { toast } from '../components/Toast'
 import { ErrorText, Field, PageHead, useAsync } from '../ui'
 
 interface Conn { channelId: string; channel: string; connector: string; role: string; type: string; target: string; ok: boolean; message: string; milliseconds: number; checkedAt: string; failuresInARow: number; downSince?: string }
-interface Dest { channelId: string; channelName: string; destinationName: string; sent: number; failed: number; waiting: number; avgSeconds?: number; p95Seconds?: number; oldestWaitingMinutes?: number; lastError?: string }
+interface Dest { channelId: string; channelName: string; destinationName: string; sent: number; failed: number; waiting: number; avgSeconds?: number; p95Seconds?: number; oldestWaitingMinutes?: number; lastError?: string; channelState?: string }
 interface Point { minute: string; received: number; errors: number }
 interface Health {
   window: number; checkEveryMinutes: number; engineOnThisNode: boolean
-  summary: { connectionsOk: number; connectionsDown: number; sent: number; failed: number; waiting: number; avgSeconds: number; perMinute: number }
+  summary: { connectionsOk: number; connectionsDown: number; sent: number; failed: number; waiting: number; waitingOnStoppedChannels: number; avgSeconds: number; perMinute: number }
   connections: Conn[]; destinations: Dest[]; throughput: Point[]
 }
 interface AwsCheck { name: string; ok: boolean; detail: string; milliseconds: number }
@@ -82,7 +82,7 @@ export function HealthPage() {
     dateCol<Conn>({ colId: 'checkedAt', headerName: 'Checked', field: 'checkedAt' }),
   ], [nav])
   const destCols = useMemo<ColDef<Dest>[]>(() => [
-    linkCol<Dest>({ colId: 'dest', headerName: 'Destination', field: 'destinationName', onOpen: r => nav(`/channels/${r.channelId}`), sub: r => r.channelName }),
+    linkCol<Dest>({ colId: 'dest', headerName: 'Destination', field: 'destinationName', onOpen: r => nav(`/channels/${r.channelId}`), sub: r => r.channelState && r.channelState !== 'DEPLOYED' ? <span>{r.channelName} · <span className="bad-text">channel {r.channelState === 'FAILED' ? 'failed to start' : 'stopped'}</span></span> : r.channelName }),
     numCol<Dest>({ colId: 'sent', headerName: 'Delivered', field: 'sent' }),
     numCol<Dest>({ colId: 'failed', headerName: 'Failed', field: 'failed', cellStyle: p => (p.value > 0 ? { color: '#b42318', fontWeight: 700 } : undefined) }),
     numCol<Dest>({ colId: 'waiting', headerName: 'Waiting', field: 'waiting', cellStyle: p => (p.value > 0 ? { color: '#b54708', fontWeight: 700 } : undefined) }),
@@ -103,6 +103,7 @@ export function HealthPage() {
     ['Connections reachable', s.connectionsOk, 'ok'], ['Connections down', s.connectionsDown, s.connectionsDown ? 'bad' : ''],
     [`Delivered (${minutes} min)`, s.sent, 'ok'], ['Failed', s.failed, s.failed ? 'bad' : ''], ['Waiting now', s.waiting, s.waiting ? 'warn' : ''],
     ['Average delivery time', secs(s.avgSeconds) || '-', ''], ['Messages per minute', s.perMinute, ''],
+    ...(s.waitingOnStoppedChannels > 0 ? [['Waiting on stopped channels', s.waitingOnStoppedChannels, 'warn'] as [string, number, string]] : []),
   ] : []
   return (
     <>

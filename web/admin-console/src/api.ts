@@ -10,7 +10,7 @@ export interface Me {
   mustChangePassword: boolean
 }
 
-export interface Script { language: string; code: string; enabled: boolean }
+export interface Script { language: string; code: string; enabled: boolean; inType?: string; outType?: string; inSeparators?: string; outSeparators?: string; outTemplate?: string }
 export interface MappingRef { mappingId: string; enabled: boolean }
 export interface X12Options { enabled: boolean; ackKind: string; rejectInvalid: boolean }
 export interface Connector {
@@ -25,6 +25,10 @@ export interface ChannelConfig {
   mapping?: MappingRef | null
   x12?: X12Options | null
   destinations: Connector[]
+  sourceScript?: Script | null
+  deployScript?: Script | null
+  undeployScript?: Script | null
+  postprocessor?: Script | null
   maxRetries: number
   retryBackoffSeconds: number
 }

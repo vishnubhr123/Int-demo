@@ -1079,6 +1079,42 @@ public partial class ApiIntegrationTests
         Assert.Contains("Lab system", events[0].GetProperty("message").GetString());
     }
     [Fact]
+    public async Task Script_source_configuration_deploy_script_and_postprocessor_run()
+    {
+        var t = await NewTenantAsync();
+        var name = UniqueName("js-reader");
+        var body = new
+        {
+            name,
+            config = new
+            {
+                source = new { type = "script", settings = new Dictionary<string, string> { ["pollSeconds"] = "1" } },
+                sourceScript = new { language = "mirth", code = "if (globalMap.get('done')) return; globalMap.put('done', true); return [configurationMap.get('GREETING') + '-1', globalMap.get('fromDeploy')];", inType = "RAW" },
+                deployScript = new { language = "mirth", code = "globalMap.put('fromDeploy', 'deployed');", inType = "RAW" },
+                postprocessor = new { language = "mirth", code = "FileUtil.write('post/log.txt', true, msg + '\\n');", inType = "RAW" },
+                destinations = new[] { new { name = "o", type = "file", settings = new Dictionary<string, string> { ["directory"] = "{{cfg.OUT_DIR}}", ["fileName"] = "{{messageId}}.txt" } } }
+            }
+        };
+        // a missing configuration value stops the channel from starting, with a clear reason
+        var created = await Post(t.Http, "/api/channels", body, HttpStatusCode.Created);
+        var id = created.GetProperty("id").GetGuid();
+        var dep = await t.Http.PostAsync($"/api/channels/{id}/deploy", null);
+        Assert.Contains("OUT_DIR", await dep.Content.ReadAsStringAsync());
+
+        await t.Http.PutAsJsonAsync("/api/config", new { key = "OUT_DIR", value = "cfg-out", secret = false });
+        await t.Http.PutAsJsonAsync("/api/config", new { key = "GREETING", value = "hello", secret = true });
+        var list = await Body(await t.Http.GetAsync("/api/config"));
+        Assert.Equal("********", list.EnumerateArray().First(v => v.GetProperty("key").GetString() == "GREETING").GetProperty("value").GetString());
+
+        Assert.Equal(HttpStatusCode.OK, (await t.Http.PostAsync($"/api/channels/{id}/deploy", null)).StatusCode);
+        var outDir = TenantPath(t.TenantId, "cfg-out");
+        await Eventually(async () => { await Task.CompletedTask; return Directory.Exists(outDir) && Directory.GetFiles(outDir).Length >= 2 ? "ok" : null; });
+        var texts = Directory.GetFiles(outDir).Select(File.ReadAllText).OrderBy(x => x).ToList();
+        Assert.Equal(new[] { "deployed", "hello-1" }, texts);
+        var log = TenantPath(t.TenantId, "post/log.txt");
+        await Eventually(async () => { await Task.CompletedTask; return File.Exists(log) && File.ReadAllLines(log).Length >= 2 ? "ok" : null; });
+    }
+    [Fact]
     public async Task Mirth_code_template_library_is_imported_and_unsafe_code_is_left_switched_off()
     {
         var t = await NewTenantAsync("Editor");
@@ -1095,7 +1131,7 @@ public partial class ApiIntegrationTests
         var byName = dry.GetProperty("templates").EnumerateArray().ToDictionary(x => x.GetProperty("name").GetString()!);
         Assert.True(byName["padZero"].GetProperty("enabled").GetBoolean());
         Assert.False(byName["readFile"].GetProperty("enabled").GetBoolean());
-        Assert.Contains("Mirth or Java", byName["readFile"].GetProperty("warnings")[0].GetString());
+        Assert.Contains("Java classes", byName["readFile"].GetProperty("warnings")[0].GetString());
         Assert.Empty((await Body(await t.Http.GetAsync("/api/code-library"))).EnumerateArray());   // dry run saved nothing
 
         var made = await Post(t.Http, "/api/import/mirth-code-templates", new { xml, create = true });

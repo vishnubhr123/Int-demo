@@ -249,6 +249,17 @@ public static class Migrator
             primary key (channel_id, user_id)
         );
 
+        create table if not exists config_values (
+            tenant_id uuid not null,
+            key text not null,
+            value text not null default '',
+            secret boolean not null default false,
+            description text not null default '',
+            updated_by text not null default '',
+            updated_at timestamptz not null default now(),
+            primary key (tenant_id, key)
+        );
+
         create table if not exists partner_profiles (
             id uuid primary key default gen_random_uuid(),
             tenant_id uuid not null,
@@ -283,7 +294,7 @@ public static class Migrator
         do $$
         declare t text;
         begin
-            foreach t in array array['users','channels','channel_versions','messages','message_content','message_destinations','audit_log','mappings','mapping_versions','mapping_tests','control_numbers','alert_rules','alert_events','schedules','code_templates','channel_access','partner_profiles'] loop
+            foreach t in array array['users','channels','channel_versions','messages','message_content','message_destinations','audit_log','mappings','mapping_versions','mapping_tests','control_numbers','alert_rules','alert_events','schedules','code_templates','channel_access','partner_profiles','config_values'] loop
                 execute format('alter table %I enable row level security', t);
                 execute format('alter table %I force row level security', t);
                 execute format('drop policy if exists tenant_isolation on %I', t);

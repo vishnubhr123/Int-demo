@@ -28,6 +28,7 @@ internal static class SafeHttp
         var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
             ConnectTimeout = TimeSpan.FromSeconds(15),
             ConnectCallback = async (context, ct) =>
             {

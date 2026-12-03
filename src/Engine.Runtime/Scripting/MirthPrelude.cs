@@ -100,10 +100,64 @@ public static class MirthPrelude
         function XMLList(s){ return __X.fromTree(__util.XmlToTree('<list>' + String(s) + '</list>')).children(); }
         XML.ignoreWhitespace = true; XML.ignoreComments = true; XML.prettyPrinting = false; XML.prettyIndent = 2;
         function importPackage(){} function importClass(){}
+        // ---- Java look-alikes used by Mirth scripts: Apache HttpClient, java.util collections, BufferedReader over a response ----
+        var java = (function(){
+          function List(){ this.a = []; if (arguments.length && Array.isArray(arguments[0])) this.a = arguments[0].slice(); }
+          List.prototype.add = function(i, v){ if (arguments.length > 1) this.a.splice(i, 0, v); else this.a.push(i); return true; };
+          List.prototype.addAll = function(o){ var s = (o && o.a) ? o.a : (Array.isArray(o) ? o : []); for (var i = 0; i < s.length; i++) this.a.push(s[i]); return true; };
+          List.prototype.get = function(i){ return this.a[i]; }; List.prototype.set = function(i, v){ var o = this.a[i]; this.a[i] = v; return o; };
+          List.prototype.size = function(){ return this.a.length; }; List.prototype.isEmpty = function(){ return this.a.length === 0; };
+          List.prototype.contains = function(v){ return this.a.indexOf(v) >= 0; }; List.prototype.indexOf = function(v){ return this.a.indexOf(v); };
+          List.prototype.remove = function(x){ if (typeof x === 'number') return this.a.splice(x, 1)[0]; var i = this.a.indexOf(x); if (i >= 0) { this.a.splice(i, 1); return true; } return false; };
+          List.prototype.clear = function(){ this.a = []; }; List.prototype.toArray = function(){ return this.a.slice(); }; List.prototype.toString = function(){ return '[' + this.a.join(', ') + ']'; };
+          List.prototype.iterator = function(){ var a = this.a, i = 0; return { hasNext:function(){ return i < a.length; }, next:function(){ return a[i++]; } }; };
+          List.prototype.addFirst = function(v){ this.a.unshift(v); }; List.prototype.addLast = function(v){ this.a.push(v); }; List.prototype.getFirst = function(){ return this.a[0]; };
+          List.prototype.getLast = function(){ return this.a[this.a.length - 1]; }; List.prototype.poll = function(){ return this.a.shift(); }; List.prototype.push = function(v){ this.a.unshift(v); }; List.prototype.pop = function(){ return this.a.shift(); };
+          function Map_(){ this.m = {}; this.k = []; }
+          Map_.prototype.put = function(k, v){ k = String(k); if (!(k in this.m)) this.k.push(k); var o = this.m[k]; this.m[k] = v; return o === undefined ? null : o; };
+          Map_.prototype.get = function(k){ var v = this.m[String(k)]; return v === undefined ? null : v; }; Map_.prototype.containsKey = function(k){ return String(k) in this.m; };
+          Map_.prototype.remove = function(k){ k = String(k); var v = this.m[k]; delete this.m[k]; this.k = this.k.filter(function(x){ return x !== k; }); return v === undefined ? null : v; };
+          Map_.prototype.size = function(){ return this.k.length; }; Map_.prototype.isEmpty = function(){ return this.k.length === 0; };
+          Map_.prototype.keySet = function(){ return new List(this.k); }; Map_.prototype.values = function(){ var m = this.m; return new List(this.k.map(function(k){ return m[k]; })); };
+          Map_.prototype.entrySet = function(){ var m = this.m; return new List(this.k.map(function(k){ return { getKey:function(){ return k; }, getValue:function(){ return m[k]; } }; })); };
+          function JDate(ms){ var d = (ms === undefined) ? new Date() : new Date(ms); d.getTime = Date.prototype.getTime; return d; }
+          function Reader(src){ var text = (src && src.__text !== undefined) ? src.__text : String(src || ''); var lines = text.split(/\r?\n/); if (lines.length && lines[lines.length - 1] === '') lines.pop(); var i = 0;
+            this.readLine = function(){ return i < lines.length ? lines[i++] : null; }; this.close = function(){}; this.ready = function(){ return i < lines.length; }; this.__text = text; }
+          return { util: { ArrayList: List, LinkedList: List, Vector: List, HashMap: Map_, LinkedHashMap: Map_, TreeMap: Map_, Hashtable: Map_, Date: JDate },
+                   lang: { String: function(s){ return String(s === undefined ? '' : s); }, StringBuilder: function(s){ var b = String(s === undefined ? '' : s); this.append = function(x){ b += String(x); return this; }; this.toString = function(){ return b; }; this.length = function(){ return b.length; }; }, Integer: { parseInt: function(s){ return parseInt(s, 10); } }, Double: { parseDouble: parseFloat }, System: { currentTimeMillis: function(){ return Date.now(); } } },
+                   io: { BufferedReader: Reader, InputStreamReader: Reader, StringReader: Reader } };
+        })();
+        var ArrayList = java.util.ArrayList, LinkedList = java.util.LinkedList, HashMap = java.util.HashMap, BufferedReader = java.io.BufferedReader, InputStreamReader = java.io.InputStreamReader, StringBuilder = java.lang.StringBuilder;
+        var __httpReq = function(method){ return function(url){ var h = []; var self = this; this.__m = method; this.__u = String(url); this.__h = h; this.__body = null; this.__ct = null;
+            this.setHeader = function(n, v){ for (var i = h.length - 1; i >= 0; i--) if (h[i][0].toLowerCase() === String(n).toLowerCase()) h.splice(i, 1); h.push([String(n), String(v)]); };
+            this.addHeader = function(n, v){ h.push([String(n), String(v)]); }; this.setEntity = function(e){ self.__body = e.__text; if (e.__ct) self.__ct = e.__ct; };
+            this.getRequestLine = function(){ return method + ' ' + self.__u + ' HTTP/1.1'; }; this.getURI = function(){ return self.__u; }; this.getMethod = function(){ return method; }; this.releaseConnection = function(){}; this.abort = function(){}; }; };
+        var HttpGet = __httpReq('GET'), HttpPost = __httpReq('POST'), HttpPut = __httpReq('PUT'), HttpDelete = __httpReq('DELETE'), HttpPatch = __httpReq('PATCH');
+        function StringEntity(text, ct){ this.__text = String(text); this.__ct = (ct && typeof ct === 'object' && ct.__mime) ? ct.__mime : (typeof ct === 'string' && ct.indexOf('/') > 0 ? ct : null); this.setContentType = function(c){ this.__ct = String(c); }; this.getContentLength = function(){ return this.__text.length; }; }
+        var ContentType = { create: function(m){ return { __mime: String(m) }; }, APPLICATION_JSON: { __mime: 'application/json' }, APPLICATION_XML: { __mime: 'application/xml' }, TEXT_PLAIN: { __mime: 'text/plain' } };
+        function DefaultHttpClient(){ this.execute = function(req){ var r = __http.Send(req.__m, req.__u, JSON.stringify(req.__h), req.__body, req.__ct); var headers = JSON.parse(r.HeadersJson);
+            var entity = { __text: String(r.Body), getContentLength: function(){ return String(r.Body).length; }, getContent: function(){ return { __text: String(r.Body) }; }, getContentType: function(){ var c = headers.filter(function(x){ return x[0].toLowerCase() === 'content-type'; })[0]; return { getValue: function(){ return c ? c[1] : ''; } }; } };
+            return { getStatusLine: function(){ return { getStatusCode: function(){ return r.Status; }, getReasonPhrase: function(){ return r.Reason; }, toString: function(){ return 'HTTP/1.1 ' + r.Status + ' ' + r.Reason; } }; },
+                     getEntity: function(){ return entity; }, getFirstHeader: function(n){ var x = headers.filter(function(h){ return h[0].toLowerCase() === String(n).toLowerCase(); })[0]; return x ? { getValue: function(){ return x[1]; }, getName: function(){ return x[0]; } } : null; },
+                     getAllHeaders: function(){ return headers.map(function(x){ return { getName: function(){ return x[0]; }, getValue: function(){ return x[1]; } }; }); }, close: function(){}, toString: function(){ return 'HTTP/1.1 ' + r.Status + ' ' + r.Reason; } }; };
+          this.getConnectionManager = function(){ return { shutdown: function(){} }; }; this.close = function(){}; }
+        var HttpClients = { createDefault: function(){ return new DefaultHttpClient(); }, custom: function(){ return { build: function(){ return new DefaultHttpClient(); } }; } }, HttpClientBuilder = { create: function(){ return HttpClients.custom(); } };
+        var EntityUtils = { toString: function(e){ return e ? String(e.__text) : null; }, consume: function(){} };
+        var Packages = { java: java, org: { apache: { http: { client: { methods: { HttpGet: HttpGet, HttpPost: HttpPost, HttpPut: HttpPut, HttpDelete: HttpDelete }, entity: {} }, impl: { client: { DefaultHttpClient: DefaultHttpClient, HttpClients: HttpClients } }, util: { EntityUtils: EntityUtils }, entity: { StringEntity: StringEntity, ContentType: ContentType }, message: {} } } } };
         var __mapOf = function(o){ return { get:function(k){ return o.hasOwnProperty(k)?o[k]:null; }, put:function(k,v){ o[k]=v; }, containsKey:function(k){ return o.hasOwnProperty(k); }, remove:function(k){ delete o[k]; } }; };
         var connectorMap = __mapOf({}); var responseMap = __mapOf({});
         var globalChannelMap = { get:function(k){ return __gm.Get('gc:'+k); }, put:function(k,v){ __gm.Put('gc:'+k,v); }, containsKey:function(k){ return __gm.Contains('gc:'+k); } };
-        var configurationMap = { get:function(k){ return __gm.Get('cfg:'+k); }, containsKey:function(k){ return __gm.Contains('cfg:'+k); } };
+        var configurationMap = { get:function(k){ return __cfgm.Get(String(k)); }, containsKey:function(k){ return __cfgm.Contains(String(k)); } };
+        // Mirth estates often load a properties file into globalMap 'props' in a deploy script; here it reads the Configuration page
+        (function(){ var g = globalMap.get; globalMap.get = function(k){ var v = g(k); if ((v === null || v === undefined) && k === 'props') return { getProperty:function(n, d){ var x = configurationMap.get(n); return (x === null || x === undefined) ? (d === undefined ? null : d) : x; }, containsKey:function(n){ return configurationMap.containsKey(n); } }; return v; }; })();
+        function __rs(rs){ return { next:function(){ return rs.Next(); }, beforeFirst:function(){ rs.BeforeFirst(); }, first:function(){ return rs.First(); }, size:function(){ return rs.Size(); },
+          getString:function(c){ var v = rs.GetString(c); return v === null ? null : String(v); }, getInt:function(c){ return Math.trunc(rs.GetNumber(c)); }, getLong:function(c){ return Math.trunc(rs.GetNumber(c)); },
+          getDouble:function(c){ return rs.GetNumber(c); }, getFloat:function(c){ return rs.GetNumber(c); }, getBigDecimal:function(c){ return rs.GetNumber(c); }, getBoolean:function(c){ return rs.GetBoolean(c); },
+          getObject:function(c){ return rs.GetString(c); }, wasNull:function(c){ return rs.WasNull(c); }, close:function(){}, getMetaData:function(){ var cols = rs.Columns(); return { getColumnCount:function(){ return cols.length; }, getColumnName:function(i){ return cols[i-1]; }, getColumnLabel:function(i){ return cols[i-1]; } }; } }; }
+        function __args(a){ if (a === null || a === undefined) return null; if (Array.isArray(a)) return a.map(function(x){ return x === null || x === undefined ? null : String(x); }); if (typeof a.size === 'function') { var o = []; for (var i = 0; i < a.size(); i++) o.push(String(a.get(i))); return o; } return null; }
+        var DatabaseConnectionFactory = { createDatabaseConnection:function(driver, url, user, pass){ var c = __db.Open(String(driver||''), String(url), String(user||''), String(pass||''));
+          return { executeCachedQuery:function(sql, a){ return __rs(c.Query(String(sql), __args(a))); }, executeUpdate:function(sql, a){ return c.Update(String(sql), __args(a)); }, close:function(){ c.Close(); }, getConnection:function(){ throw new Error('getConnection() gives a Java connection and is not supported. Use executeCachedQuery or executeUpdate.'); } }; } };
+        var FileUtil = { read:function(p){ return __file.Read(String(p)); }, readBytes:function(p){ return __file.ReadBase64(String(p)); }, write:function(p, append, data){ __file.Write(String(p), !!append, String(data)); }, exists:function(p){ return __file.Exists(String(p)); }, deleteFile:function(p){ __file.Delete(String(p)); }, encode:function(s){ return Base64.encode(String(s)); }, decode:function(s){ return Base64.decode(String(s)); } };
         var $gc = function(k,v){ if (arguments.length > 1) { globalChannelMap.put(k,v); return; } return globalChannelMap.get(k); };
         var $co = function(k,v){ if (arguments.length > 1) { connectorMap.put(k,v); return; } return connectorMap.get(k); };
         var $r = function(k,v){ if (arguments.length > 1) { responseMap.put(k,v); return; } return responseMap.get(k); };
@@ -124,7 +178,7 @@ public static class MirthPrelude
         String.prototype.contains = function(o){ return this.indexOf(String(o)) >= 0; };
         String.prototype.isEmpty = function(){ return this.length === 0; };
         String.prototype.matches = function(re){ return new RegExp('^(?:' + re + ')$').test(this); };
-        String.prototype.replaceAll = function(re, r){ return this.replace(new RegExp(re, 'g'), r); };
+        (function(){ var native = String.prototype.replaceAll; String.prototype.replaceAll = function(re, r){ return (re instanceof RegExp || !native) ? this.replace(re instanceof RegExp ? re : new RegExp(re, 'g'), r) : this.replace(new RegExp(String(re), 'g'), r); }; })();
         """;
 
     // ------------------------------------------------------------------ source rewriting
@@ -300,9 +354,11 @@ public static class MirthPrelude
     {
         var list = new List<string>();
         void Add(string pattern, string why) { if (Regex.IsMatch(code, pattern)) list.Add(why); }
-        Add(@"\bPackages\.|\bnew\s+java\.|\bjava\.(lang|io|util|sql|net)\.|\bJavaImporter\b|\bnew\s+Packages", "Java classes");
-        Add(@"\bDatabaseConnectionFactory\b|\bcreateDatabaseConnection\b|\bexecuteCachedQuery\b|\bgetConnection\(|\bDriverManager\b", "database access from script");
-        Add(@"\bFileUtil\b|\bHTTPUtil\b|\bSMTPConnectionFactory\b|\bAttachmentUtil\b|\bDefaultHttpClient\b|\bHttpClient\b|\bSerializerFactory\b|\bObjectUtil\b|\bXmlUtil\b", "Mirth utility classes (files, HTTP, e-mail, attachments)");
+        // Java classes NexBridge imitates (HttpClient, java.util lists and maps, BufferedReader) are not blockers
+        var java = Regex.Replace(code, @"importPackage\(\s*Packages\.(org\.apache\.http[\w.]*|java\.(util|io|lang))\s*\)|\b(Packages\.)?java\.(util\.(ArrayList|LinkedList|Vector|HashMap|LinkedHashMap|TreeMap|Hashtable|Date)|io\.(BufferedReader|InputStreamReader|StringReader)|lang\.(String|StringBuilder|Integer|Double|System))\b|\bPackages\.org\.apache\.http\.[\w.]+", "");
+        if (Regex.IsMatch(java, @"\bPackages\.|\bnew\s+java\.|\bjava\.(lang|io|util|sql|net)\.|\bJavaImporter\b|\bnew\s+Packages|\bimportPackage\(\s*(Packages\.)?(java|javax|org|com|net)\.")) list.Add("Java classes");
+        Add(@"\.getConnection\(\)|\bDriverManager\b|\bprepareStatement\(", "direct JDBC connections (use executeCachedQuery or executeUpdate)");
+        Add(@"\bHTTPUtil\b|\bSMTPConnectionFactory\b|\bAttachmentUtil\b|\bSerializerFactory\b|\bObjectUtil\b|\bXmlUtil\b", "Mirth utility classes (HTTPUtil, e-mail, attachments)");
         Add(@"\bnew\s+(String|Date|Array|Object)\s*\(\s*\)\.getClass|\bgetClass\(\)", "Java reflection");
         Add(@"\bsource(Map)?\.get\(\s*['""]fileName", "");     // supported later through sourceMap
         list.RemoveAll(string.IsNullOrEmpty);

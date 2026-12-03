@@ -102,10 +102,95 @@ public class MirthDialectTests
     }
 
     [Fact]
+    public void Jdbc_addresses_become_connection_strings()
+    {
+        var (k1, pg) = Jdbc.ToConnectionString("org.postgresql.Driver", "jdbc:postgresql://db.local:5433/orders", "u", "p");
+        Assert.Equal("postgres", k1);
+        Assert.Contains("Host=db.local", pg); Assert.Contains("Port=5433", pg); Assert.Contains("Database=orders", pg);
+        var (k2, ms) = Jdbc.ToConnectionString("", "jdbc:sqlserver://sql1:1433;databaseName=Supply;encrypt=false", "sa", "x");
+        Assert.Equal("sqlserver", k2);
+        Assert.Contains("sql1,1433", ms); Assert.Contains("Supply", ms);
+        Assert.Throws<InvalidOperationException>(() => Jdbc.ToConnectionString("", "jdbc:mysql://h/db", "u", "p"));
+    }
+
+    [Fact]
+    public async Task Database_queries_and_configuration_values_work_from_mirth_scripts()
+    {
+        var runner = new ScriptRunner(new EngineOptions { ScriptTimeoutSeconds = 10, AllowPrivateNetworkTargets = true }, NullLogger<ScriptRunner>.Instance);
+        var ctx = new ScriptContext { Msg = "x", Config = new Dictionary<string, string> { ["DB.url"] = "jdbc:postgresql://localhost:5432/nexbridge", ["DB.user"] = "nexbridge_app", ["DB.pw"] = "app_dev_pw_ChangeMe1" } };
+        const string code = """
+            var props = globalMap.get('props');
+            var db = DatabaseConnectionFactory.createDatabaseConnection('org.postgresql.Driver', props.getProperty('DB.url'), $cfg('DB.user'), configurationMap.get('DB.pw'));
+            var rs = db.executeCachedQuery("select 41 + 1 as answer, 'gloves' as item union all select 7, ?", ['masks']);
+            var out = [];
+            while (rs.next()) out.push(rs.getString('item') + '=' + rs.getInt(1));
+            db.close();
+            return out.join(',');
+            """;
+        var outText = await runner.TransformAsync(new ScriptConfig { Language = "mirth", Code = code, InType = "RAW" }, ctx, default);
+        Assert.Equal("gloves=42,masks=7", outText);
+    }
+
+    [Fact]
+    public async Task Javascript_reader_returns_one_message_per_item()
+    {
+        var items = await Runner().ReadAsync(new ScriptConfig { Language = "mirth", Code = "var x = new XML('<a/>'); x.b = 1; return ['one', {k: 2}, x, null];" }, new ScriptContext(), default);
+        Assert.Equal(new[] { "one", "{\"k\":2}", "<a><b>1</b></a>" }, items);
+        Assert.Empty(await Runner().ReadAsync(new ScriptConfig { Language = "mirth", Code = "return;" }, new ScriptContext(), default));
+    }
+    [Fact]
+    public async Task Apache_httpclient_style_calls_work_and_java_collections_exist()
+    {
+        using var hook = new System.Net.HttpListener();
+        var port = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); port.Start(); var p = ((System.Net.IPEndPoint)port.LocalEndpoint).Port; port.Stop();
+        hook.Prefixes.Add($"http://localhost:{p}/"); hook.Start();
+        string? gotHeader = null, gotBody = null;
+        var serve = Task.Run(async () =>
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                var c = await hook.GetContextAsync();
+                gotHeader ??= c.Request.Headers["X-EMAIL"];
+                if (c.Request.HttpMethod == "POST") { using var sr = new StreamReader(c.Request.InputStream); gotBody = await sr.ReadToEndAsync(); }
+                var bytes = System.Text.Encoding.UTF8.GetBytes(c.Request.HttpMethod == "GET" ? "line one\nline two" : "{\"ok\":1}");
+                c.Response.ContentType = "text/plain"; c.Response.OutputStream.Write(bytes); c.Response.Close();
+            }
+        });
+        var runner = new ScriptRunner(new EngineOptions { ScriptTimeoutSeconds = 10, AllowPrivateNetworkTargets = true }, NullLogger<ScriptRunner>.Instance);
+        var code = $$"""
+            importPackage(Packages.org.apache.http);
+            importPackage(Packages.org.apache.http.client.methods);
+            importPackage(Packages.org.apache.http.impl.client);
+            importPackage(Packages.java.io);
+            var httpclient = new DefaultHttpClient();
+            var httpget = new HttpGet('http://localhost:{{p}}/items');
+            httpget.setHeader('X-EMAIL', globalMap.get('props').getProperty('webapp.authUserName'));
+            var response = httpclient.execute(httpget);
+            var br = new BufferedReader(new InputStreamReader(response.getEntity().getContent()));
+            var line, lines = new java.util.ArrayList();
+            while ((line = br.readLine()) != null) lines.add(line);
+            var post = new HttpPost('http://localhost:{{p}}/save');
+            post.setEntity(new StringEntity('{"a":1}', 'application/json'));
+            var r2 = httpclient.execute(post);
+            var map = new java.util.HashMap(); map.put('n', lines.size());
+            httpclient.getConnectionManager().shutdown();
+            return response.getStatusLine().getStatusCode() + '|' + map.get('n') + '|' + lines.get(1) + '|' + EntityUtils.toString(r2.getEntity());
+            """;
+        Assert.Empty(MirthPrelude.Blockers(code));
+        var ctx = new ScriptContext { Config = new Dictionary<string, string> { ["webapp.authUserName"] = "mirth@site" } };
+        var outText = await runner.TransformAsync(new ScriptConfig { Language = "mirth", Code = code, InType = "RAW" }, ctx, default);
+        await serve;
+        Assert.Equal("200|2|line two|{\"ok\":1}", outText);
+        Assert.Equal("mirth@site", gotHeader);
+        Assert.Equal("{\"a\":1}", gotBody);
+        Assert.NotEmpty(MirthPrelude.Blockers("var f = new java.io.File('/tmp/x');"));
+    }
+    [Fact]
     public void Scripts_that_need_java_are_reported_and_xml_syntax_is_accepted()
     {
         Assert.Contains("Java classes", MirthPrelude.Blockers("var f = new Packages.java.io.File('x');"));
-        Assert.Contains("database access from script", MirthPrelude.Blockers("var c = DatabaseConnectionFactory.createDatabaseConnection(a,b,c,d);"));
+        Assert.Empty(MirthPrelude.Blockers("var c = DatabaseConnectionFactory.createDatabaseConnection(a,b,c,d); var rs = c.executeCachedQuery(q);"));
+        Assert.NotEmpty(MirthPrelude.Blockers("var s = c.getConnection().prepareStatement(q);"));
         Assert.Empty(MirthPrelude.Blockers("var a = msg['A']['B'].toString(); if (a < 5 && a > 1) { return true; }"));
         Assert.Null(ScriptRunner.CheckMirthSyntax("for each (var x in msg['A']) { logger.info(x); } var y = msg.B.@id;"));
         Assert.NotNull(ScriptRunner.CheckMirthSyntax("var x = ;;; {"));

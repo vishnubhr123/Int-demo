@@ -40,3 +40,12 @@ What changed:
 4. Postprocessor scripts (17 channels) are not run.
 5. 151 Channel Writers point at channels that are not among the 64 files.
 6. Message storage settings are ignored. NexBridge stores every message.
+
+## Update: after configuration, lifecycle scripts and Java look-alikes
+| | First import | Previous | Now |
+|---|---|---|---|
+| Channels with something that cannot be converted | 64 | 6 | 0 |
+| Scripts switched off | 48 | 14 | 4 |
+| Configuration values the channels need | - | - | 56 (listed per channel at import) |
+
+The 4 scripts still switched off use java.io.File, java.net.URL, Apache POI (Excel) or net.sf.json. None of the imported scripts has been run against your real systems yet: enter the 56 configuration values, then test each channel with real messages before switching it on.

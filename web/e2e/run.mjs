@@ -228,6 +228,25 @@ try {
     check(await page.evaluate(() => document.body.innerText.includes('Source:') && document.body.innerText.includes('Please check')), 'several Mirth exports are checked together')
     await shot('12-import-batch')
   }
+  // ---- configuration values and Mirth-style channel scripts ----
+  const cfgKey = 'E2E.host.' + Date.now()
+  await page.goto(BASE + '/configuration', { waitUntil: 'networkidle0' })
+  await clickText('button', 'New value')
+  await page.waitForSelector('[data-testid=config-editor]')
+  await setValue('[data-testid=config-editor] input', cfgKey, 0)
+  await setValue('[data-testid=config-editor] input', 'sftp.partner.example', 1)
+  await clickText('[data-testid=config-editor] button', 'Save')
+  await page.waitForFunction(k => document.body.innerText.includes(k), { timeout: 8000 }, cfgKey)
+  check(true, 'configuration value saved and listed')
+  await shot('20-configuration')
+  await page.goto(BASE + '/channels/new', { waitUntil: 'networkidle0' })
+  await clickText('.tabs button', 'Source')
+  await page.evaluate(() => { const s = [...document.querySelectorAll('.card select')].find(x => [...x.options].some(o => o.value === 'script')); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'script'); s.dispatchEvent(new Event('change', { bubbles: true })) })
+  await page.waitForFunction(() => document.body.innerText.includes('Reader script'), { timeout: 5000 })
+  check(await page.evaluate(() => [...document.querySelectorAll('select[aria-label=Language]')].some(s => s.value === 'mirth')), 'script source offers a Mirth-style reader script')
+  await clickText('.tabs button', 'Start, stop')
+  check(await page.evaluate(() => document.body.innerText.includes('When the channel starts') && document.body.innerText.includes('After each message')), 'channel has start, stop and after-message scripts')
+  await shot('21-channel-lifecycle')
   // ---- health, connection test, grid search ----
   await page.goto(BASE + '/monitoring', { waitUntil: 'networkidle0' })
   await page.waitForSelector('.stat', { timeout: 10000 })
@@ -268,7 +287,7 @@ try {
   check(await page.evaluate(() => location.pathname === '/monitoring' && !document.querySelector('.backdrop')), 'phone: choosing a page closes the drawer')
   await shot('17-phone-health')
   await page.setViewport({ width: 1500, height: 950 })
-  for (const p of ['/', '/channels', '/messages', '/schedules', '/alerts', '/assistant', '/import', '/users', '/audit', '/backup', '/partners', '/monitoring']) {
+  for (const p of ['/', '/channels', '/messages', '/schedules', '/alerts', '/assistant', '/import', '/users', '/audit', '/backup', '/partners', '/monitoring', '/configuration']) {
     await page.goto(BASE + p, { waitUntil: 'networkidle0' })
     await sleep(900)
     const text = await page.evaluate(() => document.body.innerText)

@@ -35,8 +35,9 @@ public sealed class ChannelRuntime : IAsyncDisposable
     public long Errors => Interlocked.Read(ref _errors);
 
     public ChannelRuntime(ChannelRow row, MessageRepo messages, ScriptRunner scripts, MappingResolver mappings, ControlNumberRepo controls, TemplateLibrary library,
-        EngineOptions options, ILogger log, IDictionary<string, object?> tenantGlobalMap)
+        EngineOptions options, ILogger log, IDictionary<string, object?> tenantGlobalMap, ConfigRepo? config = null)
     {
+        _configRepo = config;
         TenantId = row.TenantId;
         ChannelId = row.Id;
         Name = row.Name;
@@ -52,6 +53,33 @@ public sealed class ChannelRuntime : IAsyncDisposable
         _globalMap = tenantGlobalMap;
     }
 
+    private readonly ConfigRepo? _configRepo;
+    private IReadOnlyDictionary<string, string> _config = new Dictionary<string, string>();
+    private async Task<IReadOnlyDictionary<string, string>> ConfigAsync(CancellationToken ct)
+        => _configRepo is null ? _config : (_config = await _configRepo.MapAsync(TenantId, ct));
+
+    private static readonly System.Text.RegularExpressions.Regex CfgToken = new(@"\{\{\s*cfg\.([^}\s]+)\s*\}\}", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>Replaces {{cfg.KEY}} in every connector setting with the tenant configuration value. A missing value stops the deploy.</summary>
+    private void ResolveConfig(IReadOnlyDictionary<string, string> cfg)
+    {
+        var missing = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Fix(ConnectorConfig c)
+        {
+            foreach (var k in c.Settings.Keys.ToList())
+                c.Settings[k] = CfgToken.Replace(c.Settings[k], m => cfg.TryGetValue(m.Groups[1].Value, out var v) ? v : (missing.Add(m.Groups[1].Value) ? "" : ""));
+        }
+        Fix(Config.Source);
+        foreach (var d in Config.Destinations) Fix(d);
+        if (missing.Count > 0) throw new InvalidOperationException($"These configuration values are not set: {string.Join(", ", missing)}. Add them on the Configuration page.");
+    }
+
+    private async Task<ScriptContext> NewContextAsync(string msg, CancellationToken ct, Dictionary<string, object?>? channelMap = null, Dictionary<string, object?>? sourceMap = null) => new()
+    {
+        Msg = msg, Library = await _library.GetAsync(TenantId, ct), Route = RouteFn(ct), GlobalMap = _globalMap, TenantId = TenantId,
+        Config = await ConfigAsync(ct), ChannelMap = channelMap ?? new(), SourceMap = sourceMap ?? new()
+    };
+
     private IChannelRouter? _router;
     private Action<string, string>? RouteFn(CancellationToken ct) => _router is null ? null : (name, text) =>
     {
@@ -65,13 +93,22 @@ public sealed class ChannelRuntime : IAsyncDisposable
         if (errors.Count > 0) throw new InvalidOperationException(string.Join(" ", errors));
         try
         {
+            ResolveConfig(await ConfigAsync(ct));
+            if (Config.DeployScript is { Enabled: true } deploy)
+            {
+                try { await _scripts.TransformAsync(deploy, await NewContextAsync("", ct), ct); }
+                catch (ScriptException ex) { throw new InvalidOperationException("The deploy script failed: " + ex.Message, ex); }
+            }
             // fail at deploy time, not at 3 a.m., when a referenced mapping is not published
             foreach (var m in new[] { Config.Mapping }.Concat(Config.Destinations.Select(d => d.Mapping)).Where(m => m is { Enabled: true }))
                 await _mappings.GetPublishedAsync(TenantId, m!.MappingId, ct);
             foreach (var d in Config.Destinations.Where(d => d.Enabled))
                 Destinations[d.Name] = ConnectorFactory.CreateDestination(
                     new ConnectorContext(TenantId, ChannelId, Name, d, _options, _log, router));
-            Source = ConnectorFactory.CreateSource(new ConnectorContext(TenantId, ChannelId, Name, Config.Source, _options, _log, router));
+            var sctx = new ConnectorContext(TenantId, ChannelId, Name, Config.Source, _options, _log, router);
+            Source = Config.Source.Type == "script"
+                ? new ScriptSource(sctx, async token => await _scripts.ReadAsync(Config.SourceScript!, await NewContextAsync("", token), token))
+                : ConnectorFactory.CreateSource(sctx);
             await Source.StartAsync(ReceiveAsync, ct);
         }
         catch
@@ -99,7 +136,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
             var library = await _library.GetAsync(TenantId, ct);
             var ctx = new ScriptContext
             {
-                Msg = m.Content, Library = library, Route = RouteFn(ct),
+                Msg = m.Content, Library = library, Route = RouteFn(ct), TenantId = TenantId, Config = await ConfigAsync(ct),
                 GlobalMap = _globalMap,
                 SourceMap = m.SourceMap.ToDictionary(k => k.Key, k => (object?)k.Value)
             };
@@ -135,7 +172,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
                 }
                 var dctx = new ScriptContext
                 {
-                    Msg = transformed, Library = library, Route = RouteFn(ct), GlobalMap = _globalMap, SourceMap = ctx.SourceMap, ChannelMap = ctx.ChannelMap
+                    Msg = transformed, Library = library, Route = RouteFn(ct), TenantId = TenantId, Config = _config, GlobalMap = _globalMap, SourceMap = ctx.SourceMap, ChannelMap = ctx.ChannelMap
                 };
                 if (d.Filter is { } df && !await _scripts.FilterAsync(df, dctx, ct))
                 {
@@ -150,6 +187,12 @@ public sealed class ChannelRuntime : IAsyncDisposable
             var status = dests.Any(x => x.Status == DestStatus.Queued) ? MessageStatus.Queued
                 : dests.Count == 0 ? MessageStatus.Processed : MessageStatus.Filtered;
             await _messages.CompleteAsync(TenantId, id, transformed, status, null, dests, ct, extra);
+            if (Config.Postprocessor is { Enabled: true } post)
+            {
+                // runs after the deliveries are queued; a failure here is logged and does not fail the message
+                try { await _scripts.TransformAsync(post, new ScriptContext { Msg = transformed, Library = library, Route = RouteFn(ct), TenantId = TenantId, Config = _config, GlobalMap = _globalMap, ChannelMap = ctx.ChannelMap, SourceMap = ctx.SourceMap }, ct); }
+                catch (ScriptException ex) { _log.LogWarning("Postprocessor of channel {Channel} failed for message {Id}: {Error}", Name, id, ex.Message); }
+            }
             return new SinkResult(id, status, null);
         }
         catch (Exception ex) when (ex is ScriptException or ProcessingException or FormatException2 or X12ParseException)
@@ -215,8 +258,16 @@ public sealed class ChannelRuntime : IAsyncDisposable
     private static string MapToJson(Dictionary<string, object?> map)
         => JsonSerializer.Serialize(map.ToDictionary(k => k.Key, k => k.Value?.ToString() ?? ""));
 
+    private bool _disposed;
     public async ValueTask DisposeAsync()
     {
+        if (_disposed) return;
+        _disposed = true;
+        if (Source is not null && Config.UndeployScript is { Enabled: true } undeploy)
+        {
+            try { await _scripts.TransformAsync(undeploy, await NewContextAsync("", CancellationToken.None), CancellationToken.None); }
+            catch (Exception ex) { _log.LogWarning("Undeploy script of channel {Channel} failed: {Error}", Name, ex.Message); }
+        }
         if (Source is not null) { try { await Source.DisposeAsync(); } catch (Exception ex) { _log.LogDebug(ex, "source dispose"); } }
         foreach (var d in Destinations.Values) { try { await d.DisposeAsync(); } catch (Exception ex) { _log.LogDebug(ex, "dest dispose"); } }
     }

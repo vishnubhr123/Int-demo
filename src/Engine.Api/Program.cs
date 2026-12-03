@@ -94,6 +94,7 @@ MoreEndpoints.Map(app);
 BackupEndpoints.Map(app);
 PartnerEndpoints.Map(app);
 DiagnosticsEndpoints.Map(app);
+ConfigEndpoints.Map(app);
 app.MapFallbackToFile("index.html").AllowAnonymous();
 
 app.Run();

@@ -22,6 +22,7 @@ const Assistant = lazy(() => import('./pages/Operations').then(m => ({ default: 
 const ImportMirth = lazy(() => import('./pages/Operations').then(m => ({ default: m.ImportMirth })))
 const Partners = lazy(() => import('./pages/Partners').then(m => ({ default: m.Partners })))
 const HealthPage = lazy(() => import('./pages/Health').then(m => ({ default: m.HealthPage })))
+const Configuration = lazy(() => import('./pages/Configuration').then(m => ({ default: m.Configuration })))
 const Backup = lazy(() => import('./pages/Backup').then(m => ({ default: m.Backup })))
 const Schedules = lazy(() => import('./pages/Operations').then(m => ({ default: m.Schedules })))
 
@@ -97,6 +98,7 @@ function Shell() {
           <div className="section">Design</div>
           <Item to="/mappings" icon="mapping" label="Mapping Studio" />
           <Item to="/code-library" icon="code" label="Code library" />
+          <Item to="/configuration" icon="key" label="Configuration" />
           <Item to="/partners" icon="users" label="Partners" />
           {can('Editor') && <Item to="/import" icon="import" label="Import from Mirth" />}
           <div className="section">Help</div>
@@ -138,6 +140,7 @@ function Shell() {
           <Route path="/alerts" element={page(<Alerts />, true)} />
           <Route path="/assistant" element={page(<Assistant />)} />
           <Route path="/partners" element={page(<Partners />)} />
+          <Route path="/configuration" element={page(<Configuration />, true)} />
           {can('Editor') && <Route path="/import" element={page(<ImportMirth />)} />}
           {can('Admin') && <Route path="/users" element={page(<Users />, true)} />}
           {can('Admin') && <Route path="/backup" element={page(<Backup />)} />}

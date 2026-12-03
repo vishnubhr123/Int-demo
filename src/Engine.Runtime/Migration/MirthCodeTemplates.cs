@@ -36,12 +36,15 @@ public static class MirthCodeTemplates
             var n = t.Name; var i = 2;
             while (!names.Add(n)) n = $"{t.Name} {i++}";
             t.Name = n;
-            if (Java.IsMatch(code))
+            // Mirth syntax (for each, XML literals, .@attr) is rewritten; Mirth helpers such as DatabaseConnectionFactory and HttpClient are provided
+            var blockers = MirthPrelude.Blockers(code);
+            if (blockers.Count > 0)
             {
-                var conv = E4xConverter.Convert(code);
-                if (conv.Complete) { t.Code = conv.Code; t.Warnings.Add("Converted automatically from Mirth's XML syntax. Please read it once."); }
-                else { t.Enabled = false; t.Warnings.Add("Uses Mirth or Java objects (" + string.Join(", ", Java.Matches(code).Select(m => m.Value.Trim()).Distinct().Take(3)) + "). Imported switched off. Port it, then switch it on."); }
+                t.Enabled = false;
+                t.Warnings.Add("Uses " + string.Join(", ", blockers) + ". Imported switched off. Port it, then switch it on.");
             }
+            else if (Java.IsMatch(code)) t.Warnings.Add("Uses Mirth objects; NexBridge provides Mirth-compatible versions. Test it with a real message.");
+            t.Code = blockers.Count > 0 ? code : MirthPrelude.Rewrite(code);
             if (t.Enabled && runner.CheckLibrary(t.Code) is { } problem) { t.Enabled = false; t.Warnings.Add("The code does not load here: " + problem); }
             list.Add(t);
         }

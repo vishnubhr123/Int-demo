@@ -14,6 +14,8 @@ public sealed class MirthImportResult
     public List<string> Warnings { get; set; } = new();
     /// <summary>Things that could not be converted at all.</summary>
     public List<string> Unsupported { get; set; } = new();
+    /// <summary>Configuration values the channel needs (hosts, folders, passwords that came from Mirth properties).</summary>
+    public List<string> ConfigKeys { get; set; } = new();
     public bool Complete => Unsupported.Count == 0 && Warnings.Count == 0;
 }
 
@@ -76,6 +78,33 @@ public static class MirthImporter
                 r.Warnings.Add($"{missing.Count} destination(s) send to Mirth channels that are not in this import ({string.Join(", ", missing.Take(4))}{(missing.Count > 4 ? ", ..." : "")}). Set the channel name by hand, or import those channels together with this one.");
         }
     }
+    // $props.getProperty('X'), ${X} and $X in connector settings are Mirth configuration references
+    private static readonly Regex PropsRef = new(@"\$\{?props\.getProperty\(\s*['""](?<k>[^'""]+)['""]\s*\)\}?", RegexOptions.Compiled);
+    private static readonly Regex BareRef = new(@"\$\{?(?<k>[A-Z][A-Z0-9_]{2,})\}?", RegexOptions.Compiled);
+    private static readonly Regex ScriptRef = new(@"(?:getProperty|configurationMap\.get|\$cfg)\(\s*['""](?<k>[A-Za-z0-9_.\-]+)['""]", RegexOptions.Compiled);
+
+    private static void ConfigReferences(MirthImportResult r)
+    {
+        var keys = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Fix(ConnectorConfig c)
+        {
+            foreach (var k in c.Settings.Keys.ToList())
+            {
+                var v = c.Settings[k];
+                v = PropsRef.Replace(v, m => { keys.Add(m.Groups["k"].Value); return "{{cfg." + m.Groups["k"].Value + "}}"; });
+                v = BareRef.Replace(v, m => { keys.Add(m.Groups["k"].Value); return "{{cfg." + m.Groups["k"].Value + "}}"; });
+                c.Settings[k] = v;
+            }
+        }
+        Fix(r.Config.Source);
+        foreach (var d in r.Config.Destinations) Fix(d);
+        foreach (var s in r.Config.AllScripts())
+            foreach (Match m in ScriptRef.Matches(s.Code)) keys.Add(m.Groups["k"].Value);
+        r.ConfigKeys = keys.ToList();
+        if (keys.Count > 0)
+            r.Warnings.Add($"This channel reads {keys.Count} configuration value(s) that came from Mirth properties: {string.Join(", ", keys.Take(12))}{(keys.Count > 12 ? ", ..." : "")}. Enter them on the Configuration page before starting it.");
+    }
+
     private static ScriptConfig? CombineScripts(ScriptConfig? a, ScriptConfig? b)
     {
         if (a is null) return b;
@@ -101,9 +130,12 @@ public static class MirthImporter
 
         if (ScriptOf(ch.Element("preprocessingScript")?.Value) is { } pre)
             r.Config.Preprocessor = Port("preprocessor", pre, r, Types.Raw);
-        if (ScriptOf(ch.Element("postprocessingScript")?.Value) is not null) r.Warnings.Add("The postprocessor script was not imported. Use a second channel or destination to do work after delivery.");
-        if (ScriptOf(ch.Element("deployScript")?.Value) is not null || ScriptOf(ch.Element("undeployScript")?.Value) is not null)
-            r.Warnings.Add("Deploy/undeploy scripts are not supported. Use globalMap values set in a transformer instead.");
+        if (ScriptOf(ch.Element("postprocessingScript")?.Value) is { } post)
+            r.Config.Postprocessor = Port("postprocessor", post, r, Types.Raw, isTransformer: true);
+        if (ScriptOf(ch.Element("deployScript")?.Value) is { } dep)
+            r.Config.DeployScript = Port("deploy", dep, r, Types.Raw, isTransformer: true);
+        if (ScriptOf(ch.Element("undeployScript")?.Value) is { } undep)
+            r.Config.UndeployScript = Port("undeploy", undep, r, Types.Raw, isTransformer: true);
 
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var c in ch.Element("destinationConnectors")?.Elements("connector") ?? [])
@@ -117,6 +149,7 @@ public static class MirthImporter
             r.Config.Destinations.Add(d);
         }
         if (r.Config.Destinations.Count == 0) r.Unsupported.Add("No destination could be converted, so the channel cannot be deployed. Add a destination.");
+        ConfigReferences(r);
         if (T(c: ch, "properties", "messageStorageMode") is { Length: > 0 } mode && mode != "DEVELOPMENT")
             r.Warnings.Add($"Mirth message storage mode was {mode}. NexBridge always stores messages; set the retention in Settings.");
         return r;
@@ -165,8 +198,10 @@ public static class MirthImporter
                 cfg.Type = "channel";
                 break;
             case "JavaScriptReceiverProperties":
-                cfg.Type = "api";
-                r.Unsupported.Add("JavaScript Reader source. Rebuild it as a REST/API source, or a scheduled database source.");
+                cfg.Type = "script";
+                Poll(cfg, p!, r);
+                r.Config.SourceScript = Port("JavaScript Reader", T(p!, "script"), r, Types.Raw, isTransformer: true);
+                if (r.Config.SourceScript is null) r.Unsupported.Add("The JavaScript Reader has no script.");
                 break;
             default:
                 cfg.Type = "http";

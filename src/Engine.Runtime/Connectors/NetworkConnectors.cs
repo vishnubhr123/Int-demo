@@ -501,3 +501,13 @@ public sealed class ScriptDestination(ConnectorContext ctx) : IDestinationConnec
     public Task SendAsync(OutboundMessage m, CancellationToken ct) => Task.CompletedTask;
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
+/// <summary>JavaScript Reader: runs a script on the polling schedule; each value it returns becomes a message.</summary>
+public sealed class ScriptSource(ConnectorContext ctx, Func<CancellationToken, Task<List<string>>> read) : PollingSource(ctx)
+{
+    protected override async Task PollAsync(MessageSink sink, CancellationToken ct)
+    {
+        var items = await read(ct);
+        foreach (var text in items)
+            await sink(new InboundMessage(text, new Dictionary<string, string> { ["source"] = "script" }), ct);
+    }
+}

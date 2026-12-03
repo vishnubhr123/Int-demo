@@ -14,9 +14,23 @@ public sealed record ChannelState(string State, string? Error, DateTime? Deploye
 /// <summary>Deploys channels, runs the destination dispatcher (retry queue), and prunes old messages.</summary>
 public sealed class EngineManager(
     ChannelRepo channels, MessageRepo messages, ScriptRunner scripts, MappingResolver mappings, ControlNumberRepo controls, TemplateLibrary library, MessageArchiver archiver,
-    EngineOptions options, ILogger<EngineManager> log)
+    EngineOptions options, ILogger<EngineManager> log, ConfigRepo configRepo)
     : BackgroundService, IChannelRouter
 {
+    /// <summary>Restarts this tenant's running channels on this node, so new configuration values reach connector settings.</summary>
+    public async Task<int> RestartTenantAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        var n = 0;
+        foreach (var rt in _running.Values.Where(r => r.TenantId == tenantId).ToList())
+        {
+            var row = await channels.GetAsync(tenantId, rt.ChannelId, ct);
+            if (row is null) continue;
+            await UndeployAsync(rt.ChannelId);
+            try { await DeployAsync(row, ct); n++; } catch (Exception ex) when (ex is not OperationCanceledException) { /* shown as FAILED in the UI */ }
+        }
+        return n;
+    }
+
     private readonly ConcurrentDictionary<Guid, ChannelRuntime> _running = new();
     private readonly ConcurrentDictionary<Guid, string> _failures = new();
     private readonly ConcurrentDictionary<Guid, ConcurrentDictionary<string, object?>> _globals = new();
@@ -41,7 +55,7 @@ public sealed class EngineManager(
             if (_running.TryRemove(row.Id, out var old)) await old.DisposeAsync();
             _failures.TryRemove(row.Id, out _);
             var globals = _globals.GetOrAdd(row.TenantId, _ => new());
-            var rt = new ChannelRuntime(row, messages, scripts, mappings, controls, library, options, log, globals);
+            var rt = new ChannelRuntime(row, messages, scripts, mappings, controls, library, options, log, globals, configRepo);
             try
             {
                 await rt.StartAsync(this, _stopping == default ? ct : _stopping);

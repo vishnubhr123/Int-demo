@@ -137,7 +137,7 @@ public static class MoreEndpoints
             }
             return Results.Ok(new
             {
-                channels = results.Select(r => new { r.Name, r.Description, r.MirthId, r.Complete, r.Warnings, r.Unsupported, config = SecretMasker.MaskCopy(r.Config) }),
+                channels = results.Select(r => new { r.Name, r.Description, r.MirthId, r.Complete, r.Warnings, r.Unsupported, r.ConfigKeys, config = SecretMasker.MaskCopy(r.Config) }),
                 created
             });
         }).RequireAuthorization(Policies.Editor);
@@ -169,7 +169,7 @@ public static class MoreEndpoints
                 files.Add(new
                 {
                     file, error,
-                    channels = results.Select(r => new { r.Name, r.Description, r.MirthId, r.Complete, r.Warnings, r.Unsupported, config = new { source = new { type = r.Config.Source.Type }, destinations = r.Config.Destinations.Select(d => new { d.Name, d.Type }) } }),
+                    channels = results.Select(r => new { r.Name, r.Description, r.MirthId, r.Complete, r.Warnings, r.Unsupported, r.ConfigKeys, config = new { source = new { type = r.Config.Source.Type }, destinations = r.Config.Destinations.Select(d => new { d.Name, d.Type }) } }),
                     created
                 });
             }

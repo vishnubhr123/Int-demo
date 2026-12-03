@@ -13,6 +13,10 @@ const SNIPPETS: Record<string, string> = {
   'JSON: add a field': "var o = JSON.parse(msg);\no.processedAt = DateUtil.now();\nreturn o;",
   'CSV to JSON (first row = header)': "var lines = msg.split(/\\r?\\n/).filter(function(l){return l.length;});\nvar head = lines.shift().split(',');\nreturn lines.map(function(l){var c=l.split(','),o={};head.forEach(function(h,i){o[h.trim()]=c[i];});return o;});",
 }
+const READER_SNIPPETS: Record<string, string> = {
+  'Read new rows from a database': "var db = DatabaseConnectionFactory.createDatabaseConnection('org.postgresql.Driver', $cfg('DB.url'), $cfg('DB.user'), $cfg('DB.password'));\nvar rs = db.executeCachedQuery(\"select id, payload from outbox where sent = false limit 100\");\nvar out = [];\nwhile (rs.next()) out.push(rs.getString('payload'));\ndb.close();\nreturn out;",
+  'Call a web service': "var client = new DefaultHttpClient();\nvar get = new HttpGet($cfg('API.url'));\nget.setHeader('Accept', 'application/json');\nvar res = client.execute(get);\nreturn EntityUtils.toString(res.getEntity());",
+}
 const FILTER_SNIPPETS: Record<string, string> = {
   'Accept everything': 'return true;',
   'Only invoices (X12 810)': "return msg.indexOf('ST*810') >= 0;",
@@ -20,6 +24,7 @@ const FILTER_SNIPPETS: Record<string, string> = {
   'Skip empty messages': 'return msg.trim().length > 0;',
 }
 
+const DATA_TYPES: [string, string][] = [['raw', 'Text (raw)'], ['XML', 'XML'], ['HL7V2', 'HL7 v2'], ['EDI/X12', 'X12 EDI'], ['JSON', 'JSON'], ['DELIMITED', 'Delimited (CSV)']]
 const NO_TEST = new Set(['file', 'channel', 'script'])
 interface TestResult { ok: boolean; message: string; milliseconds: number; steps: string[] }
 
@@ -102,10 +107,19 @@ function ScriptEditor({ title, help, value, onChange, kind, snippets, canCs }: {
           </select>
           <select value={s.language} onChange={e => onChange({ ...s, language: e.target.value })} aria-label="Language">
             <option value="javascript">JavaScript</option>
+            <option value="mirth">Mirth-style JavaScript (msg as XML)</option>
             {canCs && <option value="csharp">C#</option>}
           </select>
         </div>
       </div>
+      {s.language === 'mirth' && (
+        <div className="row small" style={{ margin: '6px 0' }}>
+          <span className="muted">msg is read as</span>
+          <select value={s.inType || 'raw'} onChange={e => onChange({ ...s, inType: e.target.value })} aria-label="Incoming data type">{DATA_TYPES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+          <span className="muted">and written back as</span>
+          <select value={s.outType || s.inType || 'raw'} onChange={e => onChange({ ...s, outType: e.target.value })} aria-label="Outgoing data type">{DATA_TYPES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+        </div>
+      )}
       <textarea className="code" rows={7} spellCheck={false} value={s.code} placeholder="Leave empty to skip this step"
         onChange={e => onChange(e.target.value.trim() ? { ...s, code: e.target.value } : null)} />
       <div className="row"><button type="button" onClick={() => setTesting(true)} disabled={!s.code.trim()}>Test with sample data</button></div>
@@ -160,7 +174,7 @@ function MappingPicker({ label, value, list, onChange }: { label: string; value?
   )
 }
 
-type Tab = 'general' | 'source' | 'steps' | 'destinations' | 'reliability' | 'access'
+type Tab = 'general' | 'source' | 'steps' | 'destinations' | 'lifecycle' | 'reliability' | 'access'
 
 interface UserLite { id: string; email: string; displayName: string; role: string }
 
@@ -259,7 +273,7 @@ export function ChannelEditor() {
   if (!loaded || !catalog.data) return error ? <div className="error">{error}</div> : <p className="muted">Loading…</p>
   const defs = catalog.data
   const canCs = me?.role === 'SuperAdmin'
-  const tabs: [Tab, string][] = [['general', 'General'], ['source', 'Source'], ['steps', 'Filter & transform'], ['destinations', 'Destinations'], ['reliability', 'Retries'], ...(can('Admin') && !isNew ? [['access', 'Access'] as [Tab, string]] : [])]
+  const tabs: [Tab, string][] = [['general', 'General'], ['source', 'Source'], ['steps', 'Filter & transform'], ['destinations', 'Destinations'], ['lifecycle', 'Start, stop & after'], ['reliability', 'Retries'], ...(can('Admin') && !isNew ? [['access', 'Access'] as [Tab, string]] : [])]
 
   return (
     <>
@@ -288,6 +302,8 @@ export function ChannelEditor() {
           <div className="card"><h3>Where does the data come from?</h3>
             <ConnectorForm defs={defs} role="source" value={config.source} channelId={isNew ? undefined : id} onChange={s => edit(c => ({ ...c, source: s }))} />
             {config.source.type === 'http' && !isNew && <p className="small muted">Send data with <code>POST /ingest/{id}</code> and the header <code>X-Api-Key</code>.</p>}
+            {config.source.type === 'script' && <div style={{ marginTop: 12 }}><ScriptEditor title="Reader script" help="Runs on the schedule above. Return a string for one message, an array for several, or nothing when there is no data. DatabaseConnectionFactory, HTTP calls and configurationMap are available." kind="transform" snippets={READER_SNIPPETS} canCs={false}
+              value={config.sourceScript ?? { language: 'mirth', code: '', enabled: true, inType: 'raw' }} onChange={s => edit(c => ({ ...c, sourceScript: s }))} /></div>}
           </div>
         )}
         {tab === 'steps' && (
@@ -334,6 +350,17 @@ export function ChannelEditor() {
               )
             })}
             <button onClick={() => edit(c => ({ ...c, destinations: [...c.destinations, { name: `Destination ${c.destinations.length + 1}`, type: 'file', enabled: true, settings: { directory: 'outbox' } }] }))}>Add destination</button>
+          </div>
+        )}
+        {tab === 'lifecycle' && (
+          <div className="stack">
+            <p className="muted small">These run outside the normal message flow, like Mirth's deploy, undeploy and postprocessor scripts. Values set with globalMap.put(...) when the channel starts are available to every message.</p>
+            <ScriptEditor title="When the channel starts" help="Runs once each time the channel starts. If it fails, the channel does not start." kind="transform" snippets={{}} canCs={false}
+              value={config.deployScript} onChange={s => edit(c => ({ ...c, deployScript: s }))} />
+            <ScriptEditor title="When the channel stops" help="Runs once when the channel stops. A failure is logged." kind="transform" snippets={{}} canCs={false}
+              value={config.undeployScript} onChange={s => edit(c => ({ ...c, undeployScript: s }))} />
+            <ScriptEditor title="After each message" help="Runs after the message is processed and its deliveries are queued (not after they are delivered). A failure is logged and does not fail the message." kind="transform" snippets={{}} canCs={false}
+              value={config.postprocessor} onChange={s => edit(c => ({ ...c, postprocessor: s }))} />
           </div>
         )}
         {tab === 'reliability' && (
