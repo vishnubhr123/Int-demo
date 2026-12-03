@@ -18,7 +18,7 @@ import { ErrorText, Field, Modal, PageHead, fmt, useAsync } from '../ui'
 interface RoutineParam { key: string; label: string; kind: string; help: string; default?: string | null }
 interface RoutineInfo { id: string; name: string; whatItDoes: string; params: RoutineParam[] }
 interface Reason { code: string; title: string; whatToDo: string }
-interface Catalog { routines: RoutineInfo[]; formats: string[]; kinds: string[]; reasons: Reason[]; delimitedFields: string[]; oncareSac: Record<string, string>; oncareRules: { key: string; title: string; family: string }[] }
+export interface Catalog { routines: RoutineInfo[]; formats: string[]; kinds: string[]; reasons: Reason[]; delimitedFields: string[]; oncareSac: Record<string, string>; oncareRules: { key: string; title: string; family: string }[] }
 type Params = Record<string, unknown>
 interface Step { id: string; params: Params }
 interface Definition { vendor: string; document: string; format: string; formatSettings: { taxImpliedDecimals: boolean; shipToQualifiers: string[]; delimiter: string; columns: Record<string, string> }; routines: Step[]; tolerance: number }
@@ -277,7 +277,7 @@ function MapEditor({ value, onChange, values }: { value: Record<string, string>;
 
 interface TestDoc { invoiceNumber: string; documentType: string; poNumber: string; transactionId: string; customer: { customerCode: string; tenantId: string; platform: string }; summary: Record<string, number>; stated: { total?: number | null }; lines: number; held: boolean; trace: string[]; holdDetails: { code: string; message: string; title: string; whatToDo: string }[] }
 
-function TryFile({ id, dirty }: { id: string; dirty: boolean }) {
+export function TryFile({ id, dirty }: { id: string; dirty: boolean }) {
   const [text, setText] = useState('')
   const [res, setRes] = useState<{ failed?: string | null; documents: TestDoc[]; canonical: unknown } | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -324,7 +324,7 @@ export function DocResult({ d }: { d: TestDoc }) {
 interface ParityFile { id: string; name: string; source: string; invoices: number; passed: boolean; failed?: string | null; held: { invoiceNumber: string; codes: string[] }[]; diffs: { key: string; invoice: string; field: string; expected: string; actual: string; money: boolean; explanation?: string | null }[] }
 interface ParityResult { files: ParityFile[]; unexplainedMoney: number; checks: { key: string; ok: boolean; text: string }[]; go: boolean; golive: { shadowStarted?: string | null; owner?: string | null; ownerApprovedAt?: string | null; rollbackReady: boolean; notes?: string | null }; shadowDays: number }
 
-function ParityPanel({ id, cat }: { id: string; cat: Catalog }) {
+export function ParityPanel({ id, cat }: { id: string; cat: Catalog }) {
   const { can } = useAuth()
   const r = useAsync(() => api<ParityResult>(`/api/profiles/${id}/parity`), [id])
   const [error, setError] = useState<string | null>(null)

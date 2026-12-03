@@ -117,6 +117,7 @@ BackupEndpoints.Map(app);
 PartnerEndpoints.Map(app);
 InvoiceRuleEndpoints.Map(app);
 ProfileEndpoints.Map(app);
+PortalEndpoints.Map(app);
 DiagnosticsEndpoints.Map(app);
 ConfigEndpoints.Map(app);
 OpsEndpoints.Map(app);

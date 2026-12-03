@@ -458,3 +458,22 @@ tr.unexplained td { background: #fff6e5; }
 .steps span { padding: 4px 10px; border-radius: 12px; border: 1px solid; }
 .steps .ok { color: var(--ok); border-color: var(--ok); background: #effaf3; } .steps .bad { color: var(--bad); border-color: var(--bad); background: #fdf0f0; }
 .steps .wait { color: #8a5a00; border-color: #e0a73a; background: #fff6e5; } .steps .off { color: #9aa3b2; border-color: #d5dae3; }
+
+/* ---------- integration portal ---------- */
+.portal-stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+@media (max-width: 1100px) { .portal-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .portal-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.stat.as-link { text-align: left; cursor: pointer; height: auto; display: block; font: inherit; }
+.stat.as-link:hover { background: var(--lp-color-hover); }
+.lifecycle { list-style: none; display: flex; gap: 0; padding: 0; margin: 14px 0; overflow-x: auto; counter-reset: s; }
+.lifecycle li { flex: 1 1 0; min-width: 120px; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; position: relative; font-size: 12.5px; color: var(--lp-color-text-muted); padding: 0 4px; }
+.lifecycle li::before { content: ''; position: absolute; top: 13px; left: -50%; width: 100%; height: 2px; background: #d5dae3; z-index: 0; }
+.lifecycle li:first-child::before { display: none; }
+.lifecycle li.done::before, .lifecycle li.next::before { background: var(--ok); }
+.lifecycle .ln { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: #fff; border: 2px solid #d5dae3; font-weight: 800; z-index: 1; }
+.lifecycle li.done .ln { background: var(--ok); border-color: var(--ok); color: #fff; }
+.lifecycle li.next .ln { border-color: var(--lp-color-primary); color: var(--lp-color-primary); }
+.lifecycle li.done .lt { color: var(--lp-color-text); } .lifecycle li.next .lt { color: var(--lp-color-primary); font-weight: 800; }
+.dest-card { border: 1px solid var(--lp-color-border); border-radius: 8px; padding: 12px; }
+
+@media (max-width: 700px) { .loglines td { white-space: normal; word-break: break-word; } .loglines td:first-child { white-space: nowrap; } .logpanel { min-width: 0; max-width: 100%; } }

@@ -34,7 +34,28 @@ public static class ProfileEndpoints
         holdDetails = d.Holds.Select(h => new { h.Code, h.Message, title = HoldReasons.Get(h.Code).Title, whatToDo = HoldReasons.Get(h.Code).WhatToDo })
     };
 
-    private sealed record Golive(string? ShadowStarted, string? Owner, string? OwnerApprovedAt, bool RollbackReady, string? Notes);
+    public sealed record Golive(string? ShadowStarted, string? Owner, string? OwnerApprovedAt, bool RollbackReady, string? Notes);
+    public sealed record GoCheck(string Key, bool Ok, string Text);
+    public sealed record ParityOutcome(List<object> Files, int UnexplainedMoney, int UnexplainedOther, Golive Golive, int ShadowDays, List<GoCheck> Checks, bool Go);
+
+    /// <summary>Golden-file replay plus the go/no-go checklist of a profile. Used by the profile page and by promotion to production.</summary>
+    public static async Task<ParityOutcome> ParityAsync(VendorProfileRepo repo, Guid tenantId, VendorProfileRow row, CancellationToken ct)
+    {
+        var golden = await repo.GoldenAsync(tenantId, row.Id, ct);
+        var files = await Task.Run(() => { var l = Replay(VendorProfile.FromJson(row.Draft), golden, out var m, out var o); return (l: l, m: m, o: o); }, ct);
+        var gl = JsonSerializer.Deserialize<Golive>(row.Golive, J) ?? new Golive(null, null, null, false, null);
+        var shadowDays = WorkingDays(gl.ShadowStarted);
+        var checks = new List<GoCheck>
+        {
+            new("approved", row.Status == "APPROVED", row.Status == "APPROVED" ? $"Profile approved by a second person (version {row.ApprovedVersion})." : "The current draft is not approved yet."),
+            new("golden", golden.Count > 0, golden.Count > 0 ? $"{golden.Count} golden file(s) in the certification set." : "Add at least one real file with the old path's output (certification set)."),
+            new("parity", golden.Count > 0 && files.m == 0, files.m == 0 ? "No unexplained money differences against the old path." : $"{files.m} unexplained money difference(s) against the old path."),
+            new("shadow", shadowDays >= 5, gl.ShadowStarted is null ? "Shadow run not started (at least 5 working days of live copies)." : $"Shadow running for {shadowDays} working day(s) (5 needed)."),
+            new("owner", !string.IsNullOrWhiteSpace(gl.Owner) && !string.IsNullOrWhiteSpace(gl.OwnerApprovedAt), string.IsNullOrWhiteSpace(gl.Owner) ? "No go decision from the business owner yet." : $"Go given by {gl.Owner} on {gl.OwnerApprovedAt}."),
+            new("rollback", gl.RollbackReady, gl.RollbackReady ? "The old path stays ready to roll back." : "Confirm the old path stays ready to roll back."),
+        };
+        return new ParityOutcome(files.l, files.m, files.o, gl, shadowDays, checks, checks.All(c => c.Ok));
+    }
 
     /// <summary>Working days (Mon-Fri) from the shadow start to today.</summary>
     private static int WorkingDays(string? start)
@@ -210,20 +231,8 @@ public static class ProfileEndpoints
         {
             var row = await repo.GetAsync(http.TenantId(), id, ct);
             if (row is null) return Results.NotFound();
-            var golden = await repo.GoldenAsync(http.TenantId(), id, ct);
-            var files = await Task.Run(() => { var l = Replay(VendorProfile.FromJson(row.Draft), golden, out var m, out var o); return (l: l, m: m, o: o); }, ct);
-            var gl = JsonSerializer.Deserialize<Golive>(row.Golive, J) ?? new Golive(null, null, null, false, null);
-            var shadowDays = WorkingDays(gl.ShadowStarted);
-            var checks = new[]
-            {
-                new { key = "approved", ok = row.Status == "APPROVED", text = row.Status == "APPROVED" ? $"Profile approved by a second person (version {row.ApprovedVersion})." : "The current draft is not approved yet." },
-                new { key = "golden", ok = golden.Count > 0, text = golden.Count > 0 ? $"{golden.Count} golden file(s) saved from the old path." : "Save at least one real file with the old path's output." },
-                new { key = "parity", ok = golden.Count > 0 && files.m == 0, text = files.m == 0 ? "No unexplained money differences against the old path." : $"{files.m} unexplained money difference(s) against the old path." },
-                new { key = "shadow", ok = shadowDays >= 5, text = gl.ShadowStarted is null ? "Shadow run not started (at least 5 working days of live copies)." : $"Shadow running for {shadowDays} working day(s) (5 needed)." },
-                new { key = "owner", ok = !string.IsNullOrWhiteSpace(gl.Owner) && !string.IsNullOrWhiteSpace(gl.OwnerApprovedAt), text = string.IsNullOrWhiteSpace(gl.Owner) ? "No go decision from the business owner yet." : $"Go given by {gl.Owner} on {gl.OwnerApprovedAt}." },
-                new { key = "rollback", ok = gl.RollbackReady, text = gl.RollbackReady ? "The old path stays ready to roll back." : "Confirm the old path stays ready to roll back." },
-            };
-            return Results.Ok(new { files = files.l, unexplainedMoney = files.m, unexplainedOther = files.o, golive = gl, shadowDays, checks, go = checks.All(c => c.ok) });
+            var p = await ParityAsync(repo, http.TenantId(), row, ct);
+            return Results.Ok(new { files = p.Files, unexplainedMoney = p.UnexplainedMoney, unexplainedOther = p.UnexplainedOther, golive = p.Golive, shadowDays = p.ShadowDays, checks = p.Checks, go = p.Go });
         });
 
         g.MapPost("/{id:guid}/golden/{goldenId:guid}/explain", async (Guid id, Guid goldenId, ExplainRequest req, HttpContext http, VendorProfileRepo repo, AuditRepo audit, CancellationToken ct) =>

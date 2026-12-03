@@ -103,3 +103,8 @@ All nine phases have working code. Honest limits are listed at the end.
 - Channel step "Vendor profile"; duplicates per vendor are held; held messages are never delivered or pruned.
 - Layout: pages scroll instead of cutting content off on short screens (the Health page grid could not be reached); `web/e2e/layout.mjs` checks every page at 1366x768, 1024x600, tablet and phone. Empty charts say so. Tabs scroll on phones. Notifications moved to the bottom right.
 - Tests: 169 automated, 83 browser checks, layout audit clean.
+
+## Added: Integration Portal (tested)
+- Flows (Integration Portal > Flows): onboarding from a template, samples and certification set, connections with pickup schedule, deliveries with routing by platform/customer/tenant/ship-to/document type, test path, production with a second person's approval, production connection settings, rollback, audit.
+- Service levels per flow (on-time delivery, failed messages, held documents resolved in time) and alert types "A flow misses its service level" and "Documents are held too long".
+- Tests: 171 automated, 92 browser checks; layout audit clean at 1366x768, 1024x600, tablet and phone (the dashboard log no longer runs off a phone screen).

@@ -74,11 +74,15 @@ public static class AlertKinds
     public const string StuckQueue = "stuck-queue";
     public const string ChannelDown = "channel-down";
     public const string ConnectionDown = "connection-down";
-    public static readonly string[] All = [Errors, NoMessages, StuckQueue, ChannelDown, ConnectionDown];
+    /// <summary>Documents held (vendor profile check) for longer than the window.</summary>
+    public const string HeldDocuments = "held-documents";
+    /// <summary>A flow of the Integration Portal misses one of its service levels.</summary>
+    public const string SloBreach = "slo-breach";
+    public static readonly string[] All = [Errors, NoMessages, StuckQueue, ChannelDown, ConnectionDown, HeldDocuments, SloBreach];
 }
 
 /// <summary>Evaluates alert rules and notifies by webhook and email. Each rule has a cool-down so it does not repeat every minute.</summary>
-public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineManager engine, ConnectivityMonitor connectivity, AlertOptions options, EngineOptions engineOptions, Mailer mailer, ILogger<AlertService> log) : BackgroundService
+public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineManager engine, ConnectivityMonitor connectivity, AlertOptions options, EngineOptions engineOptions, Mailer mailer, ILogger<AlertService> log, FlowRepo? flows = null, global::Engine.Data.Db? db = null) : BackgroundService
 {
     private readonly ConcurrentDictionary<Guid, DateTime> _nextCheck = new();
     private readonly HttpClient _http = SafeHttp.Create(engineOptions, 15);
@@ -148,6 +152,24 @@ public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineM
                     // Threshold = failed checks in a row before alerting (1 = at the first failure)
                     var bad = connectivity.For(r.TenantId).Where(s => !s.Ok && (r.ChannelId is null || s.ChannelId == r.ChannelId) && s.FailuresInARow >= Math.Max(1, r.Threshold)).ToList();
                     return bad.Count > 0 ? "Cannot reach: " + string.Join("; ", bad.Take(10).Select(s => $"{s.Channel} / {s.Connector} ({s.Target}): {s.Message}")) + (bad.Count > 10 ? $" and {bad.Count - 10} more." : "") : null;
+                }
+            case AlertKinds.HeldDocuments:
+                {
+                    if (db is null) return null;
+                    await using var c = await db.OpenTenantAsync(r.TenantId, ct);
+                    var n = await Dapper.SqlMapper.ExecuteScalarAsync<long>(c,
+                        "select count(*) from messages m where m.status = 'HELD' and m.received_at < now() - make_interval(mins => @w) and (@ch::uuid is null or m.channel_id = @ch) and not exists (select 1 from messages x where x.original_message_id = m.id)",
+                        new { w = r.WindowMinutes, ch = r.ChannelId });
+                    return n >= Math.Max(1, r.Threshold) ? $"{n} document(s) held for more than {r.WindowMinutes} minutes on {scope}. See Held documents." : null;
+                }
+            case AlertKinds.SloBreach:
+                {
+                    if (flows is null) return null;
+                    var breached = new List<string>();
+                    foreach (var f in (await flows.ListAsync(r.TenantId, ct)).Where(f => r.ChannelId is null || f.ProdChannelId == r.ChannelId || f.TestChannelId == r.ChannelId))
+                        if (await FlowSlo.MeasureAsync(flows, f, ct) is { Breached: true } rep)
+                            breached.Add($"{f.Name}: " + string.Join("; ", rep.Objectives.Where(o => o.State == "breached").Select(o => $"{o.Name} {o.Actual} (target {o.Target})")));
+                    return breached.Count > 0 ? "Service level missed. " + string.Join(" | ", breached) : null;
                 }
             default: return null;
         }

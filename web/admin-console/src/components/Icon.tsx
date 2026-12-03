@@ -9,6 +9,7 @@ const PATHS: Record<string, string> = {
   import: 'M12 3v12m0 0l-4-4m4 4l4-4M4 17v3h16v-3',
   users: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm8 0a2.5 2.5 0 1 0 0-5M3 20c0-3.3 2.7-5 6-5s6 1.7 6 5M16 15c2.8 0 5 1.4 5 5',
   audit: 'M7 3h8l4 4v14H7V3zm8 0v4h4M10 12h6M10 16h6',
+  portal: 'M4 5h16v4H4V5zm0 6h7v8H4v-8zm9 0h7v8h-7v-8z',
   hold: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm-2 6v6m4-6v6',
   profile: 'M5 4h14v16H5V4zm4 4h6M9 12h6M9 16h3',
   invoice: 'M6 3h12v18l-3-2-3 2-3-2-3 2V3zm3 5h6M9 11h6M9 14h4',

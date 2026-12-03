@@ -125,6 +125,15 @@ public sealed class DestinationConfig : ConnectorConfig
     public MappingRef? Mapping { get; set; }
     /// <summary>When true this destination receives the X12 acknowledgment instead of the message.</summary>
     public bool SendsAck { get; set; }
+    /// <summary>Routing by configuration (vendor profile channels): only documents whose field matches one of the values go here.</summary>
+    public RouteRule? Route { get; set; }
+}
+public sealed class RouteRule
+{
+    /// <summary>customer.platform, customer.customerCode, customer.tenantId, shipTo.id or documentType.</summary>
+    public string Field { get; set; } = "customer.platform";
+    public List<string> Values { get; set; } = [];
+    public static readonly string[] Fields = ["customer.platform", "customer.customerCode", "customer.tenantId", "shipTo.id", "documentType"];
 }
 
 public sealed class ChannelConfig

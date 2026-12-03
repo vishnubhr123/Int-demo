@@ -26,6 +26,8 @@ const Profiles = lazy(() => import('./pages/Profiles').then(m => ({ default: m.P
 const ProfileEditor = lazy(() => import('./pages/Profiles').then(m => ({ default: m.ProfileEditor })))
 const Held = lazy(() => import('./pages/Held').then(m => ({ default: m.Held })))
 const Trace = lazy(() => import('./pages/Trace').then(m => ({ default: m.Trace })))
+const Portal = lazy(() => import('./pages/Portal').then(m => ({ default: m.Portal })))
+const FlowPage = lazy(() => import('./pages/Portal').then(m => ({ default: m.FlowPage })))
 const HealthPage = lazy(() => import('./pages/Health').then(m => ({ default: m.HealthPage })))
 const Configuration = lazy(() => import('./pages/Configuration').then(m => ({ default: m.Configuration })))
 const Settings = lazy(() => import('./pages/Settings').then(m => ({ default: m.Settings })))
@@ -111,18 +113,20 @@ function Shell() {
           <Item to="/" icon="dashboard" label="Dashboard" end />
           <Item to="/channels" icon="channels" label="Channels" />
           <Item to="/messages" icon="messages" label="Messages" />
-          <Item to="/held" icon="hold" label="Held documents" />
-          <Item to="/trace" icon="search" label="Find a document" />
           <Item to="/monitoring" icon="health" label="Health" />
           <Item to="/alerts" icon="alerts" label="Alerts" />
           <Item to="/schedules" icon="schedule" label="Schedules" />
+          <div className="section">Integration Portal</div>
+          <Item to="/portal" icon="portal" label="Flows" />
+          <Item to="/held" icon="hold" label="Held documents" />
+          <Item to="/trace" icon="search" label="Find a document" />
+          <Item to="/profiles" icon="profile" label="Vendor profiles" />
+          {can('Editor') && <Item to="/invoices" icon="invoice" label="Invoice setup" />}
           <div className="section">Design</div>
           <Item to="/mappings" icon="mapping" label="Mapping Studio" />
           <Item to="/code-library" icon="code" label="Code library" />
           <Item to="/configuration" icon="key" label="Configuration" />
-          <Item to="/profiles" icon="profile" label="Vendor profiles" />
           <Item to="/partners" icon="users" label="Partners" />
-          {can('Editor') && <Item to="/invoices" icon="invoice" label="Invoice setup" />}
           {can('Editor') && <Item to="/import" icon="import" label="Import from Mirth" />}
           <div className="section">Help</div>
           <Item to="/assistant" icon="assistant" label="Assistant" />
@@ -169,6 +173,8 @@ function Shell() {
             <Route path="/profiles" element={page(<Profiles />, true)} />
             <Route path="/profiles/:id" element={page(<ProfileEditor />)} />
             <Route path="/held" element={page(<Held />, true)} />
+            <Route path="/portal" element={page(<Portal />, true)} />
+            <Route path="/portal/flows/:id" element={page(<FlowPage />)} />
             <Route path="/trace" element={page(<Trace />)} />
             {can('Editor') && <Route path="/invoices" element={page(<InvoiceSetup />)} />}
           <Route path="/configuration" element={page(<Configuration />, true)} />

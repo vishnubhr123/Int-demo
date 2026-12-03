@@ -37,12 +37,12 @@ Whether NexBridge runs production traffic is a leadership decision, not a techni
 | "100% of invoices land balanced, or held with a reason code" | Every document either passes the check or is held with a code. | Built |
 | Retire ~90 OnCare vendor parser classes | OnCare's parsers are available as the old path for parity proof (Invoice setup, golden files). The canonical path replaces them. | Parity tool built. The retirement itself is a migration project. |
 | Receive: SFTP, AS2, HTTPS; raw file kept; 997 sent | SFTP, FTP, HTTP, folders, and more. Raw content is stored. 997/999 acknowledgements are sent. | Built, except AS2 |
-| Route by configuration; replaceable delivery | Channels with destinations (HTTP, SFTP, database, Kafka, JMS, S3 and others). | Built |
+| Route by configuration; replaceable delivery | Each delivery can take only the documents for a platform, customer, tenant, ship-to account or document type (no code). Deliveries go over HTTPS, SFTP, a folder, or any channel destination. | Built |
 | Git as the source of truth, CI replay, drift check | Profiles are versioned JSON in the database, with history and audit. | Not built: no git export or import, and no CI replay. |
 | Messages on SQS with a schema registry | Kafka, JMS and HTTP delivery. | Not built (no SQS destination) |
 | Portal onboarding: profile from a template | New profile starts from the usual routines and OnCare's charge-code table. Invoice setup recommends a rule from a sample file. | Built |
-| Test to production with approval | Draft, review, approved version. | Built within one environment. Promotion between environments is not built. |
-| Alerts and service levels per flow | Alerts exist (errors, stuck queue, unreachable systems). | Service levels per flow are not built. |
+| Test to production with approval and audit | Integration Portal flows: a test path and a production path. Promotion copies exactly the tested configuration, with production connection settings, after a second person approves. It is audited and can be rolled back. | Built (test and production paths on the same server; separate servers per environment are not built) |
+| Alerts and service levels per flow | Service levels per flow (on-time delivery, failed messages, held documents resolved in time), measured on the production path. New alert types: "A flow misses its service level" and "Documents are held too long". | Built |
 | HL7 later; PDF through PDF extraction | HL7 v2 and CDA formats exist. | PDF invoice extraction is not built (out of scope in the deck too). |
 
 ## How a support person onboards a vendor
@@ -53,3 +53,31 @@ Whether NexBridge runs production traffic is a leadership decision, not a techni
 4. **Send for review:** a second person approves, and it becomes v1.
 5. **Parity & go-live:** add golden files (the old path's output comes from OnCare's parser), explain every money difference, record the shadow start, the business owner's go and rollback readiness. The page says GO only when every check passes.
 6. **Channel:** choose the profile on the channel's Filter & transform tab. Held documents appear in the work queue. Any document can be found by PO or invoice number.
+
+## Integration Portal (LP domain, 2027 in the deck): what is in NexBridge now
+
+The Portal is the **Integration Portal** section of the menu.
+
+| Deck: Integration Portal | NexBridge |
+|---|---|
+| Onboarding: partner profile from a template | Onboard a partner: the flow and its vendor profile start from the template. |
+| Onboarding: upload sample files, preview the mapped output | Flow, Samples & certification: try a file and see the canonical invoice, totals, holds and steps. |
+| Onboarding: certification test set before go-live | Golden files per flow. Production needs the set with no unexplained money differences. |
+| Configuration: profiles, connections, lookups, routing, delivery, schedules | Profile (routines, charge codes, lookups) plus Connections & routing (inbound SFTP/FTP/folder/HTTPS with a pickup schedule; deliveries with routing). |
+| Configuration: test to production with approval and audit | Test to production: request, second-person approval, production settings, history, rollback. Every step is in the audit log. |
+| Traceability: find any document by PO, invoice, partner or customer | Find a document. |
+| Traceability: see each step and the payload; replay | The steps and routine log on Find a document; payloads and replay on the message. |
+| Error management: held documents in a work queue, with reason codes | Held documents. |
+| Error management: alerts and service levels per flow | Service levels tab per flow; the two new alert types. |
+
+A flow moves through six steps:
+1. Profile from a template.
+2. Certification set.
+3. Approved by a second person.
+4. Running in test.
+5. Go/no-go (shadow, business owner, rollback).
+6. Promoted to production with approval.
+
+Moving to production is refused until steps 1 to 5 are done, and the person who asks cannot approve.
+
+What it is not: a separate LP service. It runs inside NexBridge, uses NexBridge's sign-in and tenants, and drives NexBridge channels. It does not drive Mirth.

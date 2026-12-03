@@ -385,6 +385,37 @@ public static class Migrator
         create index if not exists ix_documents_tx on documents (tenant_id, transaction_id);
         create index if not exists ix_documents_customer on documents (tenant_id, customer_code, created_at desc);
         create index if not exists ix_documents_message on documents (message_id);
+        create table if not exists flows (
+            id uuid primary key default gen_random_uuid(),
+            tenant_id uuid not null references tenants(id),
+            name text not null,
+            partner text not null,
+            document text not null default 'invoice',
+            profile_id uuid null references vendor_profiles(id) on delete set null,
+            test_channel_id uuid null references channels(id) on delete set null,
+            prod_channel_id uuid null references channels(id) on delete set null,
+            stage text not null default 'ONBOARDING',
+            owner text not null default '',
+            slo text not null default '{}',
+            prod_overrides text not null default '{}',
+            previous_prod_config text null,
+            created_by text not null default '',
+            updated_at timestamptz not null default now(),
+            unique (tenant_id, name)
+        );
+        create table if not exists flow_promotions (
+            id uuid primary key default gen_random_uuid(),
+            tenant_id uuid not null,
+            flow_id uuid not null references flows(id) on delete cascade,
+            requested_by text not null,
+            requested_at timestamptz not null default now(),
+            status text not null default 'PENDING',
+            decided_by text null,
+            decided_at timestamptz null,
+            note text not null default '',
+            snapshot text not null,
+            profile_version int null
+        );
         create or replace function app_tenant() returns uuid language sql stable as
             $$ select nullif(current_setting('app.tenant_id', true), '')::uuid $$;
         create or replace function app_bypass() returns boolean language sql stable as
@@ -393,7 +424,7 @@ public static class Migrator
         do $$
         declare t text;
         begin
-            foreach t in array array['users','channels','channel_versions','messages','message_content','message_destinations','audit_log','mappings','mapping_versions','mapping_tests','control_numbers','alert_rules','alert_events','schedules','code_templates','channel_access','partner_profiles','config_values','vendor_profiles','vendor_profile_versions','golden_files','documents'] loop
+            foreach t in array array['users','channels','channel_versions','messages','message_content','message_destinations','audit_log','mappings','mapping_versions','mapping_tests','control_numbers','alert_rules','alert_events','schedules','code_templates','channel_access','partner_profiles','config_values','vendor_profiles','vendor_profile_versions','golden_files','documents','flows','flow_promotions'] loop
                 execute format('alter table %I enable row level security', t);
                 execute format('alter table %I force row level security', t);
                 execute format('drop policy if exists tenant_isolation on %I', t);

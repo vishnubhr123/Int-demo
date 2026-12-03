@@ -85,6 +85,8 @@ public static class MoreEndpoints
             new { kind = AlertKinds.StuckQueue, label = "Deliveries are stuck", help = "Fires when N or more messages have waited longer than X minutes to be delivered." },
             new { kind = AlertKinds.ChannelDown, label = "A channel is not running", help = "Fires when a channel that is switched on is not actually running." },
             new { kind = AlertKinds.ConnectionDown, label = "A system cannot be reached", help = "Fires when the regular connection check cannot reach a source or destination (SFTP, HTTP, database, MLLP and others) N times in a row." },
+            new { kind = AlertKinds.HeldDocuments, label = "Documents are held too long", help = "Fires when N or more documents have been held (vendor profile check) for longer than X minutes. See Held documents." },
+            new { kind = AlertKinds.SloBreach, label = "A flow misses its service level", help = "Fires when a flow of the Integration Portal misses one of its service levels (on-time delivery, failed messages, held documents resolved in time)." },
         }));
         ag.MapPost("", async (AlertRequest req, HttpContext http, AlertRepo repo, AuditRepo audit) =>
         {

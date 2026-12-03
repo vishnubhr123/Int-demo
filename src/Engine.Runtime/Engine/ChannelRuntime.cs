@@ -261,10 +261,12 @@ public sealed class ChannelRuntime : IAsyncDisposable
             }
 
             List<DocumentRow>? docRows = null;
+            List<global::Engine.Canonical.CanonicalInvoice>? canonical = null;
             if (Config.Profile is { Enabled: true } pref)
             {
-                var (json, rows, held, reason) = await RunProfileAsync(pref, ctx.Msg, id, extra, ct);
+                var (json, rows, held, reason, docs) = await RunProfileAsync(pref, ctx.Msg, id, extra, ct);
                 docRows = rows;
+                canonical = docs;
                 if (held)
                 {
                     await _messages.CompleteAsync(TenantId, id, json, MessageStatus.Held, reason, AckOnly(ackText), ct, extra);
@@ -291,9 +293,17 @@ public sealed class ChannelRuntime : IAsyncDisposable
                     dests.Add(new NewDestination(d.Name, DestStatus.Filtered, "", "{}"));
                     continue;
                 }
+                var routed = transformed;
+                if (d.Route is { Values.Count: > 0 } route && canonical is not null)
+                {
+                    // routing by configuration: this destination gets only the documents for its customers or platform
+                    var mine = canonical.Where(x => route.Values.Contains(RouteValue(x, route.Field), StringComparer.OrdinalIgnoreCase)).ToList();
+                    if (mine.Count == 0) { dests.Add(new NewDestination(d.Name, DestStatus.Filtered, "", "{}")); continue; }
+                    routed = mine.Count == canonical.Count ? transformed : global::Engine.Canonical.CanonicalJson.Write(mine);
+                }
                 var dctx = new ScriptContext
                 {
-                    Msg = transformed, Library = library, Route = RouteFn(ct), TenantId = TenantId, Config = _config, GlobalMap = _globalMap, SourceMap = ctx.SourceMap, ChannelMap = ctx.ChannelMap
+                    Msg = routed, Library = library, Route = RouteFn(ct), TenantId = TenantId, Config = _config, GlobalMap = _globalMap, SourceMap = ctx.SourceMap, ChannelMap = ctx.ChannelMap
                 };
                 if (d.Filter is { } df && !await _scripts.FilterAsync(df, dctx, ct))
                 {
@@ -336,7 +346,13 @@ public sealed class ChannelRuntime : IAsyncDisposable
         => ack is null ? [] : Config.Destinations.Where(d => d.Enabled && d.SendsAck).Select(d => new NewDestination(d.Name, DestStatus.Queued, ack, "{}")).ToList();
 
     /// <summary>Vendor profile: map to the canonical document, run the routines, check. Returns the canonical JSON and whether anything is held.</summary>
-    private async Task<(string Json, List<DocumentRow> Rows, bool Held, string? Reason)> RunProfileAsync(ProfileRef pref, string content, Guid messageId, Dictionary<string, string> extra, CancellationToken ct)
+    private static string RouteValue(global::Engine.Canonical.CanonicalInvoice d, string field) => field switch
+    {
+        "customer.customerCode" => d.Customer.CustomerCode, "customer.tenantId" => d.Customer.TenantId, "shipTo.id" => d.ShipTo.Id,
+        "documentType" => d.DocumentType, _ => d.Customer.Platform
+    };
+
+    private async Task<(string Json, List<DocumentRow> Rows, bool Held, string? Reason, List<global::Engine.Canonical.CanonicalInvoice> Docs)> RunProfileAsync(ProfileRef pref, string content, Guid messageId, Dictionary<string, string> extra, CancellationToken ct)
     {
         if (_profiles is null) throw new ProcessingException("Vendor profiles are not available on this server.");
         var approved = await _profiles.ApprovedAsync(TenantId, pref.ProfileId, ct)
@@ -356,10 +372,10 @@ public sealed class ChannelRuntime : IAsyncDisposable
             Status = d.Held ? "HELD" : "READY", HoldCodes = string.Join(",", d.Holds.Select(h => h.Code).Distinct())
         }).ToList();
         extra["validation"] = $"Profile {approved.Name} v{approved.Version}: {result.Documents.Count(d => !d.Held)} ready, {result.Documents.Count(d => d.Held)} held." + (result.AnyHeld ? "\n" + result.HoldSummary : "");
-        if (!result.AnyHeld) return (json, rows, false, null);
+        if (!result.AnyHeld) return (json, rows, false, null, result.Documents);
         var codes = string.Join(", ", result.HoldCodes);
         var first = result.FailedReason ?? result.Documents.First(d => d.Held).Holds[0].Message;
-        return (json, rows, true, $"Held ({codes}): {first}");
+        return (json, rows, true, $"Held ({codes}): {first}", result.Documents);
     }
 
     private async Task<string> RunMappingAsync(MappingRef r, string input, CancellationToken ct)
