@@ -32,6 +32,8 @@ function Throughput({ points, minutes }: { points: Point[]; minutes: number }) {
   const slots = Array.from({ length: minutes }, (_, i) => byMin.get(now - (minutes - 1 - i) * 60000) ?? { minute: '', received: 0, errors: 0 })
   const max = Math.max(1, ...slots.map(s => s.received))
   const bw = W / slots.length
+  const total = slots.reduce((a, s) => a + s.received, 0)
+  if (total === 0) return <div className="spark-empty" role="img" aria-label="No messages in this period">No messages in the last {minutes >= 120 ? `${Math.round(minutes / 60)} hours` : `${minutes} minutes`}. Bars appear here as messages arrive.</div>
   return (
     <svg className="spark" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label={`Messages per minute, highest ${max}`}>
       {slots.map((s, i) => {

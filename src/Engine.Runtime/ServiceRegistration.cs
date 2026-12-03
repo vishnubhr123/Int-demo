@@ -28,7 +28,7 @@ public static class ServiceRegistration
             : new global::Engine.Runtime.Connectors.S3BlobStore(engine.BlobBucket, engine.BlobRegion));
         s.AddSingleton<LeaseRepo>().AddSingleton<SsoStateRepo>().AddSingleton<ChannelOpsRepo>().AddSingleton<SettingsRepo>().AddSingleton<UserProfileRepo>();
         s.AddSingleton<TenantRepo>().AddSingleton<UserRepo>().AddSingleton<ChannelRepo>().AddSingleton<MessageRepo>().AddSingleton<AuditRepo>()
-         .AddSingleton<MappingRepo>().AddSingleton<ControlNumberRepo>().AddSingleton<AlertRepo>().AddSingleton<ScheduleRepo>().AddSingleton<KbRepo>().AddSingleton<CodeTemplateRepo>().AddSingleton<ChannelAccessRepo>().AddSingleton<ArchiveRepo>().AddSingleton<PartnerRepo>().AddSingleton<HealthRepo>().AddSingleton<ConfigRepo>();
+         .AddSingleton<MappingRepo>().AddSingleton<ControlNumberRepo>().AddSingleton<AlertRepo>().AddSingleton<ScheduleRepo>().AddSingleton<KbRepo>().AddSingleton<CodeTemplateRepo>().AddSingleton<ChannelAccessRepo>().AddSingleton<ArchiveRepo>().AddSingleton<PartnerRepo>().AddSingleton<VendorProfileRepo>().AddSingleton<DocumentRepo>().AddSingleton<HealthRepo>().AddSingleton<ConfigRepo>();
         s.AddSingleton<MessageArchiver>();
         s.AddSingleton<TemplateLibrary>();
         s.AddSingleton<MappingResolver>();

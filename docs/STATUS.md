@@ -94,3 +94,12 @@ All nine phases have working code. Honest limits are listed at the end.
 - Channel step "OnCare invoice rule" (Filter & transform tab): a fixed rule or automatic choice per file; unbalanced invoices stop with the reason, or are passed on and marked. The output is OnCare invoice JSON (header, lines, charges with IgnoreOnGlCoding, balanced, problems), which a mapping can reshape.
 - Message details show the OnCare invoices of a message with their balance.
 - Limits: the price, confirmation and splitter parsers of OnCare are not included (the harness does not run them either). "Automatic" picks the harness's best-scoring rule per file; a fixed rule per vendor is safer.
+
+## Added: the integration platform vision (tested)
+- See `docs/VISION_FIT.md` for the item-by-item comparison with the leadership deck, including the open engine question (the deck chose Mirth as the only engine).
+- `src/Engine.Canonical`: canonical invoice (`invoice/v0`), base mappers for X12 810, cXML and delimited files, routines r1-r10, Check stage with reason codes, golden-file parity.
+- Vendor profiles page (draft, second-person approval tied to the exact draft, versions with diff), Try a file, Parity & go-live checklist.
+- Held documents work queue (reason codes, what to do, process again, reject) and Find a document (by PO, invoice, vendor, customer; steps and replay).
+- Channel step "Vendor profile"; duplicates per vendor are held; held messages are never delivered or pruned.
+- Layout: pages scroll instead of cutting content off on short screens (the Health page grid could not be reached); `web/e2e/layout.mjs` checks every page at 1366x768, 1024x600, tablet and phone. Empty charts say so. Tabs scroll on phones. Notifications moved to the bottom right.
+- Tests: 169 automated, 83 browser checks, layout audit clean.

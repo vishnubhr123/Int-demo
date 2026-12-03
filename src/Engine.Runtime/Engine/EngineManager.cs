@@ -14,7 +14,8 @@ public sealed record ChannelState(string State, string? Error, DateTime? Deploye
 /// <summary>Deploys channels, runs the destination dispatcher (retry queue), and prunes old messages.</summary>
 public sealed class EngineManager(
     ChannelRepo channels, MessageRepo messages, ScriptRunner scripts, MappingResolver mappings, ControlNumberRepo controls, TemplateLibrary library, MessageArchiver archiver,
-    EngineOptions options, ILogger<EngineManager> log, ConfigRepo configRepo, LeaseRepo leases, SettingsRepo settingsRepo, ConnectionLog connLog)
+    EngineOptions options, ILogger<EngineManager> log, ConfigRepo configRepo, LeaseRepo leases, SettingsRepo settingsRepo, ConnectionLog connLog,
+    VendorProfileRepo? profileRepo = null, DocumentRepo? documentRepo = null)
     : BackgroundService, IChannelRouter
 {
     private static readonly TimeSpan LeaseTtl = TimeSpan.FromSeconds(30);
@@ -82,7 +83,7 @@ public sealed class EngineManager(
             if (_running.TryRemove(row.Id, out var old)) await old.DisposeAsync();
             _failures.TryRemove(row.Id, out _);
             var globals = _globals.GetOrAdd(row.TenantId, _ => new());
-            var rt = new ChannelRuntime(row, messages, scripts, mappings, controls, library, options, log, globals, configRepo, settingsRepo, connLog);
+            var rt = new ChannelRuntime(row, messages, scripts, mappings, controls, library, options, log, globals, configRepo, settingsRepo, connLog, profileRepo, documentRepo);
             try
             {
                 rt.ConfigStamp = await configRepo.StampAsync(row.TenantId, ct);

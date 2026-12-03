@@ -22,6 +22,10 @@ const Assistant = lazy(() => import('./pages/Operations').then(m => ({ default: 
 const ImportMirth = lazy(() => import('./pages/Operations').then(m => ({ default: m.ImportMirth })))
 const Partners = lazy(() => import('./pages/Partners').then(m => ({ default: m.Partners })))
 const InvoiceSetup = lazy(() => import('./pages/InvoiceSetup').then(m => ({ default: m.InvoiceSetup })))
+const Profiles = lazy(() => import('./pages/Profiles').then(m => ({ default: m.Profiles })))
+const ProfileEditor = lazy(() => import('./pages/Profiles').then(m => ({ default: m.ProfileEditor })))
+const Held = lazy(() => import('./pages/Held').then(m => ({ default: m.Held })))
+const Trace = lazy(() => import('./pages/Trace').then(m => ({ default: m.Trace })))
 const HealthPage = lazy(() => import('./pages/Health').then(m => ({ default: m.HealthPage })))
 const Configuration = lazy(() => import('./pages/Configuration').then(m => ({ default: m.Configuration })))
 const Settings = lazy(() => import('./pages/Settings').then(m => ({ default: m.Settings })))
@@ -107,6 +111,8 @@ function Shell() {
           <Item to="/" icon="dashboard" label="Dashboard" end />
           <Item to="/channels" icon="channels" label="Channels" />
           <Item to="/messages" icon="messages" label="Messages" />
+          <Item to="/held" icon="hold" label="Held documents" />
+          <Item to="/trace" icon="search" label="Find a document" />
           <Item to="/monitoring" icon="health" label="Health" />
           <Item to="/alerts" icon="alerts" label="Alerts" />
           <Item to="/schedules" icon="schedule" label="Schedules" />
@@ -114,6 +120,7 @@ function Shell() {
           <Item to="/mappings" icon="mapping" label="Mapping Studio" />
           <Item to="/code-library" icon="code" label="Code library" />
           <Item to="/configuration" icon="key" label="Configuration" />
+          <Item to="/profiles" icon="profile" label="Vendor profiles" />
           <Item to="/partners" icon="users" label="Partners" />
           {can('Editor') && <Item to="/invoices" icon="invoice" label="Invoice setup" />}
           {can('Editor') && <Item to="/import" icon="import" label="Import from Mirth" />}
@@ -159,6 +166,10 @@ function Shell() {
           <Route path="/alerts" element={page(<Alerts />, true)} />
           <Route path="/assistant" element={page(<Assistant />)} />
           <Route path="/partners" element={page(<Partners />)} />
+            <Route path="/profiles" element={page(<Profiles />, true)} />
+            <Route path="/profiles/:id" element={page(<ProfileEditor />)} />
+            <Route path="/held" element={page(<Held />, true)} />
+            <Route path="/trace" element={page(<Trace />)} />
             {can('Editor') && <Route path="/invoices" element={page(<InvoiceSetup />)} />}
           <Route path="/configuration" element={page(<Configuration />, true)} />
           {can('Editor') && <Route path="/import" element={page(<ImportMirth />)} />}

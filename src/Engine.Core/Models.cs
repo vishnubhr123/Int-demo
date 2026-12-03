@@ -20,6 +20,10 @@ public static class MessageStatus
     public const string Sent = "SENT";
     public const string Error = "ERROR";
     public const string Processed = "PROCESSED";
+    /// <summary>Waiting with a reason code (vendor profile check failed); nothing was delivered. Never removed by pruning.</summary>
+    public const string Held = "HELD";
+    /// <summary>A held message that support decided not to process.</summary>
+    public const string Rejected = "REJECTED";
 }
 
 public static class DestStatus
@@ -56,6 +60,12 @@ public sealed class MappingRef
 /// OnCare invoice rule: reads vendor invoices (EDI 810, cXML or a vendor flat file) the way OnCare does and turns them into
 /// OnCare invoices (JSON with header, lines, charges and a balance check).
 /// </summary>
+/// <summary>Runs an approved vendor profile: format -> canonical document -> routines -> check. Documents that fail the check are held with a reason code.</summary>
+public sealed class ProfileRef
+{
+    public Guid ProfileId { get; set; }
+    public bool Enabled { get; set; } = true;
+}
 public sealed class InvoiceRuleRef
 {
     public bool Enabled { get; set; } = true;
@@ -125,6 +135,7 @@ public sealed class ChannelConfig
     public ScriptConfig? Transformer { get; set; }
     public MappingRef? Mapping { get; set; }
     public InvoiceRuleRef? InvoiceRule { get; set; }
+    public ProfileRef? Profile { get; set; }
     public X12Options? X12 { get; set; }
     public List<DestinationConfig> Destinations { get; set; } = new();
     /// <summary>Script that produces messages when the source type is "script" (Mirth JavaScript Reader).</summary>

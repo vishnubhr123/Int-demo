@@ -22,6 +22,7 @@ export interface InvoiceRuleInfo { key: string; id: number; title: string; famil
 export interface ChannelConfig {
   source: Connector
   invoiceRule?: InvoiceRuleRef | null
+  profile?: { profileId: string; enabled: boolean } | null
   preprocessor?: Script | null
   filter?: Script | null
   transformer?: Script | null

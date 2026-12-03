@@ -23,8 +23,8 @@ interface Detail {
 }
 interface Counts { all: number; byStatus: Record<string, number> }
 
-const TAB_STATUS: Record<string, string> = { attention: 'ERROR', queued: 'QUEUED', sent: 'SENT', filtered: 'FILTERED' }
-const STATUSES = ['RECEIVED', 'QUEUED', 'SENT', 'FILTERED', 'ERROR', 'PROCESSED']
+const TAB_STATUS: Record<string, string> = { attention: 'ERROR', held: 'HELD', queued: 'QUEUED', sent: 'SENT', filtered: 'FILTERED' }
+const STATUSES = ['RECEIVED', 'QUEUED', 'SENT', 'FILTERED', 'ERROR', 'HELD', 'REJECTED', 'PROCESSED']
 
 export function Messages() {
   const { can } = useAuth()
@@ -32,7 +32,7 @@ export function Messages() {
   const s0 = params.get('status')
   const [tab, setTab] = useState(s0 === 'ERROR' ? 'attention' : s0 === 'QUEUED' ? 'queued' : s0 === 'SENT' ? 'sent' : s0 === 'FILTERED' ? 'filtered' : 'all')
   const [filters, setFilters] = useState(true)
-  const [open, setOpen] = useState<string | null>(null)
+  const [open, setOpen] = useState<string | null>(params.get('open'))
   const [selected, setSelected] = useState<string[]>([])
   const [reload, setReload] = useState(0)
   const [err, setErr] = useState<string | null>(null)
@@ -87,7 +87,7 @@ export function Messages() {
         <button onClick={exportPage}><Icon name="download" size={15} /> Export CSV</button>
       </PageHead>
       <Tabs active={tab} onChange={k => { setTab(k); setSelected([]) }} filtersOn={filters} onToggleFilters={() => setFilters(f => !f)}
-        tabs={[{ key: 'all', label: 'All Messages', count: counts.data?.all ?? null }, { key: 'attention', label: 'Needs Attention', count: c.ERROR ?? 0 },
+        tabs={[{ key: 'all', label: 'All Messages', count: counts.data?.all ?? null }, { key: 'attention', label: 'Needs Attention', count: c.ERROR ?? 0 }, { key: 'held', label: 'Held', count: c.HELD ?? 0 },
           { key: 'queued', label: 'Queued', count: (c.QUEUED ?? 0) + (c.RECEIVED ?? 0) }, { key: 'sent', label: 'Sent', count: c.SENT ?? 0 }, { key: 'filtered', label: 'Filtered', count: c.FILTERED ?? 0 }]} />
       {(selected.length > 0 || err) && (
         <div className="grid-toolbar">

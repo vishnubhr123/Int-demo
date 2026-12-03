@@ -6,6 +6,7 @@
     <ProjectReference Include="..\Engine.Mapping\Engine.Mapping.csproj" />
     <ProjectReference Include="..\Engine.Formats.X12\Engine.Formats.X12.csproj" />
     <ProjectReference Include="..\Engine.Oncare\Engine.Oncare.csproj" />
+    <ProjectReference Include="..\Engine.Canonical\Engine.Canonical.csproj" />
   </ItemGroup>
 
   <ItemGroup>

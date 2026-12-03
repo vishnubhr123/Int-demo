@@ -159,6 +159,24 @@ function ScriptTester({ script, kind, onClose }: { script: Script; kind: 'filter
   )
 }
 
+/** Vendor profile: the configured path (canonical invoice, routines, check). Only approved profiles run. */
+function ProfileCard({ value, onChange }: { value?: { profileId: string; enabled: boolean } | null; onChange: (r: { profileId: string; enabled: boolean } | null) => void }) {
+  const list = useAsync(() => api<{ id: string; name: string; vendor: string; status: string; approvedVersion?: number | null }[]>('/api/profiles'), [])
+  const chosen = list.data?.find(p => p.id === value?.profileId)
+  return (
+    <div className="card stack" data-testid="profile-card">
+      <strong>Vendor profile</strong>
+      <Field label="Read the vendor's documents with" help={chosen && !chosen.approvedVersion ? 'This profile has no approved version yet, so messages would be held. Have a second person approve it.' : 'Maps the file to the canonical invoice, runs the profile\'s routines and holds anything that does not tie out, with a reason code. Leave empty to not use a profile.'}>
+        <select value={value?.profileId ?? ''} onChange={e => onChange(e.target.value ? { profileId: e.target.value, enabled: true } : null)} aria-label="Vendor profile">
+          <option value="">No profile</option>
+          {(list.data ?? []).map(p => <option key={p.id} value={p.id}>{p.name} ({p.vendor}){p.approvedVersion ? `, v${p.approvedVersion}` : ', not approved'}</option>)}
+        </select>
+      </Field>
+      {value && <p className="small muted"><a href={`/profiles/${value.profileId}`}>Open the profile</a></p>}
+    </div>
+  )
+}
+
 /** OnCare invoice rule: reads vendor invoices the way OnCare does. Runs before the mapping, so a mapping can reshape the OnCare invoice JSON. */
 function InvoiceRuleCard({ value, onChange }: { value?: InvoiceRuleRef | null; onChange: (r: InvoiceRuleRef | null) => void }) {
   const rules = useAsync(() => api<InvoiceRuleInfo[]>('/api/invoice-rules'), [])
@@ -353,6 +371,7 @@ export function ChannelEditor() {
               </div>}
               {config.x12?.enabled && <p className="small muted">On the Destinations tab, tick &quot;Sends the acknowledgment&quot; on the destination that should receive the 997/999 (usually back to the partner).</p>}
             </div>
+            <ProfileCard value={config.profile} onChange={r => edit(c => ({ ...c, profile: r }))} />
             <InvoiceRuleCard value={config.invoiceRule} onChange={r => edit(c => ({ ...c, invoiceRule: r }))} />
             <div className="card"><MappingPicker label="Mapping (converts the message)" value={config.mapping} list={mappings.data ?? []} onChange={m => edit(c => ({ ...c, mapping: m }))} /></div>
             <ScriptEditor title="Preprocessor" help="Runs first on the raw message." kind="transform" snippets={SNIPPETS} canCs={canCs}

@@ -55,7 +55,7 @@ public sealed class ArchiveRepo(Db db, IBlobStore? blobs = null)
                 where m.received_at < now() - make_interval(days => @minDays)
                   and m.received_at < now() - make_interval(days => coalesce((ch.config->>'retentionDays')::int, @retentionDays))
                   and coalesce((ch.config->>'retentionDays')::int, @retentionDays) <> 0
-                  and m.status in ('SENT','FILTERED','PROCESSED','ERROR')
+                  and m.status in ('SENT','FILTERED','PROCESSED','ERROR','REJECTED')
                   and (@tenantId::uuid is null or m.tenant_id = @tenantId)
                 order by m.received_at limit @batch
                 """, new { retentionDays, tenantId, batch, minDays })).ToList();
@@ -85,7 +85,7 @@ public sealed class ArchiveRepo(Db db, IBlobStore? blobs = null)
               select m.id from messages m join channels ch on ch.id = m.channel_id
               where (ch.config->>'contentRetentionDays')::int > 0
                 and m.received_at < now() - make_interval(days => (ch.config->>'contentRetentionDays')::int)
-                and m.status in ('SENT','FILTERED','PROCESSED','ERROR')
+                and m.status in ('SENT','FILTERED','PROCESSED','ERROR','REJECTED')
                 and (@tenantId::uuid is null or m.tenant_id = @tenantId)
                 and exists (select 1 from message_content mc where mc.message_id = m.id)
               limit 5000

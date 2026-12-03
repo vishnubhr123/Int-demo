@@ -36,8 +36,11 @@ public sealed class ChannelRuntime : IAsyncDisposable
     public long Errors => Interlocked.Read(ref _errors);
 
     public ChannelRuntime(ChannelRow row, MessageRepo messages, ScriptRunner scripts, MappingResolver mappings, ControlNumberRepo controls, TemplateLibrary library,
-        EngineOptions options, ILogger log, IDictionary<string, object?> tenantGlobalMap, ConfigRepo? config = null, SettingsRepo? settings = null, ConnectionLog? connLog = null)
+        EngineOptions options, ILogger log, IDictionary<string, object?> tenantGlobalMap, ConfigRepo? config = null, SettingsRepo? settings = null, ConnectionLog? connLog = null,
+        VendorProfileRepo? profiles = null, DocumentRepo? documents = null)
     {
+        _profiles = profiles;
+        _documents = documents;
         _configRepo = config;
         _settingsRepo = settings;
         _connLog = connLog;
@@ -58,6 +61,8 @@ public sealed class ChannelRuntime : IAsyncDisposable
     }
 
     private readonly ConfigRepo? _configRepo;
+    private readonly VendorProfileRepo? _profiles;
+    private readonly DocumentRepo? _documents;
     private readonly SettingsRepo? _settingsRepo;
     private readonly ConnectionLog? _connLog;
     private TenantSettings _tenantSettings = new();
@@ -255,6 +260,19 @@ public sealed class ChannelRuntime : IAsyncDisposable
                 return new SinkResult(id, MessageStatus.Filtered, null);
             }
 
+            List<DocumentRow>? docRows = null;
+            if (Config.Profile is { Enabled: true } pref)
+            {
+                var (json, rows, held, reason) = await RunProfileAsync(pref, ctx.Msg, id, extra, ct);
+                docRows = rows;
+                if (held)
+                {
+                    await _messages.CompleteAsync(TenantId, id, json, MessageStatus.Held, reason, AckOnly(ackText), ct, extra);
+                    if (_documents is not null && rows.Count > 0) await _documents.AddAsync(TenantId, rows, ct);
+                    return new SinkResult(id, MessageStatus.Held, reason);
+                }
+                ctx.Msg = json;
+            }
             if (Config.InvoiceRule is { Enabled: true } ir) ctx.Msg = await Task.Run(() => InvoiceRuleStep.Apply(ir, ctx.Msg, extra), ct);
             if (Config.Mapping is { Enabled: true } mr) ctx.Msg = await RunMappingAsync(mr, ctx.Msg, ct);
             if (Config.Transformer is { } tr) ctx.Msg = await _scripts.TransformAsync(tr, ctx, ct);
@@ -290,6 +308,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
             var status = dests.Any(x => x.Status == DestStatus.Queued) ? MessageStatus.Queued
                 : dests.Count == 0 ? MessageStatus.Processed : MessageStatus.Filtered;
             await _messages.CompleteAsync(TenantId, id, transformed, status, null, dests, ct, extra);
+            if (docRows is { Count: > 0 } && _documents is not null) await _documents.AddAsync(TenantId, docRows, ct);
             if (Config.Postprocessor is { Enabled: true } post)
             {
                 // runs after the deliveries are queued; a failure here is logged and does not fail the message
@@ -315,6 +334,33 @@ public sealed class ChannelRuntime : IAsyncDisposable
     /// <summary>When a message fails, acknowledgment destinations still get their (rejecting) acknowledgment.</summary>
     private List<NewDestination> AckOnly(string? ack)
         => ack is null ? [] : Config.Destinations.Where(d => d.Enabled && d.SendsAck).Select(d => new NewDestination(d.Name, DestStatus.Queued, ack, "{}")).ToList();
+
+    /// <summary>Vendor profile: map to the canonical document, run the routines, check. Returns the canonical JSON and whether anything is held.</summary>
+    private async Task<(string Json, List<DocumentRow> Rows, bool Held, string? Reason)> RunProfileAsync(ProfileRef pref, string content, Guid messageId, Dictionary<string, string> extra, CancellationToken ct)
+    {
+        if (_profiles is null) throw new ProcessingException("Vendor profiles are not available on this server.");
+        var approved = await _profiles.ApprovedAsync(TenantId, pref.ProfileId, ct)
+            ?? throw new ProcessingException("The vendor profile of this channel has no approved version yet. Have it reviewed and approved on the Vendor profiles page.");
+        var profile = global::Engine.Canonical.VendorProfile.FromJson(approved.Definition);
+        var result = await Task.Run(() => global::Engine.Canonical.Pipeline.Run(profile, content), ct);
+        // the same invoice from the same vendor is delivered once
+        if (_documents is not null)
+            foreach (var d in result.Documents.Where(d => !d.Held && d.InvoiceNumber.Length > 0))
+                if (await _documents.SeenAsync(TenantId, pref.ProfileId, d.InvoiceNumber, messageId, ct))
+                    d.Holds.Add(new global::Engine.Canonical.Hold { Code = "DUPLICATE", Message = $"Invoice {d.InvoiceNumber} from {profile.Vendor} was already delivered." });
+        var json = global::Engine.Canonical.CanonicalJson.Write(result.Documents);
+        var rows = result.Documents.Select(d => new DocumentRow
+        {
+            MessageId = messageId, ChannelId = ChannelId, ProfileId = pref.ProfileId, Vendor = profile.Vendor, DocType = d.DocumentType, InvoiceNumber = d.InvoiceNumber,
+            PoNumber = d.PoNumber, TransactionId = d.TransactionId, CustomerCode = d.Customer.CustomerCode, Total = d.Summary.Total,
+            Status = d.Held ? "HELD" : "READY", HoldCodes = string.Join(",", d.Holds.Select(h => h.Code).Distinct())
+        }).ToList();
+        extra["validation"] = $"Profile {approved.Name} v{approved.Version}: {result.Documents.Count(d => !d.Held)} ready, {result.Documents.Count(d => d.Held)} held." + (result.AnyHeld ? "\n" + result.HoldSummary : "");
+        if (!result.AnyHeld) return (json, rows, false, null);
+        var codes = string.Join(", ", result.HoldCodes);
+        var first = result.FailedReason ?? result.Documents.First(d => d.Held).Holds[0].Message;
+        return (json, rows, true, $"Held ({codes}): {first}");
+    }
 
     private async Task<string> RunMappingAsync(MappingRef r, string input, CancellationToken ct)
     {

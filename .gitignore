@@ -501,3 +501,6 @@ dry.ps1
 
 # OnCare parser harness as pasted (its parsers are copied into src/Engine.Oncare)
 oncare-harness-main/
+
+# internal leadership material, not part of the code
+docs/Proplsa-integration-platform-vision-and-first-steps.pdf

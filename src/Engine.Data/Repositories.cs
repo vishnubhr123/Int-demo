@@ -555,7 +555,7 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
     {
         await using var c = await db.OpenSystemAsync(ct);
         return await c.ExecuteAsync(
-            "delete from messages where received_at < now() - make_interval(days => @d) and status in ('SENT','FILTERED','PROCESSED','ERROR')",
+            "delete from messages where received_at < now() - make_interval(days => @d) and status in ('SENT','FILTERED','PROCESSED','ERROR','REJECTED')",
             new { d = retentionDays });
     }
 }

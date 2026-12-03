@@ -321,6 +321,70 @@ public static class Migrator
         );
         create index if not exists ix_kb_tsv on kb_documents using gin (tsv);
 
+        create table if not exists vendor_profiles (
+            id uuid primary key default gen_random_uuid(),
+            tenant_id uuid not null references tenants(id),
+            name text not null,
+            vendor text not null default '',
+            document text not null default 'invoice',
+            status text not null default 'DRAFT',
+            draft text not null,
+            draft_version int not null default 1,
+            approved_version int null,
+            submitted_by text null,
+            submitted_at timestamptz null,
+            review_note text not null default '',
+            golive text not null default '{}',
+            updated_by text not null default '',
+            updated_at timestamptz not null default now(),
+            unique (tenant_id, name)
+        );
+        create table if not exists vendor_profile_versions (
+            id uuid primary key default gen_random_uuid(),
+            tenant_id uuid not null,
+            profile_id uuid not null references vendor_profiles(id) on delete cascade,
+            version int not null,
+            definition text not null,
+            author text not null,
+            approved_by text not null,
+            approved_at timestamptz not null default now(),
+            note text not null default '',
+            unique (profile_id, version)
+        );
+        create table if not exists golden_files (
+            id uuid primary key default gen_random_uuid(),
+            tenant_id uuid not null,
+            profile_id uuid not null references vendor_profiles(id) on delete cascade,
+            name text not null,
+            input text not null,
+            expected text not null,
+            source text not null default 'manual',
+            explained text not null default '{}',
+            created_by text not null default '',
+            created_at timestamptz not null default now()
+        );
+        create table if not exists documents (
+            id uuid primary key default gen_random_uuid(),
+            tenant_id uuid not null,
+            message_id uuid not null references messages(id) on delete cascade,
+            channel_id uuid not null,
+            profile_id uuid null,
+            vendor text not null default '',
+            doc_type text not null default '',
+            invoice_number text not null default '',
+            po_number text not null default '',
+            transaction_id text not null default '',
+            customer_code text not null default '',
+            total numeric null,
+            status text not null,
+            hold_codes text not null default '',
+            created_at timestamptz not null default now()
+        );
+        create index if not exists ix_documents_invoice on documents (tenant_id, invoice_number);
+        create index if not exists ix_documents_po on documents (tenant_id, po_number);
+        create index if not exists ix_documents_tx on documents (tenant_id, transaction_id);
+        create index if not exists ix_documents_customer on documents (tenant_id, customer_code, created_at desc);
+        create index if not exists ix_documents_message on documents (message_id);
         create or replace function app_tenant() returns uuid language sql stable as
             $$ select nullif(current_setting('app.tenant_id', true), '')::uuid $$;
         create or replace function app_bypass() returns boolean language sql stable as
@@ -329,7 +393,7 @@ public static class Migrator
         do $$
         declare t text;
         begin
-            foreach t in array array['users','channels','channel_versions','messages','message_content','message_destinations','audit_log','mappings','mapping_versions','mapping_tests','control_numbers','alert_rules','alert_events','schedules','code_templates','channel_access','partner_profiles','config_values'] loop
+            foreach t in array array['users','channels','channel_versions','messages','message_content','message_destinations','audit_log','mappings','mapping_versions','mapping_tests','control_numbers','alert_rules','alert_events','schedules','code_templates','channel_access','partner_profiles','config_values','vendor_profiles','vendor_profile_versions','golden_files','documents'] loop
                 execute format('alter table %I enable row level security', t);
                 execute format('alter table %I force row level security', t);
                 execute format('drop policy if exists tenant_isolation on %I', t);

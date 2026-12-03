@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Engine.Api/Engine.Api.csproj" />
+    <Project Path="src/Engine.Canonical/Engine.Canonical.csproj" />
     <Project Path="src/Engine.Core/Engine.Core.csproj" />
     <Project Path="src/Engine.Data/Engine.Data.csproj" />
     <Project Path="src/Engine.Formats.X12/Engine.Formats.X12.csproj" />
