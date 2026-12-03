@@ -1,1 +1,1 @@
-{"name":"e2e","private":true,"type":"module","scripts":{"test":"node run.mjs"},"dependencies":{"puppeteer-core":"^26.0.0"}}
+{"name":"e2e","private":true,"type":"module","scripts":{"test":"node run.mjs"},"dependencies":{"puppeteer-core":"^26.0.0"},"devDependencies":{"marked":"^15.0.12"}}
