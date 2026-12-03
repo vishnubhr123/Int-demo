@@ -1,0 +1,347 @@
+# NexBridge: features and technology
+
+NexBridge is an integration engine and mapping tool built to replace Mirth Connect 4.6+ (including its commercial features). It receives data from partner and hospital systems, checks it, converts it and delivers it, for many customers (tenants) on one installation. It is built for healthcare logistics: purchase orders, invoices, shipments and patient data in X12, HL7, EDIFACT, XML, JSON and CSV.
+
+This document describes what the tool does and what it is built with. For the state of testing and the known gaps, see `STATUS.md` and `MIRTH_PARITY.md`.
+
+---
+
+## 1. Main ideas
+
+| Term | Meaning |
+|---|---|
+| Tenant | One customer. Its channels, messages, users and settings are invisible to other tenants (enforced in the database). |
+| Channel | One flow: a **source** that receives data, optional steps that check and change it, and one or more **destinations** that deliver it. |
+| Message | One item a channel received (a file, an HL7 message, an HTTP call). Every message and every delivery attempt is stored and can be searched and resent. |
+| Mapping | A no-code conversion from one format to another (for example CSV lines to an X12 810 invoice), built in the Mapping Studio, tested and published with a review step. |
+| Partner | A vendor or customer, with rules saying where each business field (SKU, quantity) sits in their files. |
+
+---
+
+## 2. Features
+
+### 2.1 Channels and connectors
+
+| Sources (receive) | Destinations (deliver) |
+|---|---|
+| Folder (local or shared) | Folder |
+| SFTP, FTP, FTPS | SFTP, FTP, FTPS |
+| HTTP / REST listener (`/ingest/{channel}`) | HTTP / REST call |
+| SOAP Web Service Listener (`/ws/{channel}`, WSDL) | SOAP Web Service Sender |
+| MLLP / TCP listener with HL7 ACK | MLLP / TCP sender |
+| Database query (PostgreSQL, SQL Server) | Database statement |
+| REST API polling | FHIR server |
+| Amazon S3 | Amazon S3 |
+| Kafka | Kafka |
+| DICOM listener (C-STORE) | DICOM sender |
+| Channel Reader (from other channels) | Another channel |
+| Script (JavaScript Reader) | Script only (JavaScript Writer) |
+| | E-mail (SMTP) |
+
+Every network connector has a **Test connection** button that explains failures in plain words ("refused the password", "nothing is listening on that port").
+
+Per channel you can set:
+
+- Preprocessor, filter, mapping and transformer. Each destination can also have its own filter, mapping and transformer.
+- **Deploy, undeploy and postprocessor scripts**, plus tenant-wide **global scripts**.
+- **Retries** with back-off, and the number of attempts before a delivery is marked failed.
+- **X12 checking**, with automatic 997 or 999 acknowledgments sent back to the partner.
+- **Group and tags**, to organise many channels.
+- **Access list**: who may view or change this channel.
+- **Revision history**: every save keeps the previous version.
+
+### 2.2 Formats
+
+| Format | What NexBridge does |
+|---|---|
+| X12 EDI | Reads and writes; full schemas for 810, 820, 824, 834, 835, 850, 855, 856, 860, 997, 999; other sets in generic mode; 997/999/TA1 acknowledgments; reads delimiters from the ISA |
+| HL7 v2 | Reads, writes, MLLP framing, ACK; `Hl7.parse(msg)` helper in scripts |
+| EDIFACT | Reads, writes, CONTRL acknowledgments |
+| XML, JSON, CSV/delimited | Reads and writes |
+| Excel | Reads |
+| FHIR | Destination and templates (for example HL7 ADT to FHIR Patient) |
+| DICOM | Stored and sent as binary |
+
+### 2.3 Mapping Studio (no-code)
+
+- Two panels showing the source and target fields, read from sample files. You draw lines between fields.
+- **Suggestions** connect fields with matching names. The optional AI assistant can propose more.
+- **Steps on a line**: change case, trim, format dates, convert numbers, look up a code table, fixed value, default value, conditions, sums.
+- **Repeating groups**: one line item becomes one segment.
+- **Live preview** on the sample, plus saved **test cases** that must pass before the mapping can be published.
+- **Workflow**: draft, then in review, then published, with versions. A channel only uses a published mapping.
+- **Gallery** of ready-made mappings (CSV to 810, 850 to CSV, HL7 ADT to FHIR and others).
+- **Start from two partners**: pick a sender and a receiver, and fields both partners define (for example the SKU in PO107 for one and PO109 for the other) are connected for you.
+
+### 2.4 Scripting
+
+- **JavaScript**, sandboxed: time, memory and recursion limits, and no access to the server.
+- **Mirth-style JavaScript**: Mirth channel scripts run as they are written.
+  - `msg` and `tmp` are XML objects built from X12, HL7, XML, JSON or CSV.
+  - `for each`, `.@attribute` and XML literals work.
+  - Mirth's helpers are available: `channelMap`, `globalMap`, `globalChannelMap`, `configurationMap`, `$('name')`, `DateUtil`, `router.routeMessage`, `destinationSet`, `DatabaseConnectionFactory`, `FileUtil`, `logger`.
+  - Apache HttpClient look-alikes (`DefaultHttpClient`, `HttpGet`/`HttpPost`, `EntityUtils`) and `java.util` lists and maps are provided.
+- **C#**, for platform administrators only.
+- **Code library**: shared functions available to every script of the tenant.
+
+### 2.5 Moving from Mirth
+
+- **Import channel exports**, one or many files at once:
+  - Connectors, filters (Rule Builder and JavaScript), transformer steps (Mapper, Message Builder, JavaScript), templates and data types are converted.
+  - Deploy, undeploy and postprocessor scripts and JavaScript Readers and Writers come across too.
+  - Channel Writers find their target channel across the imported files.
+- **Import code template libraries.**
+- **Configuration values**: values a channel read from Mirth properties (hosts, folders, passwords) are listed, so they can be entered on the Configuration page.
+- **Switched off where needed**: anything that cannot run (for example Java file classes or Apache POI) is imported switched off, with the original code kept in comments.
+- **Shadow check**: run a recorded input through a NexBridge mapping and compare the result with the output Mirth produced.
+- **Result on 64 real exports** (dry run): no channel blocked, 4 scripts switched off. See `MIRTH_SAMPLE_ANALYSIS.md`.
+
+### 2.6 Operations
+
+**Dashboard**, like Mirth's:
+
+- Per-channel status, Rev Δ, last deployed time and connection status (Idle, Polling, Receiving, Sending, Paused, Standby).
+- Received, Filtered, Queued, Sent and Errored counts, as current (since last cleared) or lifetime figures.
+- Actions: send a message by hand, pause or resume a source, start, stop, clear statistics, remove all messages, redeploy all.
+- A log panel with the Connection log, Server log and Global maps.
+
+**Messages**
+
+- Search by channel, status, date and text.
+- See the raw and transformed content, each delivery and its errors.
+- Reprocess or resend one message, or many at once.
+
+**Monitoring**
+
+- Every connection is tested every 5 minutes.
+- Delivery time (average and 95th percentile), backlog and oldest waiting message per destination, and messages per minute.
+- Which server reads each polling source.
+- An AWS access check.
+
+**Alerts**
+
+Alert rules notify by **Microsoft Teams** (formatted card), Slack, other webhooks or e-mail, with a cool-down so an alert does not repeat every minute. They can fire when:
+
+- messages fail
+- expected data does not arrive
+- deliveries are stuck
+- a channel is not running
+- a system cannot be reached
+
+**Schedules**
+
+Run a polling channel at set times (cron), in the right time zone.
+
+**Configuration**
+
+Per-tenant values that differ between test and production:
+
+- used as `{{cfg.NAME}}` in connector settings and through `configurationMap` in scripts
+- secrets are masked
+- changes reach every server within 10 seconds
+
+**Backup and data**
+
+- Tenant backup and restore.
+- Messages older than the retention period are archived (gzip files or S3) and then removed.
+- Large message bodies are kept outside the database.
+
+### 2.7 Partners
+
+- A partner record gives the file format and how to recognise the partner's files (for example `ISA06 = BUYER`).
+- It also says where each business field sits, chosen from a list read from a sample file.
+- **Try a file**: paste a file to see who sent it and what each field holds, then convert it for another partner.
+
+### 2.8 Users, security and administration
+
+**Users and sign-in**
+
+- Roles: Viewer, Editor, Tenant admin, Platform admin.
+- Per-channel access lists on top of roles.
+- Passwords must be strong. Accounts lock after repeated failures, and a password change is forced at first sign-in.
+- Single sign-on with OpenID Connect (PKCE), with identity-provider groups mapped to roles.
+- User details: name, phone, organisation and description.
+
+**Settings**
+
+- Environment name and colour bar, so Production and Test are never confused.
+- Sign-out after a set number of idle minutes.
+- A login notice with "I agree".
+- SMTP settings with a test e-mail.
+
+**Tenant isolation**
+
+- PostgreSQL row-level security, using a database role that cannot bypass it.
+
+**Network safety**
+
+- Outbound calls cannot reach private or cloud-metadata addresses unless an administrator allows it.
+- Addresses are checked again at connect time.
+
+**Secrets**
+
+- Secrets are never sent to the browser in clear text.
+- SFTP host keys can be pinned.
+
+**Audit log**
+
+- Who did what and when, append-only.
+
+**Rate limits**
+
+- Sign-in and incoming messages are rate-limited.
+
+### 2.9 Scale and reliability
+
+- **Several servers** share one PostgreSQL database:
+  - Deliveries are claimed with `FOR UPDATE SKIP LOCKED`, so each is sent once.
+  - Polling sources hold a lease, so one server reads each source, and another takes over within about 40 seconds if that server stops.
+  - Listeners run on every server.
+- **No duplicates after a crash**: a file read twice after a crash is recognised by its fingerprint and becomes one message.
+- **Large messages**: bodies over 512 KB are stored compressed outside the database, and the largest accepted message is 200 MB. Only a few large messages are processed at once, to protect memory.
+- **Measured on one laptop**:
+  - two servers processed 1,000 files once each in 38 seconds (about 1,580 per minute)
+  - with the reading server killed mid-run, 2,000 files were still processed once each
+  - one server, HTTP in and file out: about 250 messages per second
+
+  Details are in `SCALING.md`.
+
+### 2.10 AI assistant (optional)
+
+- Explains mappings and errors, suggests field mappings, and writes script snippets that are tested before they are offered.
+- Answers questions from a built-in knowledge base.
+- Works with AWS Bedrock or an OpenAI-compatible service. Patient data is masked unless allowed.
+
+### 2.11 Interface
+
+- React single-page app with a collapsible dark navy menu, blue page titles and orange tab underlines.
+- **AG Grid lists** with search, row count, filters, column chooser, row density, CSV export and server-side paging for large lists.
+- **Small screens**: on phones and tablets, the menu becomes a slide-in drawer and columns that do not fit are hidden (name and status are kept).
+- Toast messages, side drawers and clear empty states.
+
+---
+
+## 3. Technology
+
+### 3.1 Overview
+
+```
+Browser (React + AG Grid)
+        │  HTTPS, JSON, JWT
+        ▼
+NexBridge server (ASP.NET Core, .NET 10)          ← one or many identical servers
+  • Web UI and REST API
+  • /ingest, /ws (SOAP), MLLP, DICOM listeners
+  • Channel engine: sources, scripts, mappings, X12/HL7, dispatcher
+  • Scheduler, alerts, connection monitor
+        │
+        ├── PostgreSQL 17  (configuration, messages, queue, audit; row-level security per tenant)
+        ├── Shared folder or S3 (files for file connectors, large message bodies, archive)
+        └── Partner systems (SFTP, HTTP, databases, Kafka, MLLP, e-mail, S3, DICOM)
+```
+
+### 3.2 Back end
+
+| Area | Technology |
+|---|---|
+| Language and runtime | C# on .NET 10 |
+| Web server and API | ASP.NET Core minimal APIs, JWT bearer authentication, built-in rate limiting |
+| Database | PostgreSQL 17 with Npgsql 10 and Dapper 2.1; row-level security per tenant; `SKIP LOCKED` delivery queue; advisory lock for migrations |
+| JavaScript engine | Jint 4.18 (sandboxed) |
+| C# scripts | Roslyn scripting (Microsoft.CodeAnalysis.CSharp.Scripting 5.12) |
+| SFTP | SSH.NET 2026.0 |
+| FTP / FTPS | FluentFTP 55 |
+| Kafka | Confluent.Kafka 2.16 |
+| E-mail | MailKit 5 |
+| SQL Server | Microsoft.Data.SqlClient 8 |
+| DICOM | fo-dicom 5.2 |
+| Excel | ClosedXML 0.105 |
+| AWS | AWSSDK.S3, AWSSDK.BedrockRuntime, AWSSDK.SecurityToken (IAM roles or EKS service accounts) |
+| X12, HL7, EDIFACT, mapping engine | Written for NexBridge (no third-party parser) |
+
+**Projects** (in `src/`):
+
+| Project | Contents |
+|---|---|
+| `Engine.Core` | Shared models and contracts |
+| `Engine.Data` | Database access and migrations |
+| `Engine.Formats.X12` | X12 and EDIFACT parsing, writing and acknowledgments |
+| `Engine.Mapping` | Mapping engine, formats and templates |
+| `Engine.Runtime` | Connectors, scripting, channel engine, scheduler, alerts and AI |
+| `Engine.Api` | Web server, API and UI hosting |
+| `Engine.Worker` | Engine-only host |
+
+### 3.3 Front end
+
+| Area | Technology |
+|---|---|
+| Framework | React 19, TypeScript 7 |
+| Build | Vite 8 (output served by the .NET server from `wwwroot`) |
+| Routing | React Router 7 |
+| Lists | AG Grid Community 36 in a shared `LpGrid` wrapper |
+| Styling | CSS with design tokens (no UI framework) |
+
+### 3.4 Testing
+
+| Kind | Tool | Size |
+|---|---|---|
+| Unit and API integration | xUnit, ASP.NET Core test host; each run creates its own PostgreSQL database | 142 tests |
+| Browser | Puppeteer with Microsoft Edge (`web/e2e/run.mjs`) | full walk-through including phone layout |
+| Load | `web/e2e/load.mjs` | HTTP in, file out |
+| Two servers | `web/e2e/cluster.mjs` | files processed exactly once, failover |
+
+### 3.5 Running it
+
+**Locally**
+
+1. Start the supporting services with `docker compose -f infra/local/docker-compose.yml up -d`. This runs PostgreSQL 17, Kafka 3.9 and a test SFTP server.
+2. Start the server: `cd src/Engine.Api; dotnet run`.
+3. Open http://localhost:5229.
+
+**Containers**
+
+- The `Dockerfile` builds two images: `api` (everything) and `worker` (engine only).
+
+**AWS (planned target)**
+
+- EKS running three or more identical pods, managed by an autoscaler and a disruption budget.
+- Aurora PostgreSQL for the database.
+- EFS for shared files, S3 for large message bodies and the archive.
+- An ALB for the web and API, and an internal NLB for MLLP.
+- Secrets in Secrets Manager.
+- The manifest is in `infra/k8s/nexbridge.yaml`. It has not yet been applied to a real cluster.
+
+### 3.6 Main settings (environment variables)
+
+| Setting | Purpose |
+|---|---|
+| `ConnectionStrings__App` / `__Owner` | Database (runtime role without bypass rights / owner for migrations) |
+| `Jwt__Key` | Signing key for sign-in tokens |
+| `Engine__RunEngine` | `false` for a server that only serves the UI and API |
+| `Engine__NodeName` | Server name in source leases (use the pod name) |
+| `Engine__DataRoot` | Folder for file connectors and large bodies (shared storage with several servers) |
+| `Engine__BlobBucket`, `Engine__ArchiveBucket` | S3 buckets for large bodies and the archive |
+| `Engine__RetentionDays` | How long messages are kept |
+| `Engine__MaxMessageBytes`, `Engine__InlineContentLimit` | Largest message; size above which bodies leave the database |
+| `Engine__SourceParallelism`, `Engine__DispatcherParallelism` | Files and deliveries processed at the same time |
+| `Engine__ConnectivityCheckMinutes` | How often connections are tested |
+| `Engine__AllowPrivateNetworkTargets`, `Engine__AllowAbsolutePaths`, `Engine__AllowCSharpScripts` | Safety switches; keep `false` in production unless needed |
+| `Sso__*` | Single sign-on (issuer, client, allowed domains, group-to-role mapping) |
+| `Ai__Provider`, `Ai__Region` | AI assistant (`bedrock`, `openai` or none) |
+
+Server settings such as the environment name, auto logout, login notice and SMTP are set on the Settings page and stored in the database.
+
+---
+
+## 4. Not yet built
+
+- JMS connectors.
+- Document Writer (PDF/RTF).
+- HL7 v3 and CDA.
+- NCPDP.
+- Oracle and MySQL connectors.
+- Image and DICOM viewers.
+- Data pruning settings per channel.
+- LDAP.
+
+Not yet run against real AWS (EKS, Aurora, EFS, S3, Bedrock) or against real partner systems. See `STATUS.md` for the full list.

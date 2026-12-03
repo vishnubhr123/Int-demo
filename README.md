@@ -1,5 +1,7 @@
 # NexBridge
 
+Features and technology: see [docs/NEXBRIDGE_GUIDE.md](docs/NEXBRIDGE_GUIDE.md).
+
 Multi-tenant integration engine and mapping tool, built to replace Mirth Connect 4.6+ (licensed). See `docs/MIRTH_PARITY.md` for what is covered and what is not. See `PLAN.md` for the plan and `docs/STATUS.md` for what is built and what is not.
 
 ## What it does
