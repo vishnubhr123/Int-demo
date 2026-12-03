@@ -9,7 +9,7 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | Filter, transformer, preprocessor | Done | JavaScript sandboxed, including Mirth E4X-style `msg`/`tmp`; C# for platform admins |
 | Destination queue, retry, back-off, resend | Done | Persistent in PostgreSQL, survives restarts |
 | Message browser, search, reprocess, bulk reprocess | Done | Server-side paging and sort |
-| Channel dependencies, groups, tags | Not yet | Tabs and search replace groups for now |
+| Channel dependencies, groups, tags | Done | Groups and tags on the Channels page; "Depends on" starts the needed channels first and refuses circles |
 | Message pruning and archiving | Done | Pruning by age; messages are archived first to a gzip file or S3 (S3 untested live) |
 | Attachments | Partly | Binary content as base64; no large-object store |
 | Code template libraries | Done | "Code library", shared JavaScript functions |
@@ -25,7 +25,7 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | SFTP, FTP/FTPS | Done |
 | HTTP Listener / Sender | Done |
 | TCP / MLLP Listener and Sender | Done (HL7 ACK built in) |
-| Database Reader / Writer | Partly: PostgreSQL and SQL Server (no Oracle/MySQL) |
+| Database Reader / Writer | Done: PostgreSQL, SQL Server, MySQL/MariaDB, Oracle |
 | Channel Reader / Writer | Done: Channel Reader source, "Another channel" destination, `router.routeMessage` in scripts |
 | SMTP Sender | Done |
 | DICOM Listener / Sender | Done (store only, no query/retrieve) |
@@ -59,7 +59,7 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | Alerts | Done: errors, missing data, stuck queue, stopped channel; email and webhook |
 | Scheduler | Done: cron with time zones |
 | Audit log (commercial) | Done: append-only |
-| Clustering / HA (commercial) | Partly: API scales out; one worker for polling sources |
+| Clustering / HA (commercial) | Done: several servers; each polling source is read by one server at a time (leases), others take over |
 | Role-based channel permissions (commercial) | Done: optional per-channel access lists (view/edit) |
 | Dashboard and statistics | Done |
 | Data pruner | Done (by age) |
