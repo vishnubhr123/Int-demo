@@ -22,6 +22,11 @@ public static class ServiceRegistration
         var ai = cfg.GetSection("Ai").Get<AiOptions>() ?? new AiOptions();
         s.AddSingleton(db).AddSingleton(engine).AddSingleton(ai);
         s.AddSingleton<Db>();
+        s.AddSingleton(new BlobOptions { Root = engine.DataRoot, InlineLimit = engine.InlineContentLimit });
+        s.AddSingleton<IBlobStore>(sp => string.IsNullOrWhiteSpace(engine.BlobBucket)
+            ? new FileBlobStore(sp.GetRequiredService<BlobOptions>())
+            : new global::Engine.Runtime.Connectors.S3BlobStore(engine.BlobBucket, engine.BlobRegion));
+        s.AddSingleton<LeaseRepo>().AddSingleton<SsoStateRepo>();
         s.AddSingleton<TenantRepo>().AddSingleton<UserRepo>().AddSingleton<ChannelRepo>().AddSingleton<MessageRepo>().AddSingleton<AuditRepo>()
          .AddSingleton<MappingRepo>().AddSingleton<ControlNumberRepo>().AddSingleton<AlertRepo>().AddSingleton<ScheduleRepo>().AddSingleton<KbRepo>().AddSingleton<CodeTemplateRepo>().AddSingleton<ChannelAccessRepo>().AddSingleton<ArchiveRepo>().AddSingleton<PartnerRepo>().AddSingleton<HealthRepo>().AddSingleton<ConfigRepo>();
         s.AddSingleton<MessageArchiver>();

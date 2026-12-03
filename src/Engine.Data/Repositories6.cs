@@ -1,4 +1,4 @@
-﻿using Dapper;
+using Dapper;
 namespace Engine.Data;
 
 public sealed class PartnerRow
@@ -149,11 +149,72 @@ public sealed class ConfigRepo(Db db)
         _cache.TryRemove(tenantId, out _);
     }
 
+    private const string StampSql = "count(*)::text || ':' || coalesce(extract(epoch from max(updated_at))::text, '')";
+    /// <summary>Changes whenever a value is added, changed or removed.</summary>
+    public async Task<string> StampAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        var s = await c.ExecuteScalarAsync<string>($"select {StampSql} from config_values");
+        return s == "0:" ? "" : s ?? "";
+    }
+    public async Task<Dictionary<Guid, string>> AllStampsAsync(CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        return (await c.QueryAsync<(Guid TenantId, string Stamp)>($"select tenant_id, {StampSql} from config_values group by tenant_id")).ToDictionary(x => x.TenantId, x => x.Stamp);
+    }
+
     public async Task<bool> DeleteAsync(Guid tenantId, string key, CancellationToken ct = default)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);
         var n = await c.ExecuteAsync("delete from config_values where key = @key", new { key });
         _cache.TryRemove(tenantId, out _);
         return n > 0;
+    }
+}
+/// <summary>
+/// Makes sure a polling source (file, SFTP, FTP, database, API, S3, script) runs on only one node at a time,
+/// so two servers never pick up the same file. A lease expires when its node stops renewing it.
+/// </summary>
+public sealed class LeaseRepo(Db db)
+{
+    public async Task<bool> TryAcquireAsync(Guid channelId, string node, TimeSpan ttl, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        var owner = await c.ExecuteScalarAsync<string?>(
+            """
+            insert into source_leases(channel_id, node, expires_at) values (@channelId, @node, now() + make_interval(secs => @secs))
+            on conflict (channel_id) do update set node = excluded.node, expires_at = excluded.expires_at
+            where source_leases.node = excluded.node or source_leases.expires_at < now()
+            returning node
+            """, new { channelId, node, secs = ttl.TotalSeconds });
+        return owner == node;
+    }
+    public async Task ReleaseAsync(Guid channelId, string node, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        await c.ExecuteAsync("delete from source_leases where channel_id = @channelId and node = @node", new { channelId, node });
+    }
+    public async Task<Dictionary<Guid, string>> OwnersAsync(CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        return (await c.QueryAsync<(Guid ChannelId, string Node)>("select channel_id, node from source_leases where expires_at > now()")).ToDictionary(x => x.ChannelId, x => x.Node);
+    }
+}
+/// <summary>Sign-in requests waiting for the identity provider to answer. In the database so any node can finish the sign-in.</summary>
+public sealed class SsoStateRepo(Db db)
+{
+    public async Task SaveAsync(string state, string verifier, string nonce, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        await c.ExecuteAsync("delete from sso_pending where created_at < now() - interval '10 minutes'");
+        await c.ExecuteAsync("insert into sso_pending(state, verifier, nonce) values (@state, @verifier, @nonce)", new { state, verifier, nonce });
+    }
+    /// <summary>Returns and removes the request, so a state can be used once.</summary>
+    public async Task<(string Verifier, string Nonce)?> TakeAsync(string state, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        var row = await c.QuerySingleOrDefaultAsync<(string Verifier, string Nonce)?>(
+            "delete from sso_pending where state = @state and created_at > now() - interval '10 minutes' returning verifier, nonce", new { state });
+        return row;
     }
 }

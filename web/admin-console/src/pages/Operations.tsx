@@ -54,10 +54,11 @@ function ScheduleForm({ initial, onClose, onDone }: { initial: Partial<Schedule>
   const [preview, setPreview] = useState<{ local: string }[] | null>(null)
   async function check() {
     setError(null)
-    try { setPreview((await api<{ next: { local: string }[] }>('/api/schedules/preview', { body: f })).next) } catch (e) { setPreview(null); setError((e as Error).message) }
+    try { setPreview((await api<{ next: { local: string }[] }>('/api/schedules/preview', { body: { ...f, channelId: f.channelId || null } })).next) } catch (e) { setPreview(null); setError((e as Error).message) }
   }
   async function submit(e: FormEvent) {
     e.preventDefault(); setError(null)
+    if (!f.channelId) { setError('Choose the channel this schedule runs.'); return }
     try {
       if (initial.id) await api(`/api/schedules/${initial.id}`, { method: 'PUT', body: f })
       else await api('/api/schedules', { body: f })
@@ -68,6 +69,7 @@ function ScheduleForm({ initial, onClose, onDone }: { initial: Partial<Schedule>
     <Modal title={initial.id ? 'Edit schedule' : 'New schedule'} onClose={onClose}>
       <form className="stack" onSubmit={submit}>
         <Field label="Name *"><input required value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></Field>
+        {channels.data && channels.data.length === 0 && <div className="notice">There are no channels in this tenant yet. Create a channel first, then schedule it.</div>}
         <Field label="Channel *"><select required value={f.channelId} onChange={e => setF({ ...f, channelId: e.target.value })}><option value="">Choose…</option>{channels.data?.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
         <Field label="When *" help="Minute, hour, day of month, month, day of week.">
           <input required value={f.cron} onChange={e => setF({ ...f, cron: e.target.value })} />

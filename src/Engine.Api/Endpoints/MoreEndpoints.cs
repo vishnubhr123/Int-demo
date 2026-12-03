@@ -10,7 +10,7 @@ using Npgsql;
 
 namespace Engine.Api.Endpoints;
 
-public sealed record ScheduleRequest(string Name, Guid ChannelId, string Cron, string? Timezone, bool Enabled);
+public sealed record ScheduleRequest(string Name, Guid? ChannelId, string Cron, string? Timezone, bool Enabled);
 public sealed record AlertRequest(string Name, string Kind, Guid? ChannelId, int Threshold, int WindowMinutes, int CooldownMinutes, string? CheckCron, string? Timezone, string? WebhookUrl, string? Emails, bool Enabled);
 public sealed record ImportRequest(string Xml, bool Create);
 public sealed record BatchFile(string? Name, string? Xml);
@@ -42,8 +42,9 @@ public static class MoreEndpoints
         {
             var tid = http.TenantId();
             if (Validate(req) is { } bad) return bad;
-            if (await channels.GetAsync(tid, req.ChannelId) is null) return Results.BadRequest(new { error = "Channel not found." });
-            var row = await repo.SaveAsync(tid, new ScheduleRow { Name = req.Name.Trim(), ChannelId = req.ChannelId, Cron = req.Cron.Trim(), Timezone = req.Timezone ?? "UTC", Enabled = req.Enabled });
+            if (req.ChannelId is not { } chId) return Results.BadRequest(new { error = "Choose the channel this schedule runs." });
+            if (await channels.GetAsync(tid, chId) is null) return Results.BadRequest(new { error = "Channel not found." });
+            var row = await repo.SaveAsync(tid, new ScheduleRow { Name = req.Name.Trim(), ChannelId = req.ChannelId!.Value, Cron = req.Cron.Trim(), Timezone = req.Timezone ?? "UTC", Enabled = req.Enabled });
             await audit.WriteAsync(tid, http.UserId(), http.Email(), "schedule.created", "schedule", row.Id.ToString(), new { row.Name, row.Cron }, http.Ip());
             return Results.Created($"/api/schedules/{row.Id}", row);
         }).RequireAuthorization(Policies.Editor);
@@ -51,8 +52,9 @@ public static class MoreEndpoints
         {
             var tid = http.TenantId();
             if (Validate(req) is { } bad) return bad;
+            if (req.ChannelId is null) return Results.BadRequest(new { error = "Choose the channel this schedule runs." });
             if ((await repo.ListAsync(tid)).All(s => s.Id != id)) return Results.NotFound();
-            var row = await repo.SaveAsync(tid, new ScheduleRow { Id = id, Name = req.Name.Trim(), ChannelId = req.ChannelId, Cron = req.Cron.Trim(), Timezone = req.Timezone ?? "UTC", Enabled = req.Enabled });
+            var row = await repo.SaveAsync(tid, new ScheduleRow { Id = id, Name = req.Name.Trim(), ChannelId = req.ChannelId!.Value, Cron = req.Cron.Trim(), Timezone = req.Timezone ?? "UTC", Enabled = req.Enabled });
             await audit.WriteAsync(tid, http.UserId(), http.Email(), "schedule.updated", "schedule", id.ToString(), new { row.Cron, row.Enabled }, http.Ip());
             return Results.Ok(row);
         }).RequireAuthorization(Policies.Editor);

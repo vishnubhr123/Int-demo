@@ -18,6 +18,7 @@ interface Health {
   window: number; checkEveryMinutes: number; engineOnThisNode: boolean
   summary: { connectionsOk: number; connectionsDown: number; sent: number; failed: number; waiting: number; waitingOnStoppedChannels: number; avgSeconds: number; perMinute: number }
   connections: Conn[]; destinations: Dest[]; throughput: Point[]
+  node: string; sources: { channelId: string; channel: string; node: string }[]
 }
 interface AwsCheck { name: string; ok: boolean; detail: string; milliseconds: number }
 
@@ -126,11 +127,21 @@ export function HealthPage() {
       )}
       <Tabs active={tab} onChange={setTab}
         tabs={[{ key: 'connections', label: 'Connections', count: data?.connections.length ?? 0 }, { key: 'performance', label: 'Delivery performance', count: data?.destinations.length ?? 0 },
+          { key: 'servers', label: 'Servers', count: new Set(data?.sources.map(s => s.node) ?? []).size || null },
           ...(can('Admin') ? [{ key: 'aws', label: 'AWS access' }] : [])]} />
       {tab === 'connections' && <LpGrid<Conn> columns={connCols} rows={data?.connections ?? []} rowId={r => r.channelId + r.connector} loading={loading} storageKey="health-conn" onRefresh={reload}
         empty={{ title: 'No connections checked yet', text: 'Switched-on channels with SFTP, FTP, HTTP, database, MLLP, Kafka, S3, e-mail or DICOM connectors appear here after the first check.' }} />}
       {tab === 'performance' && <LpGrid<Dest> columns={destCols} rows={data?.destinations ?? []} rowId={r => r.channelId + r.destinationName} loading={loading} storageKey="health-dest" onRefresh={reload}
         empty={{ title: 'Nothing delivered in this window', text: 'Delivery times and backlog per destination appear here.' }} />}
+      {tab === 'servers' && data && (
+        <div className="card stack" style={{ marginTop: 12 }} data-testid="servers">
+          <p className="muted">Every server sends deliveries and answers HTTP, MLLP and DICOM. A source that polls (folders, SFTP, FTP, databases, APIs, S3, scripts) is read by one server at a time. If that server stops, another takes over within about 40 seconds. This page was served by <code>{data.node}</code>.</p>
+          {data.sources.length === 0 ? <p className="muted">No polling source is running.</p> : (
+            <table className="plain-table"><thead><tr><th>Channel</th><th>Read by</th></tr></thead>
+              <tbody>{data.sources.map(s => <tr key={s.channelId}><td><a href={`/channels/${s.channelId}`} onClick={e => { e.preventDefault(); nav(`/channels/${s.channelId}`) }}>{s.channel}</a></td><td><code>{s.node}</code></td></tr>)}</tbody></table>
+          )}
+        </div>
+      )}
       {tab === 'aws' && <Aws />}
     </>
   )

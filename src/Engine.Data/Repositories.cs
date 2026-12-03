@@ -299,30 +299,51 @@ public sealed class ChannelRepo(Db db)
     }
 }
 
-public sealed class MessageRepo(Db db)
+public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? blobOptions = null)
 {
     public async Task<Guid> CreateAsync(Guid tenantId, Guid channelId, string? correlationId,
-        IReadOnlyDictionary<string, string> sourceMap, string content, Guid? originalId, CancellationToken ct = default)
+        IReadOnlyDictionary<string, string> sourceMap, string content, Guid? originalId, CancellationToken ct = default, string? dedupKey = null)
     {
         var id = Guid.NewGuid();
+        content = await Blob.PackAsync(blobs, blobOptions, tenantId, content, ct);
         await using var c = await db.OpenTenantAsync(tenantId, ct);
         // one round trip: both inserts run as a single batch (an implicit transaction)
         await using var batch = new NpgsqlBatch(c);
-        var m = new NpgsqlBatchCommand("insert into messages(id, tenant_id, channel_id, status, correlation_id, source_map, original_message_id) values ($1, $2, $3, 'RECEIVED', $4, $5::jsonb, $6)");
+        var m = new NpgsqlBatchCommand("insert into messages(id, tenant_id, channel_id, status, correlation_id, source_map, original_message_id, dedup_key) values ($1, $2, $3, 'RECEIVED', $4, $5::jsonb, $6, $7)");
         m.Parameters.AddWithValue(id); m.Parameters.AddWithValue(tenantId); m.Parameters.AddWithValue(channelId);
         m.Parameters.Add(new NpgsqlParameter { Value = (object?)correlationId ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         m.Parameters.Add(new NpgsqlParameter { Value = System.Text.Json.JsonSerializer.Serialize(sourceMap), NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         m.Parameters.Add(new NpgsqlParameter { Value = (object?)originalId ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid });
+        m.Parameters.Add(new NpgsqlParameter { Value = (object?)dedupKey ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         batch.BatchCommands.Add(m);
         var mc = new NpgsqlBatchCommand("insert into message_content(message_id, tenant_id, kind, content) values ($1, $2, 'raw', $3)");
         mc.Parameters.AddWithValue(id); mc.Parameters.AddWithValue(tenantId); mc.Parameters.Add(new NpgsqlParameter { Value = content, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         batch.BatchCommands.Add(mc);
-        await batch.ExecuteNonQueryAsync(ct);        return id;
+        try { await batch.ExecuteNonQueryAsync(ct); }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation && ex.ConstraintName == "ux_messages_dedup")
+        {
+            // the same file was already taken in (for example by a node that stopped before moving it)
+            await using var c2 = await db.OpenTenantAsync(tenantId, ct);
+            var existing = await c2.ExecuteScalarAsync<Guid>("select id from messages where channel_id = @channelId and dedup_key = @dedupKey", new { channelId, dedupKey });
+            throw new DuplicateMessageException(existing);
+        }
+        return id;
     }
 
     public async Task CompleteAsync(Guid tenantId, Guid messageId, string? transformed, string status, string? error,
         IReadOnlyList<NewDestination> dests, CancellationToken ct = default, IReadOnlyDictionary<string, string>? extraContent = null)
     {
+        // large bodies go to the blob store first, so the database transaction stays small
+        if (transformed is not null) transformed = await Blob.PackAsync(blobs, blobOptions, tenantId, transformed, ct);
+        if (extraContent is not null)
+        {
+            var packed = new Dictionary<string, string>();
+            foreach (var (k, v) in extraContent) packed[k] = await Blob.PackAsync(blobs, blobOptions, tenantId, v, ct);
+            extraContent = packed;
+        }
+        var packedDests = new List<NewDestination>();
+        foreach (var d0 in dests) packedDests.Add(d0 with { Payload = await Blob.PackAsync(blobs, blobOptions, tenantId, d0.Payload, ct) });
+        dests = packedDests;
         await using var c = await db.OpenTenantAsync(tenantId, ct);
         await using var batch = new NpgsqlBatch(c);
         void Content(string kind, string content)
@@ -409,10 +430,12 @@ public sealed class MessageRepo(Db db)
             from messages m join channels ch on ch.id=m.channel_id where m.id=@id
             """, new { id });
         if (m is null) return (null, new(), new());
-        var content = (await c.QueryAsync<(string Kind, string Content)>("select kind, content from message_content where message_id=@id", new { id }))
-            .ToDictionary(x => x.Kind, x => x.Content);
+        var content = new Dictionary<string, string>();
+        foreach (var x in await c.QueryAsync<(string Kind, string Content)>("select kind, content from message_content where message_id=@id", new { id }))
+            content[x.Kind] = await Blob.UnpackAsync(blobs, tenantId, x.Content, ct);
         var dests = (await c.QueryAsync<DestinationRow>(
             "select id, destination_name, status, attempts, next_attempt_at, last_error, payload, sent_at from message_destinations where message_id=@id order by created_at", new { id })).ToList();
+        foreach (var d in dests) d.Payload = await Blob.UnpackAsync(blobs, tenantId, d.Payload, ct);
         return (m, content, dests);
     }
 
@@ -442,7 +465,7 @@ public sealed class MessageRepo(Db db)
     {
         if (channelIds.Length == 0) return [];
         await using var c = await db.OpenSystemAsync(ct);
-        return (await c.QueryAsync<DueDestination>(
+        var due = (await c.QueryAsync<DueDestination>(
             """
             with claimed as (
                 update message_destinations d set status='SENDING', locked_until = now() + interval '5 minutes'
@@ -461,6 +484,8 @@ public sealed class MessageRepo(Db db)
                    c.map::text as map, m.source_map::text as source_map
             from claimed c join messages m on m.id = c.message_id
             """, new { ids = channelIds, limit })).ToList();
+        foreach (var d in due) d.Payload = await Blob.UnpackAsync(blobs, d.TenantId, d.Payload, ct);
+        return due;
     }
 
     /// <summary>Marks many deliveries as sent with two statements instead of two per message.</summary>
@@ -546,4 +571,9 @@ public sealed class AuditRepo(Db db)
             "select id, user_email, action, entity_type, entity_id, detail::text as detail, ip, at from audit_log order by at desc limit @limit",
             new { limit = Math.Clamp(limit, 1, 500) })).ToList();
     }
+}
+
+public sealed class DuplicateMessageException(Guid existingId) : Exception("This message was already received.")
+{
+    public Guid ExistingId { get; } = existingId;
 }

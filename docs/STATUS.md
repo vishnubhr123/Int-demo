@@ -2,7 +2,7 @@
 
 All nine phases have working code. Honest limits are listed at the end.
 
-## Verified by automated tests (135 tests, plus a browser test)
+## Verified by automated tests (139 tests, plus a browser test)
 - Tenant isolation with PostgreSQL row-level security; login, lockout, forced password change, roles; audit log.
 - Channels: file, SFTP (against a real SFTP server), Kafka (real broker), HTTP in and out, MLLP, PostgreSQL, REST API polling, SMTP (against a fake mail server), DICOM (real C-STORE round trip), channel to channel.
 - Retries with back-off, resend, reprocess, message search, secret masking, path and network guards, script sandbox limits.
@@ -67,3 +67,8 @@ All nine phases have working code. Honest limits are listed at the end.
 ## Configuration and lifecycle scripts
 - Configuration page (per tenant, secrets masked), JavaScript Reader source, deploy/undeploy/postprocessor scripts, DatabaseConnectionFactory, Apache HttpClient look-alike, FileUtil, java.util collections. Monitoring separates messages waiting on stopped channels.
 - Limits: a configuration change restarts channels on the node that handled the request only; postprocessor runs after queueing, not after delivery.
+
+## Several servers and large files
+- See `docs/SCALING.md`. Source leases (one server reads each polling source, failover in about 40 s), file fingerprints (a file read twice is one message), configuration changes reach every server, SSO state in PostgreSQL, serialised migrations, large bodies outside PostgreSQL (gzip files or S3), memory guard for large messages, parallel file reading.
+- Measured: two servers, 1,000 files once each in 38 s; 2,000 files with the reading server killed mid-run, all once each.
+- Fixed: saving a schedule without a channel gave a server error; bad request bodies now get a clear 400 naming the field.

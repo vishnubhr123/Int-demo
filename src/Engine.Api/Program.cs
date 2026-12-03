@@ -79,6 +79,22 @@ if (cfg.GetValue("Db:AutoMigrate", true))
     await KbSeeder.SeedAsync(app.Services.GetRequiredService<KbRepo>());
 }
 
+// a request body that does not match (for example an empty id) gets a short 400 answer, not a server error page
+app.Use(async (ctx, next) =>
+{
+    try { await next(); }
+    catch (BadHttpRequestException ex) when (!ctx.Response.HasStarted)
+    {
+        var field = (ex.InnerException as System.Text.Json.JsonException)?.Path?.TrimStart('$', '.');
+        ctx.Response.StatusCode = ex.StatusCode;
+        await ctx.Response.WriteAsJsonAsync(new
+        {
+            error = ex.StatusCode == StatusCodes.Status413PayloadTooLarge ? "The request is too large."
+                : string.IsNullOrEmpty(field) ? "The request could not be read. Check the values and try again."
+                : $"The value for '{field}' is missing or not in the right format."
+        });
+    }
+});
 app.UseRateLimiter();
 app.UseDefaultFiles();
 app.UseStaticFiles();

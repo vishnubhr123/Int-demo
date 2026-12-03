@@ -86,7 +86,44 @@ public sealed class ChannelRuntime : IAsyncDisposable
         var res = _router.SubmitAsync(TenantId, name, new InboundMessage(text, new Dictionary<string, string> { ["source"] = "channel", ["sourceChannel"] = Name }, null), ct).GetAwaiter().GetResult();
         if (res.Failed) throw new InvalidOperationException($"Channel '{name}' failed: {res.Error}");
     };
-    public async Task StartAsync(IChannelRouter router, CancellationToken ct)
+    private ConnectorContext? _sourceCtx;
+    private readonly SemaphoreSlim _sourceLock = new(1, 1);
+    /// <summary>Sources that poll (files, SFTP, databases...) must run on one node only; listeners run on every node.</summary>
+    public bool NeedsLease => Config.Source.Type.ToLowerInvariant() is "file" or "sftp" or "ftp" or "ftps" or "db" or "postgres" or "api" or "s3" or "script";
+    public bool SourceRunning { get; private set; }
+    /// <summary>Configuration version this runtime started with; a different one restarts the channel.</summary>
+    public string ConfigStamp { get; set; } = "";
+
+    public async Task StartSourceAsync(CancellationToken ct)
+    {
+        await _sourceLock.WaitAsync(ct);
+        try
+        {
+            if (SourceRunning || _sourceCtx is null) return;
+            Source = Config.Source.Type == "script"
+                ? new ScriptSource(_sourceCtx, async token => await _scripts.ReadAsync(Config.SourceScript!, await NewContextAsync("", token), token))
+                : ConnectorFactory.CreateSource(_sourceCtx);
+            await Source.StartAsync(ReceiveAsync, ct);
+            SourceRunning = true;
+        }
+        finally { _sourceLock.Release(); }
+    }
+
+    public async Task StopSourceAsync()
+    {
+        await _sourceLock.WaitAsync();
+        try
+        {
+            if (!SourceRunning) return;
+            SourceRunning = false;
+            try { await Source.DisposeAsync(); } catch (Exception ex) { _log.LogDebug(ex, "source stop"); }
+        }
+        finally { _sourceLock.Release(); }
+    }
+
+    public Task StartAsync(IChannelRouter router, CancellationToken ct) => StartAsync(router, ct, startSource: true);
+
+    public async Task StartAsync(IChannelRouter router, CancellationToken ct, bool startSource)
     {
         _router = router;
         var errors = Config.Validate();
@@ -105,11 +142,8 @@ public sealed class ChannelRuntime : IAsyncDisposable
             foreach (var d in Config.Destinations.Where(d => d.Enabled))
                 Destinations[d.Name] = ConnectorFactory.CreateDestination(
                     new ConnectorContext(TenantId, ChannelId, Name, d, _options, _log, router));
-            var sctx = new ConnectorContext(TenantId, ChannelId, Name, Config.Source, _options, _log, router);
-            Source = Config.Source.Type == "script"
-                ? new ScriptSource(sctx, async token => await _scripts.ReadAsync(Config.SourceScript!, await NewContextAsync("", token), token))
-                : ConnectorFactory.CreateSource(sctx);
-            await Source.StartAsync(ReceiveAsync, ct);
+            _sourceCtx = new ConnectorContext(TenantId, ChannelId, Name, Config.Source, _options, _log, router);
+            if (startSource) await StartSourceAsync(ct);
         }
         catch
         {
@@ -128,7 +162,21 @@ public sealed class ChannelRuntime : IAsyncDisposable
             Interlocked.Increment(ref _errors);
             throw new InvalidOperationException("Message exceeds the maximum allowed size.");
         }
-        var id = await _messages.CreateAsync(TenantId, ChannelId, m.CorrelationId, m.SourceMap, m.Content, originalId, ct);
+        // large bodies are processed a few at a time so a burst of big files cannot exhaust memory
+        if (m.Content.Length <= _options.InlineContentLimit) return await ProcessAsync(m, originalId, ct);
+        await LargeGate(_options).WaitAsync(ct);
+        try { return await ProcessAsync(m, originalId, ct); }
+        finally { LargeGate(_options).Release(); }
+    }
+
+    private static SemaphoreSlim? _largeGate;
+    private static SemaphoreSlim LargeGate(EngineOptions o) => LazyInitializer.EnsureInitialized(ref _largeGate, () => new SemaphoreSlim(Math.Max(1, o.LargeMessageParallelism)));
+
+    private async Task<SinkResult> ProcessAsync(InboundMessage m, Guid? originalId, CancellationToken ct)
+    {
+        Guid id;
+        try { id = await _messages.CreateAsync(TenantId, ChannelId, m.CorrelationId, m.SourceMap, m.Content, originalId, ct, originalId is null ? m.DedupKey : null); }
+        catch (DuplicateMessageException dup) { return new SinkResult(dup.ExistingId, "DUPLICATE", null); }
         var extra = new Dictionary<string, string>();
         string? ackText = null;
         try
@@ -263,12 +311,12 @@ public sealed class ChannelRuntime : IAsyncDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        if (Source is not null && Config.UndeployScript is { Enabled: true } undeploy)
+        if (_sourceCtx is not null && Config.UndeployScript is { Enabled: true } undeploy)
         {
             try { await _scripts.TransformAsync(undeploy, await NewContextAsync("", CancellationToken.None), CancellationToken.None); }
             catch (Exception ex) { _log.LogWarning("Undeploy script of channel {Channel} failed: {Error}", Name, ex.Message); }
         }
-        if (Source is not null) { try { await Source.DisposeAsync(); } catch (Exception ex) { _log.LogDebug(ex, "source dispose"); } }
+        if (SourceRunning && Source is not null) { SourceRunning = false; try { await Source.DisposeAsync(); } catch (Exception ex) { _log.LogDebug(ex, "source dispose"); } }
         foreach (var d in Destinations.Values) { try { await d.DisposeAsync(); } catch (Exception ex) { _log.LogDebug(ex, "dest dispose"); } }
     }
 }

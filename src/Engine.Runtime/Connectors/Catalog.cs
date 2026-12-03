@@ -20,6 +20,8 @@ public static class ConnectorCatalog
             new("pattern", "File name pattern", "text", false, "*", "For example *.edi or *.csv (source only)."),
             new("fileName", "Output file name", "text", false, "{{messageId}}.dat", "Destination only. Tokens: {{messageId}} {{timestamp}} {{date}} {{source.filename}} {{map.key}}"),
             new("append", "Append to existing file", "bool", false, "false", "Destination only."),
+            new("parallelism", "Files at the same time (source)", "number", false, "4", "How many files are processed together. Raise it for high volume."),
+            new("keepOrder", "Keep arrival order (source)", "bool", false, "false", "Process one file at a time, oldest first."),
             Poll, Cron, Tz, After, Mode
         ]),
         new("sftp", "SFTP", "both", "Poll or upload over SSH.",

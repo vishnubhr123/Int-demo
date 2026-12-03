@@ -359,3 +359,29 @@ public sealed class FhirDestination : IDestinationConnector
 
     public ValueTask DisposeAsync() { _http.Dispose(); return ValueTask.CompletedTask; }
 }
+/// <summary>Large message bodies in S3 (gzip). Configure a lifecycle rule on the bucket to expire old objects.</summary>
+public sealed class S3BlobStore(string bucket, string region) : global::Engine.Data.IBlobStore
+{
+    private readonly AmazonS3Client _s3 = new(new AmazonS3Config { RegionEndpoint = Amazon.RegionEndpoint.GetBySystemName(region) });
+    public async Task<string> PutAsync(Guid tenantId, string text, CancellationToken ct)
+    {
+        var key = $"{tenantId:N}/{DateTime.UtcNow:yyyy/MM/dd}/{Guid.NewGuid():N}.gz";
+        using var ms = new MemoryStream();
+        await using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+        await using (var w = new StreamWriter(gz, new UTF8Encoding(false)))
+            await w.WriteAsync(text.AsMemory(), ct);
+        ms.Position = 0;
+        await _s3.PutObjectAsync(new PutObjectRequest { BucketName = bucket, Key = key, InputStream = ms, ServerSideEncryptionMethod = ServerSideEncryptionMethod.AES256 }, ct);
+        return key;
+    }
+    public async Task<string> GetAsync(Guid tenantId, string key, CancellationToken ct)
+    {
+        if (!key.StartsWith(tenantId.ToString("N") + "/", StringComparison.Ordinal)) throw new UnauthorizedAccessException("Not this tenant's message body.");
+        using var resp = await _s3.GetObjectAsync(bucket, key, ct);
+        await using var gz = new System.IO.Compression.GZipStream(resp.ResponseStream, System.IO.Compression.CompressionMode.Decompress);
+        using var r = new StreamReader(gz, Encoding.UTF8);
+        return await r.ReadToEndAsync(ct);
+    }
+    // old objects are removed by the bucket's lifecycle rule
+    public Task<int> PruneAsync(int olderThanDays, CancellationToken ct) => Task.FromResult(0);
+}

@@ -36,7 +36,7 @@ public static class DiagnosticsEndpoints
         }).RequireAuthorization(Policies.Editor).RequireRateLimiting("login");
 
         // Health page: connection checks, delivery performance and throughput
-        app.MapGet("/api/health", async (HttpContext http, HealthRepo health, ConnectivityMonitor monitor, ChannelAccessRepo access, EngineManager engine, EngineOptions options, int? minutes, CancellationToken ct) =>
+        app.MapGet("/api/health", async (HttpContext http, HealthRepo health, ConnectivityMonitor monitor, ChannelAccessRepo access, EngineManager engine, EngineOptions options, LeaseRepo leases, ChannelRepo channelRepo, int? minutes, CancellationToken ct) =>
         {
             var tid = http.TenantId();
             var denied = await access.DeniedAsync(http);
@@ -60,7 +60,10 @@ public static class DiagnosticsEndpoints
                     avgSeconds = dests.Where(d => d.AvgSeconds is not null).Select(d => d.AvgSeconds!.Value).DefaultIfEmpty().Average(),
                     perMinute = points.Count == 0 ? 0 : Math.Round(points.Sum(p => p.Received) / (double)window, 1)
                 },
-                connections = conns, destinations = withState, throughput = points
+                connections = conns, destinations = withState, throughput = points,
+                node = engine.Node,
+                // which server reads each polling source (files, SFTP, databases); the others stand by
+                sources = (await channelRepo.ListAsync(tid, ct)).Where(c => denied.CanView(c.Id)).Join(await leases.OwnersAsync(ct), c => c.Id, o => o.Key, (c, o) => new { channelId = c.Id, channel = c.Name, node = o.Value }).ToList()
             });
         }).RequireAuthorization(Policies.Viewer);
 

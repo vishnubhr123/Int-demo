@@ -18,26 +18,42 @@ public sealed class FileSource(ConnectorContext ctx) : PollingSource(ctx)
         var mode = cfg.Get("contentMode", "text");
         var deleteAfter = cfg.Get("afterRead", "move").Equals("delete", StringComparison.OrdinalIgnoreCase);
 
-        foreach (var file in Directory.EnumerateFiles(dir).Where(f => Glob.IsMatch(Path.GetFileName(f), pattern))
-                     .OrderBy(File.GetLastWriteTimeUtc).Take(200).ToList())
+        var parallel = cfg.GetBool("keepOrder", false) ? 1 : Math.Clamp(cfg.GetInt("parallelism", Ctx.Options.SourceParallelism), 1, 32);
+        const int batch = 500;
+        // keep reading while there is a backlog, instead of waiting a whole poll interval per batch
+        for (var round = 0; round < 20; round++)
         {
-            ct.ThrowIfCancellationRequested();
-            if (DateTime.UtcNow - File.GetLastWriteTimeUtc(file) < TimeSpan.FromSeconds(1)) continue; // still being written
-            byte[] bytes;
-            try { bytes = await File.ReadAllBytesAsync(file, ct); }
-            catch (IOException) { continue; }
-
-            if (bytes.Length > Ctx.Options.MaxMessageBytes)
+            var files = Directory.EnumerateFiles(dir).Where(f => Glob.IsMatch(Path.GetFileName(f), pattern) && !f.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+                .Select(f => (Path: f, At: File.GetLastWriteTimeUtc(f)))
+                .Where(f => DateTime.UtcNow - f.At >= TimeSpan.FromSeconds(1))          // still being written
+                .OrderBy(f => f.At).Take(batch).Select(f => f.Path).ToList();
+            if (files.Count == 0) return;
+            await Parallel.ForEachAsync(files, new ParallelOptions { MaxDegreeOfParallelism = parallel, CancellationToken = ct }, async (file, token) =>
             {
-                MoveTo(dir, file, "error");
-                Ctx.Logger.LogWarning("File {File} exceeds max message size and was moved to error", file);
-                continue;
-            }
-            var map = new Dictionary<string, string> { ["filename"] = Path.GetFileName(file), ["source"] = "file" };
-            var result = await sink(new InboundMessage(PayloadCodec.Decode(bytes, mode), map), ct);
-            if (result.Failed) MoveTo(dir, file, "error");
-            else if (deleteAfter) File.Delete(file);
-            else MoveTo(dir, file, "processed");
+                var info = new FileInfo(file);
+                if (!info.Exists) return;
+                if (info.Length > Ctx.Options.MaxMessageBytes)
+                {
+                    MoveTo(dir, file, "error");
+                    Ctx.Logger.LogWarning("File {File} ({Size} bytes) is larger than Engine:MaxMessageBytes and was moved to error", file, info.Length);
+                    return;
+                }
+                byte[] bytes;
+                try { bytes = await File.ReadAllBytesAsync(file, token); }
+                catch (IOException) { return; }
+                var map = new Dictionary<string, string> { ["filename"] = info.Name, ["source"] = "file", ["fileSize"] = info.Length.ToString() };
+                // name, size and time identify the file, so a file read twice (after a node stopped mid-way) is not processed twice
+                var dedup = cfg.GetBool("allowDuplicates", false) ? null : $"{info.Name}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
+                var result = await sink(new InboundMessage(PayloadCodec.Decode(bytes, mode), map, null, dedup), token);
+                try
+                {
+                    if (result.Failed) MoveTo(dir, file, "error");
+                    else if (deleteAfter) File.Delete(file);
+                    else MoveTo(dir, file, "processed");
+                }
+                catch (IOException ex) { Ctx.Logger.LogWarning(ex, "Could not move {File} after reading it", file); }
+            });
+            if (files.Count < batch) return;
         }
     }
 
@@ -127,7 +143,8 @@ public sealed class SftpSource(ConnectorContext ctx) : PollingSource(ctx)
             using var ms = new MemoryStream();
             client.DownloadFile(f.FullName, ms);
             var map = new Dictionary<string, string> { ["filename"] = f.Name, ["source"] = "sftp", ["remoteDirectory"] = dir };
-            var res = await sink(new InboundMessage(PayloadCodec.Decode(ms.ToArray(), mode), map), ct);
+            var dedup = cfg.GetBool("allowDuplicates", false) ? null : $"{dir}/{f.Name}|{f.Length}|{f.LastWriteTimeUtc.Ticks}";
+            var res = await sink(new InboundMessage(PayloadCodec.Decode(ms.ToArray(), mode), map, null, dedup), ct);
             var sub = res.Failed ? "error" : "processed";
             if (!res.Failed && deleteAfter) { client.DeleteFile(f.FullName); continue; }
             var targetDir = dir.TrimEnd('/') + "/" + sub;
@@ -193,7 +210,8 @@ public sealed class FtpSource(ConnectorContext ctx) : PollingSource(ctx)
             using var ms = new MemoryStream();
             await client.DownloadStream(ms, f.FullName, token: ct);
             var map = new Dictionary<string, string> { ["filename"] = f.Name, ["source"] = "ftp", ["remoteDirectory"] = dir };
-            var res = await sink(new InboundMessage(PayloadCodec.Decode(ms.ToArray(), mode), map), ct);
+            var dedup = cfg.GetBool("allowDuplicates", false) ? null : $"{dir}/{f.Name}|{f.Size}|{f.Modified.Ticks}";
+            var res = await sink(new InboundMessage(PayloadCodec.Decode(ms.ToArray(), mode), map, null, dedup), ct);
             if (!res.Failed && deleteAfter) { await client.DeleteFile(f.FullName, ct); continue; }
             var targetDir = dir.TrimEnd('/') + "/" + (res.Failed ? "error" : "processed");
             if (!await client.DirectoryExists(targetDir, ct)) await client.CreateDirectory(targetDir, ct);

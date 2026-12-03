@@ -290,6 +290,8 @@ public static class EngineEndpoints
             if (rt?.Source is not HttpSource src) return Results.NotFound();
             if (!src.CheckKey(req.Headers["X-Api-Key"].FirstOrDefault())) return Results.Json(new { error = "Invalid API key." }, statusCode: 401);
             if (req.ContentLength > opts.MaxMessageBytes) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+            // the web server's 30 MB default would stop large files before this check
+            if (req.HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit) limit.MaxRequestBodySize = opts.MaxMessageBytes;
             using var ms = new MemoryStream();
             await req.Body.CopyToAsync(ms, ct);
             if (ms.Length > opts.MaxMessageBytes) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);

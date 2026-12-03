@@ -14,9 +14,34 @@ public sealed record ChannelState(string State, string? Error, DateTime? Deploye
 /// <summary>Deploys channels, runs the destination dispatcher (retry queue), and prunes old messages.</summary>
 public sealed class EngineManager(
     ChannelRepo channels, MessageRepo messages, ScriptRunner scripts, MappingResolver mappings, ControlNumberRepo controls, TemplateLibrary library, MessageArchiver archiver,
-    EngineOptions options, ILogger<EngineManager> log, ConfigRepo configRepo)
+    EngineOptions options, ILogger<EngineManager> log, ConfigRepo configRepo, LeaseRepo leases)
     : BackgroundService, IChannelRouter
 {
+    private static readonly TimeSpan LeaseTtl = TimeSpan.FromSeconds(30);
+    /// <summary>This node's name in source leases.</summary>
+    public string Node { get; } = string.IsNullOrWhiteSpace(options.NodeName) ? $"{Environment.MachineName}-{Guid.NewGuid().ToString("N")[..6]}" : options.NodeName;
+
+    /// <summary>Keeps this node's polling sources alive: renew leases it holds, take over leases another node let expire, stop sources it lost.</summary>
+    private async Task LeaseTickAsync(CancellationToken ct)
+    {
+        foreach (var rt in _running.Values.Where(r => r.NeedsLease).ToList())
+        {
+            bool ok;
+            try { ok = await leases.TryAcquireAsync(rt.ChannelId, Node, LeaseTtl, ct); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { log.LogWarning(ex, "Lease renewal failed"); ok = false; }
+            if (ok && !rt.SourceRunning)
+            {
+                try { await rt.StartSourceAsync(ct); log.LogInformation("Node {Node} now reads the source of channel {Channel}", Node, rt.Name); }
+                catch (Exception ex) when (ex is not OperationCanceledException) { log.LogWarning(ex, "Source start failed for {Channel}", rt.Name); }
+            }
+            else if (!ok && rt.SourceRunning)
+            {
+                await rt.StopSourceAsync();
+                log.LogWarning("Node {Node} lost the source lease of channel {Channel}; another node reads it now", Node, rt.Name);
+            }
+        }
+    }
+
     /// <summary>Restarts this tenant's running channels on this node, so new configuration values reach connector settings.</summary>
     public async Task<int> RestartTenantAsync(Guid tenantId, CancellationToken ct = default)
     {
@@ -58,7 +83,9 @@ public sealed class EngineManager(
             var rt = new ChannelRuntime(row, messages, scripts, mappings, controls, library, options, log, globals, configRepo);
             try
             {
-                await rt.StartAsync(this, _stopping == default ? ct : _stopping);
+                rt.ConfigStamp = await configRepo.StampAsync(row.TenantId, ct);
+                var leaseOk = !rt.NeedsLease || await leases.TryAcquireAsync(row.Id, Node, LeaseTtl, ct);
+                await rt.StartAsync(this, _stopping == default ? ct : _stopping, startSource: leaseOk);
                 _running[row.Id] = rt;
                 log.LogInformation("Deployed channel {Name} ({Id})", row.Name, row.Id);
             }
@@ -87,7 +114,11 @@ public sealed class EngineManager(
         try
         {
             _failures.TryRemove(channelId, out _);
-            if (_running.TryRemove(channelId, out var rt)) await rt.DisposeAsync();
+            if (_running.TryRemove(channelId, out var rt))
+            {
+                await rt.DisposeAsync();
+                if (rt.NeedsLease) { try { await leases.ReleaseAsync(channelId, Node); } catch (Exception ex) { log.LogDebug(ex, "lease release"); } }
+            }
         }
         finally { _deployLock.Release(); }
     }
@@ -113,6 +144,7 @@ public sealed class EngineManager(
                 {
                     lastReconcile = DateTime.UtcNow;
                     await ReconcileAsync(stoppingToken);
+                    await LeaseTickAsync(stoppingToken);
                 }
                 var sent = await DispatchOnceAsync(stoppingToken);
                 if (DateTime.UtcNow - lastPrune > TimeSpan.FromHours(1))
@@ -151,6 +183,18 @@ public sealed class EngineManager(
             catch (Exception) { _failedRevision[row.Id] = row.Revision; /* kept in _failures for the UI */ }
         }
         foreach (var id in _running.Keys.Where(k => !ids.Contains(k)).ToList()) await UndeployAsync(id);
+        // a configuration change on any node restarts the channels that use it on every node
+        var stamps = await configRepo.AllStampsAsync(ct);
+        foreach (var rt in _running.Values.ToList())
+        {
+            var now = stamps.GetValueOrDefault(rt.TenantId, "");
+            if (now == rt.ConfigStamp) continue;
+            var row = wanted.FirstOrDefault(w => w.Id == rt.ChannelId);
+            if (row is null) continue;
+            log.LogInformation("Configuration changed; restarting channel {Channel}", rt.Name);
+            await UndeployAsync(rt.ChannelId);
+            try { await DeployAsync(row, ct); } catch (Exception) { _failedRevision[row.Id] = row.Revision; }
+        }
     }
 
     /// <summary>Claims due destination rows and sends them. Returns the number processed.</summary>

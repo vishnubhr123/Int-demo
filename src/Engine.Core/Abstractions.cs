@@ -18,7 +18,18 @@ public sealed class EngineOptions
     /// <summary>Set false on nodes that should serve the API only.</summary>
     public bool RunEngine { get; set; } = true;
     public int ScriptTimeoutSeconds { get; set; } = 10;
-    public int MaxMessageBytes { get; set; } = 25 * 1024 * 1024;
+    public int MaxMessageBytes { get; set; } = 200 * 1024 * 1024;
+    /// <summary>Bodies larger than this (characters) are kept outside PostgreSQL in the blob store.</summary>
+    public int InlineContentLimit { get; set; } = 512 * 1024;
+    /// <summary>S3 bucket for large bodies. Empty keeps them as gzip files under DataRoot (use shared storage with several nodes).</summary>
+    public string BlobBucket { get; set; } = "";
+    public string BlobRegion { get; set; } = "us-east-1";
+    /// <summary>How many messages larger than InlineContentLimit one node processes at the same time (protects memory).</summary>
+    public int LargeMessageParallelism { get; set; } = 2;
+    /// <summary>How many files a file, SFTP or FTP source processes at the same time. 1 keeps the order the files arrived in.</summary>
+    public int SourceParallelism { get; set; } = 4;
+    /// <summary>This node's name for source leases. Empty uses the machine name and a random suffix.</summary>
+    public string NodeName { get; set; } = "";
     public int RetentionDays { get; set; } = 30;
     /// <summary>Write messages to the archive before they are deleted after RetentionDays.</summary>
     public bool ArchiveBeforePrune { get; set; } = true;
@@ -31,7 +42,7 @@ public sealed class EngineOptions
     public int ConnectivityCheckMinutes { get; set; } = 5;
 }
 
-public sealed record InboundMessage(string Content, IReadOnlyDictionary<string, string> SourceMap, string? CorrelationId = null)
+public sealed record InboundMessage(string Content, IReadOnlyDictionary<string, string> SourceMap, string? CorrelationId = null, string? DedupKey = null)
 {
     public static InboundMessage Of(string content, params (string Key, string Value)[] map)
         => new(content, map.ToDictionary(x => x.Key, x => x.Value));

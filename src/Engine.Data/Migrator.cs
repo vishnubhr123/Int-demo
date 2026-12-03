@@ -11,8 +11,17 @@ public static class Migrator
         if (string.IsNullOrEmpty(app.Username) || string.IsNullOrEmpty(app.Password))
             throw new InvalidOperationException("App connection string needs Username and Password.");
 
-        await using var conn = new NpgsqlConnection(options.Owner);
+        // no pooling: the advisory lock below belongs to the database session, which must really end with this method
+        await using var conn = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(options.Owner) { Pooling = false }.ConnectionString);
         await conn.OpenAsync(ct);
+        // several pods may start at once; only one migrates this database at a time
+        await conn.ExecuteAsync("select pg_advisory_lock(hashtext('nexbridge-migrate:' || current_database()))");
+        try { await MigrateLockedAsync(conn, app, ct); }
+        finally { await conn.ExecuteAsync("select pg_advisory_unlock(hashtext('nexbridge-migrate:' || current_database()))"); }
+    }
+
+    private static async Task MigrateLockedAsync(NpgsqlConnection conn, NpgsqlConnectionStringBuilder app, CancellationToken ct)
+    {
 
         var exists = await conn.ExecuteScalarAsync<bool>("select exists(select 1 from pg_roles where rolname = @n)", new { n = app.Username });
         var roleSql = await conn.ExecuteScalarAsync<string>(
@@ -125,6 +134,8 @@ public static class Migrator
         create index if not exists ix_dest_due on message_destinations (status, next_attempt_at);
         create index if not exists ix_dest_message on message_destinations (message_id);
         create index if not exists ix_dest_sent on message_destinations (tenant_id, sent_at) where sent_at is not null;
+        alter table messages add column if not exists dedup_key text null;
+        create unique index if not exists ux_messages_dedup on messages (channel_id, dedup_key) where dedup_key is not null;
 
         create table if not exists audit_log (
             id bigserial primary key,
@@ -247,6 +258,19 @@ public static class Migrator
             user_id uuid not null,
             level text not null default 'view',
             primary key (channel_id, user_id)
+        );
+
+        create table if not exists source_leases (
+            channel_id uuid primary key references channels(id) on delete cascade,
+            node text not null,
+            expires_at timestamptz not null
+        );
+
+        create table if not exists sso_pending (
+            state text primary key,
+            verifier text not null,
+            nonce text not null,
+            created_at timestamptz not null default now()
         );
 
         create table if not exists config_values (

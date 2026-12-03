@@ -1115,6 +1115,101 @@ public partial class ApiIntegrationTests
         await Eventually(async () => { await Task.CompletedTask; return File.Exists(log) && File.ReadAllLines(log).Length >= 2 ? "ok" : null; });
     }
     [Fact]
+    public async Task Bad_request_bodies_get_a_clear_400_and_schedules_need_a_channel()
+    {
+        var t = await NewTenantAsync();
+        var bad = await t.Http.PostAsync("/api/schedules", new StringContent("{\"name\":\"x\",\"channelId\":\"\",\"cron\":\"0 6 * * *\",\"timezone\":\"UTC\",\"enabled\":true}", Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        Assert.Contains("channelId", (await Body(bad)).GetProperty("error").GetString());
+        var none = await t.Http.PostAsJsonAsync("/api/schedules", new { name = "x", channelId = (Guid?)null, cron = "0 6 * * *", timezone = "UTC", enabled = true });
+        Assert.Equal(HttpStatusCode.BadRequest, none.StatusCode);
+        Assert.Contains("Choose the channel", (await Body(none)).GetProperty("error").GetString());
+        // the preview works without a channel
+        var prev = await t.Http.PostAsJsonAsync("/api/schedules/preview", new { name = "x", channelId = (Guid?)null, cron = "0 6 * * *", timezone = "UTC", enabled = true });
+        Assert.Equal(HttpStatusCode.OK, prev.StatusCode);
+    }
+
+    [Fact]
+    public async Task Large_messages_are_kept_outside_the_database_and_delivered_whole()
+    {
+        var t = await NewTenantAsync();
+        var chId = await CreateAndDeploy(t, new
+        {
+            name = UniqueName("large"),
+            config = new
+            {
+                source = new { type = "http", settings = new Dictionary<string, string> { ["apiKey"] = "k-large" } },
+                destinations = new[] { new { name = "o", type = "file", settings = new Dictionary<string, string> { ["directory"] = "large-out", ["fileName"] = "{{messageId}}.txt" } } }
+            }
+        });
+        var big = string.Concat(Enumerable.Range(0, 120_000).Select(i => $"LINE{i:D7}|")) ;   // about 1.4 MB
+        var req = new HttpRequestMessage(HttpMethod.Post, $"/ingest/{chId}") { Content = new StringContent(big) };
+        req.Headers.Add("X-Api-Key", "k-large");
+        var resp = await NewClient().SendAsync(req);
+        Assert.True(resp.IsSuccessStatusCode, resp.StatusCode.ToString());
+        var msgId = (await Body(resp)).GetProperty("messageId").GetGuid();
+        var dir = TenantPath(t.TenantId, "large-out");
+        await Eventually(async () => { await Task.CompletedTask; return Directory.Exists(dir) && Directory.GetFiles(dir).Length == 1 ? "ok" : null; });
+        Assert.Equal(big, await File.ReadAllTextAsync(Directory.GetFiles(dir)[0]));
+        // the database only holds a short reference
+        var db = f.Services.GetRequiredService<Db>();
+        await using (var c = await db.OpenSystemAsync())
+        {
+            await using var cmd = new Npgsql.NpgsqlCommand("select length(content) from message_content where message_id = @id and kind = 'raw'", c);
+            cmd.Parameters.AddWithValue("id", msgId);
+            Assert.True(Convert.ToInt32(await cmd.ExecuteScalarAsync()) < 200);
+        }
+        var detail = await Body(await t.Http.GetAsync($"/api/messages/{msgId}"));
+        Assert.Equal(big.Length, detail.GetProperty("raw").GetString()!.Length);
+    }
+
+    [Fact]
+    public async Task Only_one_node_holds_a_source_lease_until_it_lets_go()
+    {
+        var t = await NewTenantAsync();
+        var chId = await CreateAndDeploy(t, new
+        {
+            name = UniqueName("lease"),
+            config = new
+            {
+                source = new { type = "http", settings = new Dictionary<string, string> { ["apiKey"] = "k" } },
+                destinations = new[] { new { name = "o", type = "file", settings = new Dictionary<string, string> { ["directory"] = "lease-out" } } }
+            }
+        });
+        var leases = f.Services.GetRequiredService<LeaseRepo>();
+        Assert.True(await leases.TryAcquireAsync(chId, "node-a", TimeSpan.FromSeconds(30)));
+        Assert.True(await leases.TryAcquireAsync(chId, "node-a", TimeSpan.FromSeconds(30)));      // renew
+        Assert.False(await leases.TryAcquireAsync(chId, "node-b", TimeSpan.FromSeconds(30)));     // taken
+        await leases.ReleaseAsync(chId, "node-a");
+        Assert.True(await leases.TryAcquireAsync(chId, "node-b", TimeSpan.FromSeconds(1)));
+        await Task.Delay(1500);                                                                   // node-b stopped renewing
+        Assert.True(await leases.TryAcquireAsync(chId, "node-a", TimeSpan.FromSeconds(30)));
+        await leases.ReleaseAsync(chId, "node-a");
+    }
+    [Fact]
+    public async Task A_file_taken_in_twice_becomes_one_message()
+    {
+        var t = await NewTenantAsync();
+        var chId = await CreateAndDeploy(t, new
+        {
+            name = UniqueName("dedup"),
+            config = new
+            {
+                source = new { type = "http", settings = new Dictionary<string, string> { ["apiKey"] = "k" } },
+                destinations = new[] { new { name = "o", type = "file", settings = new Dictionary<string, string> { ["directory"] = "dedup-out" } } }
+            }
+        });
+        var rt = f.Services.GetRequiredService<EngineManager>().Get(chId)!;
+        var map = new Dictionary<string, string> { ["filename"] = "PO-1.edi" };
+        var first = await rt.ReceiveAsync(new InboundMessage("ST*850~", map, null, "PO-1.edi|7|123"), default);
+        var again = await rt.ReceiveAsync(new InboundMessage("ST*850~", map, null, "PO-1.edi|7|123"), default);
+        Assert.False(again.Failed);
+        Assert.Equal("DUPLICATE", again.Status);
+        Assert.Equal(first.MessageId, again.MessageId);
+        var counts = await Body(await t.Http.GetAsync($"/api/messages/counts?channelId={chId}"));
+        Assert.Equal(1, counts.GetProperty("byStatus").EnumerateObject().Sum(p => p.Value.GetInt32()));
+    }
+    [Fact]
     public async Task Mirth_code_template_library_is_imported_and_unsafe_code_is_left_switched_off()
     {
         var t = await NewTenantAsync("Editor");

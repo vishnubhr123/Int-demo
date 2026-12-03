@@ -32,9 +32,8 @@ public sealed class SsoOptions
 }
 
 /// <summary>OpenID Connect sign-in with authorization code flow and PKCE. State is kept in memory for 10 minutes (single node; use sticky sessions or a shared store when scaling out).</summary>
-public sealed class SsoService(SsoOptions o, UserRepo users, TenantRepo tenants, AuditRepo audit, TokenService tokens, ILogger<SsoService> log)
+public sealed class SsoService(SsoOptions o, UserRepo users, TenantRepo tenants, AuditRepo audit, TokenService tokens, SsoStateRepo pendingRepo, ILogger<SsoService> log)
 {
-    private readonly ConcurrentDictionary<string, (string Verifier, string Nonce, DateTime At)> _pending = new();
     private ConfigurationManager<OpenIdConnectConfiguration>? _config;
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
 
@@ -52,12 +51,11 @@ public sealed class SsoService(SsoOptions o, UserRepo users, TenantRepo tenants,
 
     public async Task<string> StartAsync(HttpRequest req, CancellationToken ct)
     {
-        foreach (var k in _pending.Where(p => DateTime.UtcNow - p.Value.At > TimeSpan.FromMinutes(10)).Select(p => p.Key).ToList()) _pending.TryRemove(k, out _);
         var cfg = await Config.GetConfigurationAsync(ct);
         var state = B64(RandomNumberGenerator.GetBytes(24));
         var nonce = B64(RandomNumberGenerator.GetBytes(24));
         var verifier = B64(RandomNumberGenerator.GetBytes(48));
-        _pending[state] = (verifier, nonce, DateTime.UtcNow);
+        await pendingRepo.SaveAsync(state, verifier, nonce, ct);
         var challenge = B64(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
         var q = new Dictionary<string, string>
         {
@@ -72,8 +70,9 @@ public sealed class SsoService(SsoOptions o, UserRepo users, TenantRepo tenants,
     public async Task<Outcome> CompleteAsync(HttpRequest req, string? code, string? state, string? idpError, string ip, CancellationToken ct)
     {
         if (!string.IsNullOrEmpty(idpError)) return new(null, "The identity provider refused the sign-in: " + idpError);
-        if (string.IsNullOrEmpty(code) || string.IsNullOrEmpty(state) || !_pending.TryRemove(state, out var pending) || DateTime.UtcNow - pending.At > TimeSpan.FromMinutes(10))
-            return new(null, "The sign-in request expired or was not started here. Please try again.");
+        var taken = string.IsNullOrEmpty(state) ? null : await pendingRepo.TakeAsync(state, ct);
+        if (string.IsNullOrEmpty(code) || taken is not { } pending)
+            return new(null, "The sign-in request expired or was already used. Please try again.");
         try
         {
             var cfg = await Config.GetConfigurationAsync(ct);

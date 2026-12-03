@@ -25,7 +25,7 @@ public sealed class ArchivedMessage
     public List<ArchivedDestination> Destinations { get; set; } = new();
 }
 
-public sealed class ArchiveRepo(Db db)
+public sealed class ArchiveRepo(Db db, IBlobStore? blobs = null)
 {
     /// <summary>
     /// Hands finished messages older than the retention period to <paramref name="archive"/> in batches and deletes each batch only after
@@ -49,7 +49,7 @@ public sealed class ArchiveRepo(Db db)
             var ids = rows.Select(r => r.Id).ToArray();
             var byId = rows.ToDictionary(r => r.Id);
             foreach (var x in await c.QueryAsync<(Guid MessageId, string Kind, string Content)>("select message_id, kind, content from message_content where message_id = any(@ids)", new { ids }))
-                byId[x.MessageId].Content[x.Kind] = x.Content;
+                byId[x.MessageId].Content[x.Kind] = await Blob.UnpackAsync(blobs, byId[x.MessageId].TenantId, x.Content, ct);
             foreach (var x in await c.QueryAsync<(Guid MessageId, string Name, string Status, int Attempts, string? LastError, DateTime? SentAt)>(
                          "select message_id, destination_name, status, attempts, last_error, sent_at from message_destinations where message_id = any(@ids) order by created_at", new { ids }))
                 byId[x.MessageId].Destinations.Add(new ArchivedDestination { Name = x.Name, Status = x.Status, Attempts = x.Attempts, LastError = x.LastError, SentAt = x.SentAt });
