@@ -304,6 +304,34 @@ public static class EngineEndpoints
                 ? Results.Json(new { messageId = res.MessageId, status = res.Status, error = res.Error }, statusCode: 422)
                 : Results.Json(new { messageId = res.MessageId, status = res.Status }, statusCode: 202);
         }).AllowAnonymous().RequireRateLimiting("ingest");
+
+        // Web Service Listener (SOAP): POST a SOAP envelope, GET ?wsdl for the service description
+        app.MapMethods("/ws/{channelId:guid}", ["GET", "POST"], async (Guid channelId, HttpRequest req, EngineManager engine, EngineOptions opts, CancellationToken ct) =>
+        {
+            var rt = engine.Get(channelId);
+            if (rt?.Source is not HttpSource src || rt.Config.Source.Type != "soap") return Results.NotFound();
+            var url = $"{req.Scheme}://{req.Host}/ws/{channelId}";
+            if (HttpMethods.IsGet(req.Method))
+                return req.Query.ContainsKey("wsdl") ? Results.Text(Soap.Wsdl(url, rt.Config.Source.Get("operation", "acceptMessage")), "text/xml") : Results.NotFound();
+            // SOAP clients often cannot add custom headers, so Basic authentication with the API key as the password also works
+            var key = req.Headers["X-Api-Key"].FirstOrDefault();
+            if (key is null && req.Headers.Authorization.FirstOrDefault() is { } auth && auth.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
+            {
+                try { var raw = Encoding.UTF8.GetString(Convert.FromBase64String(auth[6..])); key = raw[(raw.IndexOf(':') + 1)..]; } catch (FormatException) { }
+            }
+            if (!src.CheckKey(key)) return Results.Text(Soap.Fault("Client", "Invalid API key."), "text/xml", statusCode: 401);
+            if (req.ContentLength > opts.MaxMessageBytes) return Results.Text(Soap.Fault("Client", "The request is too large."), "text/xml", statusCode: 413);
+            using var sr = new StreamReader(req.Body, Encoding.UTF8);
+            var text = await sr.ReadToEndAsync(ct);
+            string body;
+            try { body = rt.Config.Source.GetBool("passEnvelope", false) ? text : Soap.BodyOf(text); }
+            catch (System.Xml.XmlException ex) { return Results.Text(Soap.Fault("Client", "The request is not a SOAP envelope: " + ex.Message), "text/xml", statusCode: 400); }
+            var map = new Dictionary<string, string> { ["source"] = "soap", ["soapAction"] = req.Headers["SOAPAction"].FirstOrDefault()?.Trim('"') ?? "", ["remoteAddress"] = req.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "" };
+            var res = await src.ReceiveAsync(new InboundMessage(body, map), ct);
+            return res.Failed
+                ? Results.Text(Soap.Fault("Server", res.Error ?? "The message could not be processed."), "text/xml", statusCode: 500)
+                : Results.Text(Soap.Response(res.MessageId, res.Status), "text/xml");
+        }).AllowAnonymous().RequireRateLimiting("ingest");
     }
 
     private static async Task<IResult> SaveTemplate(Guid id, CodeTemplateRequest req, HttpContext http, CodeTemplateRepo repo, ScriptRunner runner, TemplateLibrary cache, AuditRepo audit)
@@ -357,7 +385,7 @@ public static class EngineEndpoints
         id = r.Id, name = r.Name, description = r.Description, enabled = r.Enabled, revision = r.Revision,
         createdAt = r.CreatedAt, updatedAt = r.UpdatedAt, state = engine.StateOf(r.Id),
         sourceType = r.ParseConfig().Source.Type,
-        destinationCount = r.ParseConfig().Destinations.Count,
+        destinationCount = r.ParseConfig().Destinations.Count, group = r.GroupName, tags = r.Tags, paused = r.Paused,
         config = includeConfig ? SecretMasker.MaskCopy(r.ParseConfig()) : null
     };
 }

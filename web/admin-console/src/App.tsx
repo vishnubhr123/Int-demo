@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom'
-import { api, session } from './api'
+import { api, getPublicSettings, session, type PublicSettings } from './api'
 import { AuthProvider, useAuth } from './auth'
 import { Icon } from './components/Icon'
 import { ChangePassword, Login } from './pages/Login'
@@ -23,6 +23,7 @@ const ImportMirth = lazy(() => import('./pages/Operations').then(m => ({ default
 const Partners = lazy(() => import('./pages/Partners').then(m => ({ default: m.Partners })))
 const HealthPage = lazy(() => import('./pages/Health').then(m => ({ default: m.HealthPage })))
 const Configuration = lazy(() => import('./pages/Configuration').then(m => ({ default: m.Configuration })))
+const Settings = lazy(() => import('./pages/Settings').then(m => ({ default: m.Settings })))
 const Backup = lazy(() => import('./pages/Backup').then(m => ({ default: m.Backup })))
 const Schedules = lazy(() => import('./pages/Operations').then(m => ({ default: m.Schedules })))
 
@@ -71,6 +72,19 @@ function Shell() {
   const [menu, setMenu] = useState(false)
   const [pw, setPw] = useState(false)
   const [drawer, setDrawer] = useState(false)
+  const [pub, setPub] = useState<PublicSettings | null>(null)
+  useEffect(() => { getPublicSettings().then(p => { setPub(p); if (p.environmentName) document.title = `[${p.environmentName}] NexBridge` }) }, [])
+  // idle sign-out (Settings > Server)
+  useEffect(() => {
+    const minutes = pub?.autoLogoutMinutes ?? 0
+    if (!minutes) return
+    let last = Date.now()
+    const touch = () => { last = Date.now() }
+    const evs = ['mousemove', 'keydown', 'click', 'scroll', 'touchstart']
+    evs.forEach(e => window.addEventListener(e, touch, { passive: true }))
+    const t = setInterval(() => { if (Date.now() - last > minutes * 60000) { session.token = null; logout() } }, 20000)
+    return () => { clearInterval(t); evs.forEach(e => window.removeEventListener(e, touch)) }
+  }, [pub?.autoLogoutMinutes, logout])
   const loc = useLocation()
   useEffect(() => { setDrawer(false); setMenu(false) }, [loc.pathname])
   const toggle = () => { const n = !collapsed; setCollapsed(n); localStorage.setItem('nb.collapsed', n ? '1' : '0') }
@@ -107,6 +121,7 @@ function Shell() {
           {can('Admin') && <Item to="/users" icon="users" label="Users" />}
           {can('Admin') && <Item to="/audit" icon="audit" label="Audit log" />}
           {can('Admin') && <Item to="/backup" icon="import" label="Backup" />}
+          {can('Admin') && <Item to="/settings" icon="gear" label="Settings" />}
           {can('Super') && <Item to="/tenants" icon="tenants" label="Tenants" />}
         </nav>
         <div className="who">
@@ -123,12 +138,13 @@ function Shell() {
         </div>
       </aside>
       <main>
+        {pub?.environmentName && <div className="envbar" style={{ background: pub.environmentColor }} data-testid="envbar">{pub.environmentName}</div>}
         <div className="topbar">
           <button className="menu-btn" onClick={() => setDrawer(true)} aria-label="Open menu"><Icon name="menu" size={22} /></button>
           <div className="logo">NB</div><strong>NexBridge</strong><span className="muted small">{sub}</span>
         </div>
         <Routes>
-          <Route path="/" element={page(<Dashboard />, true)} />
+          <Route path="/" element={page(<Dashboard />)} />
           <Route path="/channels" element={page(<Channels />, true)} />
           <Route path="/channels/:id" element={page(<ChannelEditor />)} />
           <Route path="/messages" element={page(<Messages />, true)} />
@@ -144,6 +160,7 @@ function Shell() {
           {can('Editor') && <Route path="/import" element={page(<ImportMirth />)} />}
           {can('Admin') && <Route path="/users" element={page(<Users />, true)} />}
           {can('Admin') && <Route path="/backup" element={page(<Backup />)} />}
+          {can('Admin') && <Route path="/settings" element={page(<Settings />)} />}
           {can('Admin') && <Route path="/audit" element={page(<AuditLog />, true)} />}
           {can('Super') && <Route path="/tenants" element={page(<Tenants />, true)} />}
           <Route path="*" element={<Navigate to="/" replace />} />

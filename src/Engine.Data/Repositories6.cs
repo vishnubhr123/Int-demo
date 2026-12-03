@@ -218,3 +218,129 @@ public sealed class SsoStateRepo(Db db)
         return row;
     }
 }
+/// <summary>Channel group, tags, pause and statistics reset. None of these change the channel's revision.</summary>
+public sealed class ChannelOpsRepo(Db db)
+{
+    public async Task<bool> OrganizeAsync(Guid tenantId, Guid id, string group, string[] tags, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return await c.ExecuteAsync("update channels set group_name=@group, tags=@tags where id=@id", new { id, group, tags }) > 0;
+    }
+    public async Task<bool> SetPausedAsync(Guid tenantId, Guid id, bool paused, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return await c.ExecuteAsync("update channels set paused=@paused where id=@id", new { id, paused }) > 0;
+    }
+    public async Task<bool> ResetStatsAsync(Guid tenantId, Guid id, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return await c.ExecuteAsync("update channels set stats_reset_at=now() where id=@id", new { id }) > 0;
+    }
+    public async Task<int> ResetAllStatsAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return await c.ExecuteAsync("update channels set stats_reset_at=now()");
+    }
+    /// <summary>Removes every stored message of a channel (Mirth "Remove All Messages").</summary>
+    public async Task<int> RemoveMessagesAsync(Guid tenantId, Guid id, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return await c.ExecuteAsync("delete from messages where channel_id=@id", new { id }, commandTimeout: 300);
+    }
+
+    /// <summary>Per channel and status: since the channel's last statistics reset ("current") or everything still stored ("lifetime").</summary>
+    public async Task<List<(Guid ChannelId, string Status, long N)>> StatsAsync(Guid tenantId, bool lifetime, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return (await c.QueryAsync<(Guid, string, long)>(
+            """
+            select m.channel_id, m.status, count(*) from messages m join channels ch on ch.id = m.channel_id
+            where @lifetime or ch.stats_reset_at is null or m.received_at >= ch.stats_reset_at
+            group by 1, 2
+            """, new { lifetime }, commandTimeout: 60)).ToList();
+    }
+}
+
+public sealed class ServerSettings
+{
+    /// <summary>Shown in the top bar and the browser tab, for example "Production" or "Test".</summary>
+    public string EnvironmentName { get; set; } = "";
+    /// <summary>Colour of the environment bar, so people can tell production from test at a glance.</summary>
+    public string EnvironmentColor { get; set; } = "#0f7b4f";
+    /// <summary>Signs people out after this many idle minutes. 0 = never.</summary>
+    public int AutoLogoutMinutes { get; set; }
+    /// <summary>Text people must accept before signing in (Mirth login notification and consent).</summary>
+    public string LoginNotice { get; set; } = "";
+    public bool RequireConsent { get; set; }
+    public string SmtpHost { get; set; } = "";
+    public int SmtpPort { get; set; } = 587;
+    public string SmtpSecurity { get; set; } = "starttls";
+    public string SmtpUser { get; set; } = "";
+    public string SmtpPassword { get; set; } = "";
+    public string SmtpFrom { get; set; } = "";
+    public int SmtpTimeoutSeconds { get; set; } = 20;
+}
+
+public sealed class TenantSettings
+{
+    /// <summary>Run for every channel of the tenant (Mirth global scripts). Language "mirth" or "javascript".</summary>
+    public Engine.Core.ScriptConfig? GlobalDeploy { get; set; }
+    public Engine.Core.ScriptConfig? GlobalUndeploy { get; set; }
+    public Engine.Core.ScriptConfig? GlobalPreprocessor { get; set; }
+    public Engine.Core.ScriptConfig? GlobalPostprocessor { get; set; }
+}
+
+public sealed class SettingsRepo(Db db)
+{
+    private static readonly System.Text.Json.JsonSerializerOptions J = new(System.Text.Json.JsonSerializerDefaults.Web);
+    private (DateTime At, ServerSettings S)? _server;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, (DateTime At, TenantSettings S)> _tenant = new();
+
+    public async Task<ServerSettings> ServerAsync(CancellationToken ct = default)
+    {
+        if (_server is { } hit && DateTime.UtcNow - hit.At < TimeSpan.FromSeconds(10)) return hit.S;
+        await using var c = await db.OpenSystemAsync(ct);
+        var json = await c.ExecuteScalarAsync<string?>("select settings::text from server_settings where id = 1");
+        var s = json is null ? new ServerSettings() : System.Text.Json.JsonSerializer.Deserialize<ServerSettings>(json, J) ?? new ServerSettings();
+        _server = (DateTime.UtcNow, s);
+        return s;
+    }
+    public async Task SaveServerAsync(ServerSettings s, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        await c.ExecuteAsync("insert into server_settings(id, settings) values (1, @j::jsonb) on conflict (id) do update set settings = excluded.settings, updated_at = now()",
+            new { j = System.Text.Json.JsonSerializer.Serialize(s, J) });
+        _server = null;
+    }
+    public async Task<TenantSettings> TenantAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        if (_tenant.TryGetValue(tenantId, out var hit) && DateTime.UtcNow - hit.At < TimeSpan.FromSeconds(5)) return hit.S;
+        await using var c = await db.OpenSystemAsync(ct);
+        var json = await c.ExecuteScalarAsync<string?>("select settings::text from tenant_settings where tenant_id = @tenantId", new { tenantId });
+        var s = json is null ? new TenantSettings() : System.Text.Json.JsonSerializer.Deserialize<TenantSettings>(json, J) ?? new TenantSettings();
+        _tenant[tenantId] = (DateTime.UtcNow, s);
+        return s;
+    }
+    public async Task SaveTenantAsync(Guid tenantId, TenantSettings s, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        await c.ExecuteAsync("insert into tenant_settings(tenant_id, settings) values (@tenantId, @j::jsonb) on conflict (tenant_id) do update set settings = excluded.settings, updated_at = now()",
+            new { tenantId, j = System.Text.Json.JsonSerializer.Serialize(s, J) });
+        _tenant.TryRemove(tenantId, out _);
+    }
+    /// <summary>Changes whenever the tenant's global scripts change, so running channels restart with them.</summary>
+    public async Task<Dictionary<Guid, string>> TenantStampsAsync(CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        return (await c.QueryAsync<(Guid TenantId, DateTime At)>("select tenant_id, updated_at from tenant_settings")).ToDictionary(x => x.TenantId, x => x.At.Ticks.ToString());
+    }
+}
+public sealed class UserProfileRepo(Db db)
+{
+    public async Task<bool> SaveAsync(Guid tenantId, Guid id, string first, string last, string phone, string organization, string description, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return await c.ExecuteAsync("update users set first_name=@first, last_name=@last, phone=@phone, organization=@organization, description=@description where id=@id",
+            new { id, first, last, phone, organization, description }) > 0;
+    }
+}

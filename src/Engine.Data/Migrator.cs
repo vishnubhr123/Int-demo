@@ -135,6 +135,17 @@ public static class Migrator
         create index if not exists ix_dest_message on message_destinations (message_id);
         create index if not exists ix_dest_sent on message_destinations (tenant_id, sent_at) where sent_at is not null;
         alter table messages add column if not exists dedup_key text null;
+        alter table channels add column if not exists group_name text not null default '';
+        alter table channels add column if not exists tags text[] not null default '{}';
+        alter table channels add column if not exists paused boolean not null default false;
+        alter table channels add column if not exists stats_reset_at timestamptz null;
+        alter table users add column if not exists first_name text not null default '';
+        alter table users add column if not exists last_name text not null default '';
+        alter table users add column if not exists phone text not null default '';
+        alter table users add column if not exists organization text not null default '';
+        alter table users add column if not exists description text not null default '';
+        create table if not exists server_settings (id int primary key default 1 check (id = 1), settings jsonb not null default '{}'::jsonb, updated_at timestamptz not null default now());
+        create table if not exists tenant_settings (tenant_id uuid primary key references tenants(id) on delete cascade, settings jsonb not null default '{}'::jsonb, updated_at timestamptz not null default now());
         create unique index if not exists ux_messages_dedup on messages (channel_id, dedup_key) where dedup_key is not null;
 
         create table if not exists audit_log (

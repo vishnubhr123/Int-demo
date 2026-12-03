@@ -202,3 +202,25 @@ public sealed class ScriptHttp(EngineOptions options, CancellationToken ct) : ID
     public void Dispose() => _http?.Dispose();
 }
 public sealed record ScriptHttpResponse(int Status, string Reason, string Body, string HeadersJson);
+/// <summary>
+/// Which destinations a message goes to. A source filter or transformer removes destinations by name, or by their number
+/// (1 = first destination) as Mirth's metadata ids. Removed destinations are marked Filtered for that message.
+/// </summary>
+public sealed class DestinationSet(IEnumerable<string> names)
+{
+    private readonly List<string> _all = names.ToList();
+    private readonly HashSet<string> _removed = new(StringComparer.OrdinalIgnoreCase);
+    private string? Resolve(string x) => int.TryParse(x, out var n) && n >= 1 && n <= _all.Count ? _all[n - 1] : _all.FirstOrDefault(a => a.Equals(x, StringComparison.OrdinalIgnoreCase));
+    public bool Remove(string[] items) { var any = false; foreach (var i in items) if (Resolve(i) is { } n) any |= _removed.Add(n); return any; }
+    public void RemoveAll() { foreach (var n in _all) _removed.Add(n); }
+    public bool RemoveAllExcept(string[] items)
+    {
+        var keep = items.Select(Resolve).Where(n => n is not null).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var any = false;
+        foreach (var n in _all.Where(n => !keep.Contains(n))) any |= _removed.Add(n);
+        return any;
+    }
+    public bool Contains(string x) => Resolve(x) is { } n && !_removed.Contains(n);
+    public int Count() => _all.Count(n => !_removed.Contains(n));
+    public bool IsRemoved(string name) => _removed.Contains(name);
+}

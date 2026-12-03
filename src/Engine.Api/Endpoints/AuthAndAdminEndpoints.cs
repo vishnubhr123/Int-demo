@@ -13,6 +13,7 @@ public sealed record SetEnabledRequest(bool Enabled);
 public sealed record CreateUserRequest(string Email, string DisplayName, string Role, string Password);
 public sealed record UpdateUserRequest(string DisplayName, string Role, bool Enabled);
 public sealed record ResetPasswordRequest(string Password);
+public sealed record ProfileRequest(string? FirstName, string? LastName, string? Phone, string? Organization, string? Description);
 
 public static class AuthAndAdminEndpoints
 {
@@ -115,6 +116,16 @@ public static class AuthAndAdminEndpoints
 
         // ---- users (tenant admin) ----
         var ug = app.MapGroup("/api/users").RequireAuthorization(Policies.Admin);
+        ug.MapPut("/{id:guid}/profile", async (Guid id, ProfileRequest req, HttpContext http, UserRepo users, UserProfileRepo profiles, AuditRepo audit) =>
+        {
+            static string Cut(string? s, int n) => (s ?? "").Trim() is var t && t.Length > n ? t[..n] : (s ?? "").Trim();
+            var tid = http.TenantId();
+            if (await users.GetAsync(tid, id) is null) return Results.NotFound();
+            await profiles.SaveAsync(tid, id, Cut(req.FirstName, 80), Cut(req.LastName, 80), Cut(req.Phone, 40), Cut(req.Organization, 120), Cut(req.Description, 500));
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "user.profile", "user", id.ToString(), new { }, http.Ip());
+            return Results.Ok(new { saved = true });
+        });
+
         ug.MapGet("", async (HttpContext http, UserRepo users) =>
             Results.Ok((await users.ListAsync(http.TenantId())).Select(ToDto)));
 
@@ -179,6 +190,7 @@ public static class AuthAndAdminEndpoints
     private static object ToDto(UserRow u) => new
     {
         id = u.Id, email = u.Email, displayName = u.DisplayName, role = u.Role, enabled = u.Enabled,
-        mustChangePassword = u.MustChangePassword, lastLoginAt = u.LastLoginAt, lockedUntil = u.LockedUntil, createdAt = u.CreatedAt
+        mustChangePassword = u.MustChangePassword, lastLoginAt = u.LastLoginAt, lockedUntil = u.LockedUntil, createdAt = u.CreatedAt,
+        firstName = u.FirstName, lastName = u.LastName, phone = u.Phone, organization = u.Organization, description = u.Description
     };
 }

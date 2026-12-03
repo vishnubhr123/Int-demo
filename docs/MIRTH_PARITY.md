@@ -88,3 +88,25 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | FileUtil | Done, inside the tenant data folder |
 | java.util lists and maps | Done (ArrayList, LinkedList, HashMap and similar) |
 | Other Java classes (java.io.File, java.net.URL, Apache POI, net.sf.json) | Not supported; such scripts import switched off |
+
+## Administrator screens (from the Mirth 4.5 screenshots)
+| Mirth | NexBridge |
+|---|---|
+| Dashboard: Status, Rev Δ, Last Deployed, Received, Filtered, Queued, Sent, Errored, Connection | Done |
+| Current / Lifetime statistics, Clear Statistics | Done (current = since the last clear) |
+| Send Message, Pause, Stop, Remove All Messages, Redeploy All | Done |
+| Server Log, Connection Log, Global Maps | Done (in memory per server; Server Log for platform admins only) |
+| Channel groups and tags | Done (group and tags per channel; group tabs on the Dashboard) |
+| Edit Global Scripts (deploy, undeploy, preprocessor, postprocessor) | Done (per tenant) |
+| Settings: environment name and colour, auto logout, login notification and consent | Done |
+| Settings: SMTP with Send Test Email | Done |
+| Settings: Configuration Map, Data Pruner, Backup/Restore Config | Done earlier (Configuration page, retention setting, Backup page) |
+| Users: first and last name, phone, organisation, description, last login | Done |
+| Web Service Listener (SOAP) | Done (`/ws/{channel}`, WSDL at `?wsdl`) |
+| Destination Set Filter step | Done (`destinationSet.remove` / `removeAllExcept`) |
+| JMS Sender / Listener | Not yet (needs a JMS broker such as ActiveMQ to build and test against) |
+| Document Writer (PDF/RTF) | Not yet (needs a PDF library with a licence that suits you) |
+| HL7 v3, DICOM data types, image and DICOM viewers | Not yet |
+| External Script step | Not planned (runs files from the server disk; use the code library) |
+| Resources (custom Java libraries) | Not applicable |
+| Settings: per-channel data pruner, server/background colour per user | Not yet |

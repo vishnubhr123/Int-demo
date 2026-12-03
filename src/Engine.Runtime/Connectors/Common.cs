@@ -35,6 +35,9 @@ public abstract class PollingSource(ConnectorContext ctx) : ISourceConnector, IT
     protected abstract Task PollAsync(MessageSink sink, CancellationToken ct);
 
     public void Trigger() { try { _trigger.Release(); } catch (SemaphoreFullException) { /* already pending */ } }
+    /// <summary>True while the source is looking for new data.</summary>
+    public bool Polling { get; private set; }
+    public string? LastError { get; private set; }
 
     public Task StartAsync(MessageSink sink, CancellationToken ct)
     {
@@ -68,9 +71,11 @@ public abstract class PollingSource(ConnectorContext ctx) : ISourceConnector, IT
                     catch (OperationCanceledException) { break; }
                 }
                 firstRun = false;
+                Polling = true;
                 try { await PollAsync(sink, token); }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
-                catch (Exception ex) { ctx.Logger.LogWarning(ex, "Poll failed for channel {Channel}", ctx.ChannelName); }
+                catch (Exception ex) { LastError = ex.Message; ctx.Logger.LogWarning(ex, "Poll failed for channel {Channel}", ctx.ChannelName); }
+                finally { Polling = false; }
             }
         }, token);
         return Task.CompletedTask;
@@ -90,7 +95,7 @@ public static class ConnectorFactory
         "file" => new FileSource(c),
         "sftp" => new SftpSource(c),
         "ftp" or "ftps" => new FtpSource(c),
-        "http" => new HttpSource(c),
+        "http" or "soap" => new HttpSource(c),
         "mllp" => new MllpSource(c),
         "kafka" => new KafkaSource(c),
         "db" or "postgres" => new DbSource(c),
@@ -120,6 +125,6 @@ public static class ConnectorFactory
         _ => throw new ArgumentException($"Unknown destination connector type '{c.Config.Type}'.")
     };
 
-    public static readonly string[] SourceTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "api", "s3", "dicom", "channel", "script"];
+    public static readonly string[] SourceTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "api", "s3", "dicom", "channel", "script", "soap"];
     public static readonly string[] DestinationTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "channel", "smtp", "s3", "dicom", "soap", "fhir", "script"];
 }

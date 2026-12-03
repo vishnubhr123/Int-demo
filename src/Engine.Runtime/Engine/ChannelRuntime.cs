@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using Engine.Core;
@@ -35,9 +36,12 @@ public sealed class ChannelRuntime : IAsyncDisposable
     public long Errors => Interlocked.Read(ref _errors);
 
     public ChannelRuntime(ChannelRow row, MessageRepo messages, ScriptRunner scripts, MappingResolver mappings, ControlNumberRepo controls, TemplateLibrary library,
-        EngineOptions options, ILogger log, IDictionary<string, object?> tenantGlobalMap, ConfigRepo? config = null)
+        EngineOptions options, ILogger log, IDictionary<string, object?> tenantGlobalMap, ConfigRepo? config = null, SettingsRepo? settings = null, ConnectionLog? connLog = null)
     {
         _configRepo = config;
+        _settingsRepo = settings;
+        _connLog = connLog;
+        Paused = row.Paused;
         TenantId = row.TenantId;
         ChannelId = row.Id;
         Name = row.Name;
@@ -54,6 +58,30 @@ public sealed class ChannelRuntime : IAsyncDisposable
     }
 
     private readonly ConfigRepo? _configRepo;
+    private readonly SettingsRepo? _settingsRepo;
+    private readonly ConnectionLog? _connLog;
+    private TenantSettings _tenantSettings = new();
+    /// <summary>Version of the tenant's global scripts this runtime started with.</summary>
+    public string SettingsStamp { get; set; } = "";
+    /// <summary>A person paused the source; queued deliveries continue.</summary>
+    public bool Paused { get; set; }
+    private int _receiving;
+    public DateTime? LastReceivedAt { get; private set; }
+    private readonly ConcurrentDictionary<string, int> _sending = new(StringComparer.OrdinalIgnoreCase);
+    public void SendingChanged(string destination, int delta) => _sending.AddOrUpdate(destination, Math.Max(0, delta), (_, v) => Math.Max(0, v + delta));
+    public void Log(string connector, string evt, string detail = "") => _connLog?.Add(TenantId, ChannelId, Name, connector, evt, detail);
+
+    /// <summary>What the source is doing now, as on the Mirth dashboard.</summary>
+    public string SourceStatus =>
+        Paused ? "Paused"
+        : NeedsLease && !SourceRunning ? "Standby"
+        : Volatile.Read(ref _receiving) > 0 ? "Receiving"
+        : Source is PollingSource { Polling: true } ? "Polling"
+        : Source is PollingSource ? "Idle"
+        : Config.Source.Type is "channel" or "script" ? "Idle" : "Listening";
+
+    public Dictionary<string, string> DestinationStatus() => Config.Destinations.ToDictionary(d => d.Name,
+        d => !d.Enabled ? "Disabled" : _sending.TryGetValue(d.Name, out var n) && n > 0 ? $"Sending ({n})" : "Idle", StringComparer.OrdinalIgnoreCase);
     private IReadOnlyDictionary<string, string> _config = new Dictionary<string, string>();
     private async Task<IReadOnlyDictionary<string, string>> ConfigAsync(CancellationToken ct)
         => _configRepo is null ? _config : (_config = await _configRepo.MapAsync(TenantId, ct));
@@ -131,6 +159,12 @@ public sealed class ChannelRuntime : IAsyncDisposable
         try
         {
             ResolveConfig(await ConfigAsync(ct));
+            if (_settingsRepo is not null) _tenantSettings = await _settingsRepo.TenantAsync(TenantId, ct);
+            if (_tenantSettings.GlobalDeploy is { Enabled: true } gdeploy)
+            {
+                try { await _scripts.TransformAsync(gdeploy, await NewContextAsync("", ct), ct); }
+                catch (ScriptException ex) { throw new InvalidOperationException("The global deploy script failed: " + ex.Message, ex); }
+            }
             if (Config.DeployScript is { Enabled: true } deploy)
             {
                 try { await _scripts.TransformAsync(deploy, await NewContextAsync("", ct), ct); }
@@ -174,6 +208,20 @@ public sealed class ChannelRuntime : IAsyncDisposable
 
     private async Task<SinkResult> ProcessAsync(InboundMessage m, Guid? originalId, CancellationToken ct)
     {
+        Interlocked.Increment(ref _receiving);
+        LastReceivedAt = DateTime.UtcNow;
+        try
+        {
+            var r = await ProcessCoreAsync(m, originalId, ct);
+            Log("Source", r.Status switch { "ERROR" => "Error", "FILTERED" => "Filtered", "DUPLICATE" => "Duplicate skipped", _ => "Received" },
+                (m.SourceMap.TryGetValue("filename", out var fn) ? fn + " " : "") + (r.Error ?? $"{m.Content.Length:N0} characters"));
+            return r;
+        }
+        finally { Interlocked.Decrement(ref _receiving); }
+    }
+
+    private async Task<SinkResult> ProcessCoreAsync(InboundMessage m, Guid? originalId, CancellationToken ct)
+    {
         Guid id;
         try { id = await _messages.CreateAsync(TenantId, ChannelId, m.CorrelationId, m.SourceMap, m.Content, originalId, ct, originalId is null ? m.DedupKey : null); }
         catch (DuplicateMessageException dup) { return new SinkResult(dup.ExistingId, "DUPLICATE", null); }
@@ -186,9 +234,10 @@ public sealed class ChannelRuntime : IAsyncDisposable
             {
                 Msg = m.Content, Library = library, Route = RouteFn(ct), TenantId = TenantId, Config = await ConfigAsync(ct),
                 GlobalMap = _globalMap,
-                SourceMap = m.SourceMap.ToDictionary(k => k.Key, k => (object?)k.Value)
+                SourceMap = m.SourceMap.ToDictionary(k => k.Key, k => (object?)k.Value),
+                Destinations = new DestinationSet(Config.Destinations.Select(d => d.Name))
             };
-
+            if (_tenantSettings.GlobalPreprocessor is { Enabled: true } gpre) ctx.Msg = await _scripts.TransformAsync(gpre, ctx, ct);
             if (Config.Preprocessor is { } pre) ctx.Msg = await _scripts.TransformAsync(pre, ctx, ct);
 
             string? x12Error = null;
@@ -218,6 +267,11 @@ public sealed class ChannelRuntime : IAsyncDisposable
                     if (ackText is not null) dests.Add(new NewDestination(d.Name, DestStatus.Queued, ackText, "{}"));
                     continue;
                 }
+                if (ctx.Destinations.IsRemoved(d.Name))
+                {
+                    dests.Add(new NewDestination(d.Name, DestStatus.Filtered, "", "{}"));
+                    continue;
+                }
                 var dctx = new ScriptContext
                 {
                     Msg = transformed, Library = library, Route = RouteFn(ct), TenantId = TenantId, Config = _config, GlobalMap = _globalMap, SourceMap = ctx.SourceMap, ChannelMap = ctx.ChannelMap
@@ -240,6 +294,11 @@ public sealed class ChannelRuntime : IAsyncDisposable
                 // runs after the deliveries are queued; a failure here is logged and does not fail the message
                 try { await _scripts.TransformAsync(post, new ScriptContext { Msg = transformed, Library = library, Route = RouteFn(ct), TenantId = TenantId, Config = _config, GlobalMap = _globalMap, ChannelMap = ctx.ChannelMap, SourceMap = ctx.SourceMap }, ct); }
                 catch (ScriptException ex) { _log.LogWarning("Postprocessor of channel {Channel} failed for message {Id}: {Error}", Name, id, ex.Message); }
+            }
+            if (_tenantSettings.GlobalPostprocessor is { Enabled: true } gpost)
+            {
+                try { await _scripts.TransformAsync(gpost, new ScriptContext { Msg = transformed, Library = library, Route = RouteFn(ct), TenantId = TenantId, Config = _config, GlobalMap = _globalMap, ChannelMap = ctx.ChannelMap, SourceMap = ctx.SourceMap }, ct); }
+                catch (ScriptException ex) { _log.LogWarning("Global postprocessor failed for channel {Channel} message {Id}: {Error}", Name, id, ex.Message); }
             }
             return new SinkResult(id, status, null);
         }
@@ -315,6 +374,11 @@ public sealed class ChannelRuntime : IAsyncDisposable
         {
             try { await _scripts.TransformAsync(undeploy, await NewContextAsync("", CancellationToken.None), CancellationToken.None); }
             catch (Exception ex) { _log.LogWarning("Undeploy script of channel {Channel} failed: {Error}", Name, ex.Message); }
+        }
+        if (_sourceCtx is not null && _tenantSettings.GlobalUndeploy is { Enabled: true } gundeploy)
+        {
+            try { await _scripts.TransformAsync(gundeploy, await NewContextAsync("", CancellationToken.None), CancellationToken.None); }
+            catch (Exception ex) { _log.LogWarning("Global undeploy script failed for channel {Channel}: {Error}", Name, ex.Message); }
         }
         if (SourceRunning && Source is not null) { SourceRunning = false; try { await Source.DisposeAsync(); } catch (Exception ex) { _log.LogDebug(ex, "source dispose"); } }
         foreach (var d in Destinations.Values) { try { await d.DisposeAsync(); } catch (Exception ex) { _log.LogDebug(ex, "dest dispose"); } }

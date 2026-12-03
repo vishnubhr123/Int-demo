@@ -27,6 +27,11 @@ public sealed class UserRow
     public DateTime? LockedUntil { get; set; }
     public DateTime? LastLoginAt { get; set; }
     public DateTime CreatedAt { get; set; }
+    public string FirstName { get; set; } = "";
+    public string LastName { get; set; } = "";
+    public string Phone { get; set; } = "";
+    public string Organization { get; set; } = "";
+    public string Description { get; set; } = "";
 }
 
 public sealed class ChannelRow
@@ -40,6 +45,13 @@ public sealed class ChannelRow
     public int Revision { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
+    /// <summary>Folder-like group shown on the Channels and Dashboard pages (Mirth channel groups).</summary>
+    public string GroupName { get; set; } = "";
+    public string[] Tags { get; set; } = [];
+    /// <summary>Source stopped by a person; destinations keep delivering what is queued.</summary>
+    public bool Paused { get; set; }
+    /// <summary>"Current" statistics count from here (Clear statistics).</summary>
+    public DateTime? StatsResetAt { get; set; }
     public ChannelConfig ParseConfig() => ChannelConfig.FromJson(Config);
 }
 
@@ -228,21 +240,21 @@ public sealed class ChannelRepo(Db db)
     public async Task<List<ChannelRow>> ListAsync(Guid tenantId, CancellationToken ct = default)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);
-        return (await c.QueryAsync<ChannelRow>("select id, tenant_id, name, description, enabled, config::text as config, revision, created_at, updated_at from channels order by name")).ToList();
+        return (await c.QueryAsync<ChannelRow>("select id, tenant_id, name, description, enabled, config::text as config, revision, created_at, updated_at, group_name, tags, paused, stats_reset_at from channels order by name")).ToList();
     }
 
     public async Task<ChannelRow?> GetAsync(Guid tenantId, Guid id, CancellationToken ct = default)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);
         return await c.QuerySingleOrDefaultAsync<ChannelRow>(
-            "select id, tenant_id, name, description, enabled, config::text as config, revision, created_at, updated_at from channels where id=@id", new { id });
+            "select id, tenant_id, name, description, enabled, config::text as config, revision, created_at, updated_at, group_name, tags, paused, stats_reset_at from channels where id=@id", new { id });
     }
 
     public async Task<List<ChannelRow>> ListEnabledAllTenantsAsync(CancellationToken ct = default)
     {
         await using var c = await db.OpenSystemAsync(ct);
         return (await c.QueryAsync<ChannelRow>(
-            "select id, tenant_id, name, description, enabled, config::text as config, revision, created_at, updated_at from channels where enabled")).ToList();
+            "select id, tenant_id, name, description, enabled, config::text as config, revision, created_at, updated_at, group_name, tags, paused, stats_reset_at from channels where enabled")).ToList();
     }
 
     public async Task<ChannelRow> CreateAsync(Guid tenantId, string name, string description, ChannelConfig cfg, string by, CancellationToken ct = default)
@@ -252,7 +264,7 @@ public sealed class ChannelRepo(Db db)
         var row = await c.QuerySingleAsync<ChannelRow>(
             """
             insert into channels(tenant_id, name, description, config) values (@tenantId, @name, @description, @cfg::jsonb)
-            returning id, tenant_id, name, description, enabled, config::text as config, revision, created_at, updated_at
+            returning id, tenant_id, name, description, enabled, config::text as config, revision, created_at, updated_at, group_name, tags, paused, stats_reset_at
             """, new { tenantId, name, description, cfg = cfg.ToJson() }, tx);
         await c.ExecuteAsync(
             "insert into channel_versions(tenant_id, channel_id, revision, config, changed_by) values (@tenantId, @id, 1, @cfg::jsonb, @by)",
@@ -269,7 +281,7 @@ public sealed class ChannelRepo(Db db)
             """
             update channels set name=@name, description=@description, config=@cfg::jsonb, revision=revision+1, updated_at=now()
             where id=@id
-            returning id, tenant_id, name, description, enabled, config::text as config, revision, created_at, updated_at
+            returning id, tenant_id, name, description, enabled, config::text as config, revision, created_at, updated_at, group_name, tags, paused, stats_reset_at
             """, new { id, name, description, cfg = cfg.ToJson() }, tx);
         if (row is null) return null;
         await c.ExecuteAsync(

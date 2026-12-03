@@ -14,7 +14,7 @@ public sealed record ChannelState(string State, string? Error, DateTime? Deploye
 /// <summary>Deploys channels, runs the destination dispatcher (retry queue), and prunes old messages.</summary>
 public sealed class EngineManager(
     ChannelRepo channels, MessageRepo messages, ScriptRunner scripts, MappingResolver mappings, ControlNumberRepo controls, TemplateLibrary library, MessageArchiver archiver,
-    EngineOptions options, ILogger<EngineManager> log, ConfigRepo configRepo, LeaseRepo leases)
+    EngineOptions options, ILogger<EngineManager> log, ConfigRepo configRepo, LeaseRepo leases, SettingsRepo settingsRepo, ConnectionLog connLog)
     : BackgroundService, IChannelRouter
 {
     private static readonly TimeSpan LeaseTtl = TimeSpan.FromSeconds(30);
@@ -24,7 +24,7 @@ public sealed class EngineManager(
     /// <summary>Keeps this node's polling sources alive: renew leases it holds, take over leases another node let expire, stop sources it lost.</summary>
     private async Task LeaseTickAsync(CancellationToken ct)
     {
-        foreach (var rt in _running.Values.Where(r => r.NeedsLease).ToList())
+        foreach (var rt in _running.Values.Where(r => r.NeedsLease && !r.Paused).ToList())
         {
             bool ok;
             try { ok = await leases.TryAcquireAsync(rt.ChannelId, Node, LeaseTtl, ct); }
@@ -63,6 +63,8 @@ public sealed class EngineManager(
     private CancellationToken _stopping;
 
     public ChannelRuntime? Get(Guid channelId) => _running.TryGetValue(channelId, out var r) ? r : null;
+    /// <summary>The tenant's globalMap and globalChannelMap values on this server (Mirth "Global Maps").</summary>
+    public IReadOnlyDictionary<string, object?> GlobalsOf(Guid tenantId) => _globals.TryGetValue(tenantId, out var g) ? g : new Dictionary<string, object?>();
 
     public ChannelState StateOf(Guid channelId)
     {
@@ -80,11 +82,12 @@ public sealed class EngineManager(
             if (_running.TryRemove(row.Id, out var old)) await old.DisposeAsync();
             _failures.TryRemove(row.Id, out _);
             var globals = _globals.GetOrAdd(row.TenantId, _ => new());
-            var rt = new ChannelRuntime(row, messages, scripts, mappings, controls, library, options, log, globals, configRepo);
+            var rt = new ChannelRuntime(row, messages, scripts, mappings, controls, library, options, log, globals, configRepo, settingsRepo, connLog);
             try
             {
                 rt.ConfigStamp = await configRepo.StampAsync(row.TenantId, ct);
-                var leaseOk = !rt.NeedsLease || await leases.TryAcquireAsync(row.Id, Node, LeaseTtl, ct);
+                rt.SettingsStamp = (await settingsRepo.TenantStampsAsync(ct)).GetValueOrDefault(row.TenantId, "");
+                var leaseOk = !rt.Paused && (!rt.NeedsLease || await leases.TryAcquireAsync(row.Id, Node, LeaseTtl, ct));
                 await rt.StartAsync(this, _stopping == default ? ct : _stopping, startSource: leaseOk);
                 _running[row.Id] = rt;
                 log.LogInformation("Deployed channel {Name} ({Id})", row.Name, row.Id);
@@ -185,10 +188,19 @@ public sealed class EngineManager(
         foreach (var id in _running.Keys.Where(k => !ids.Contains(k)).ToList()) await UndeployAsync(id);
         // a configuration change on any node restarts the channels that use it on every node
         var stamps = await configRepo.AllStampsAsync(ct);
+        var sstamps = await settingsRepo.TenantStampsAsync(ct);
         foreach (var rt in _running.Values.ToList())
         {
+            // pause and resume made on any server
+            var wantedRow = wanted.FirstOrDefault(w => w.Id == rt.ChannelId);
+            if (wantedRow is not null && wantedRow.Paused != rt.Paused)
+            {
+                rt.Paused = wantedRow.Paused;
+                if (rt.Paused) { await rt.StopSourceAsync(); if (rt.NeedsLease) await leases.ReleaseAsync(rt.ChannelId, Node, ct); rt.Log("Source", "Paused"); }
+                else if (!rt.NeedsLease) { await rt.StartSourceAsync(ct); rt.Log("Source", "Resumed"); }
+            }
             var now = stamps.GetValueOrDefault(rt.TenantId, "");
-            if (now == rt.ConfigStamp) continue;
+            if (now == rt.ConfigStamp && sstamps.GetValueOrDefault(rt.TenantId, "") == rt.SettingsStamp) continue;
             var row = wanted.FirstOrDefault(w => w.Id == rt.ChannelId);
             if (row is null) continue;
             log.LogInformation("Configuration changed; restarting channel {Channel}", rt.Name);
@@ -228,7 +240,10 @@ public sealed class EngineManager(
             var src = Deserialize(d.SourceMap);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromMinutes(4));
-            await connector.SendAsync(new OutboundMessage(d.MessageId, d.Id, d.DestinationName, d.Payload, src, map), timeout.Token);
+            rt.SendingChanged(d.DestinationName, 1);
+            try { await connector.SendAsync(new OutboundMessage(d.MessageId, d.Id, d.DestinationName, d.Payload, src, map), timeout.Token); }
+            finally { rt.SendingChanged(d.DestinationName, -1); }
+            rt.Log(d.DestinationName, "Sent", $"{d.Payload.Length:N0} characters");
             return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -241,6 +256,7 @@ public sealed class EngineManager(
             var delay = TimeSpan.FromSeconds(Math.Min(900, backoff * Math.Pow(2, Math.Min(d.Attempts, 10))));
             log.LogWarning("Send failed for {Dest} (attempt {N}/{Max}): {Error}", d.DestinationName, attemptNo, max + 1, ex.Message);
             await messages.MarkFailedAsync(d, ex.Message, final, DateTime.UtcNow + delay, CancellationToken.None);
+            rt?.Log(d.DestinationName, final ? "Failed" : "Will retry", ex.Message);
             return false;
         }
     }

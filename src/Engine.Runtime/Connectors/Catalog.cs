@@ -131,6 +131,8 @@ public static class ConnectorCatalog
             new("calledAE", "Called AE title (destination)", "text", false, "ANY-SCP"), new("callingAE", "Our AE title (destination)", "text", false, "NEXBRIDGE"),
             new("timeoutSeconds", "Timeout (seconds)", "number", false, "60")
         ]),
+        new("soap", "Web Service Listener (SOAP)", "source", "Receives SOAP calls on /ws/{channel id}; the WSDL is at /ws/{channel id}?wsdl. Callers send the API key in X-Api-Key, or as the password with Basic authentication.",
+            [new("apiKey", "API key", "password", true), new("operation", "Operation name", "text", false, "acceptMessage", "The method callers invoke."), new("passEnvelope", "Pass the whole envelope", "bool", false, "false", "Off: the message is the content of the SOAP Body.")]),
         new("script", "Script (JavaScript Reader)", "source", "Runs a script on a schedule. Each value the script returns becomes a message (for example rows read with DatabaseConnectionFactory).",
             [new("pollSeconds", "Run every (seconds)", "number", false, "60"), new("cron", "Or run at these times (schedule)", "text", false, null, "Five fields, for example 0 6 * * 1-5"), new("timezone", "Time zone", "text", false, "UTC")]),
         new("channel", "Channel Reader", "source", "Receives messages that other channels send to this one (by name, or with router.routeMessage).", []),

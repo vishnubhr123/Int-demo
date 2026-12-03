@@ -8,7 +8,30 @@ import { LpGrid } from '../components/grid/LpGrid'
 import { Icon } from '../components/Icon'
 import { Tabs } from '../components/Tabs'
 import { toast } from '../components/Toast'
-import { ErrorText, PageHead, useAsync } from '../ui'
+import { ErrorText, Field, Modal, PageHead, useAsync } from '../ui'
+
+function Organize({ ch, groups, onClose, onDone }: { ch: Channel; groups: string[]; onClose: () => void; onDone: () => void }) {
+  const [group, setGroup] = useState(ch.group ?? '')
+  const [tags, setTags] = useState((ch.tags ?? []).join(', '))
+  const [error, setError] = useState<string | null>(null)
+  async function save() {
+    setError(null)
+    try { await api(`/api/channels/${ch.id}/organize`, { method: 'PUT', body: { group, tags: tags.split(',').map(t => t.trim()).filter(Boolean) } }); onDone() } catch (e) { setError((e as Error).message) }
+  }
+  return (
+    <Modal title={`Group and tags for ${ch.name}`} onClose={onClose}>
+      <div className="stack" data-testid="organize">
+        <Field label="Group" help="Channels with the same group are shown together, as Mirth channel groups.">
+          <input list="groups" value={group} onChange={e => setGroup(e.target.value)} placeholder="For example Hospital A, Vendors, ADT" />
+          <datalist id="groups">{groups.map(g => <option key={g} value={g} />)}</datalist>
+        </Field>
+        <Field label="Tags" help="Comma separated, for example HL7, inbound, billing."><input value={tags} onChange={e => setTags(e.target.value)} /></Field>
+        <ErrorText error={error} />
+        <div className="row"><button className="primary" onClick={save}>Save</button><button onClick={onClose}>Cancel</button></div>
+      </div>
+    </Modal>
+  )
+}
 
 export function Channels() {
   const { can } = useAuth()
@@ -16,6 +39,7 @@ export function Channels() {
   const { data, error, reload, loading } = useAsync(() => api<Channel[]>('/api/channels'), [], 5000)
   const [tab, setTab] = useState('all')
   const [filters, setFilters] = useState(true)
+  const [organize, setOrganize] = useState<Channel | null>(null)
 
   async function act(id: string, what: 'deploy' | 'undeploy') {
     try { await api(`/api/channels/${id}/${what}`, { method: 'POST' }); toast.success(what === 'deploy' ? 'Channel started.' : 'Channel stopped.') } catch (e) { toast.error((e as Error).message, 'Could not change the channel') }
@@ -28,6 +52,8 @@ export function Channels() {
 
   const cols = useMemo<ColDef<Channel>[]>(() => [
     linkCol<Channel>({ colId: 'name', headerName: 'Channel', field: 'name', onOpen: r => nav(`/channels/${r.id}`), sub: r => r.description, minWidth: 280 }),
+    textCol<Channel>({ colId: 'group', headerName: 'Group', field: 'group', maxWidth: 200 }),
+    textCol<Channel>({ colId: 'tags', headerName: 'Tags', valueGetter: p => (p.data?.tags ?? []).join(', '), cellRenderer: (p: { data?: Channel }) => <span>{(p.data?.tags ?? []).map(t => <span key={t} className="mini-tag">{t}</span>)}</span> }),
     textCol<Channel>({ colId: 'source', headerName: 'Source', field: 'sourceType', maxWidth: 160 }),
     numCol<Channel>({ colId: 'dest', headerName: 'Destinations', field: 'destinationCount' }),
     tagCol<Channel>({ colId: 'state', headerName: 'Status', valueGetter: p => p.data?.state.state, options: ['DEPLOYED', 'UNDEPLOYED', 'FAILED'] }),
@@ -38,7 +64,10 @@ export function Channels() {
 
   return (
     <>
-      <PageHead title="Channels">{can('Editor') && <Link className="btn primary" to="/channels/new"><Icon name="plus" size={16} /> New channel</Link>}</PageHead>
+      <PageHead title="Channels">
+        {can('Admin') && <button onClick={async () => { if (!confirm('Restart every running channel?')) return; try { const r = await api<{ restarted: number }>('/api/channels/redeploy-all', { body: {} }); toast.success(`${r.restarted} channel(s) restarted.`) } catch (e) { toast.error((e as Error).message) } }}><Icon name="refresh" size={16} /> Redeploy all</button>}
+        {can('Editor') && <Link className="btn primary" to="/channels/new"><Icon name="plus" size={16} /> New channel</Link>}
+      </PageHead>
       <ErrorText error={error} />
       <Tabs active={tab} onChange={setTab} filtersOn={filters} onToggleFilters={() => setFilters(f => !f)}
         tabs={[{ key: 'all', label: 'All Channels', count: all.length }, { key: 'running', label: 'Running', count: running.length },
@@ -50,8 +79,10 @@ export function Channels() {
           { label: 'Stop', icon: 'stop', hidden: !can('Editor') || r.state.state !== 'DEPLOYED', onClick: x => act(x.id, 'undeploy') },
           { label: 'Start', icon: 'play', hidden: !can('Editor') || r.state.state === 'DEPLOYED', onClick: x => act(x.id, 'deploy') },
           { label: 'View messages', icon: 'messages', onClick: x => nav(`/messages?channelId=${x.id}`) },
+          { label: 'Group and tags', icon: 'filter', hidden: !can('Editor'), onClick: x => setOrganize(x) },
         ]}
         empty={{ title: 'No channels here yet', text: 'A channel receives data, changes it and delivers it.' }} />
+      {organize && <Organize ch={organize} groups={[...new Set(all.map(c => c.group).filter((g): g is string => !!g))]} onClose={() => setOrganize(null)} onDone={() => { setOrganize(null); toast.success('Saved.'); reload() }} />}
     </>
   )
 }

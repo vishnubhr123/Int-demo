@@ -78,7 +78,7 @@ public static class AlertKinds
 }
 
 /// <summary>Evaluates alert rules and notifies by webhook and email. Each rule has a cool-down so it does not repeat every minute.</summary>
-public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineManager engine, ConnectivityMonitor connectivity, AlertOptions options, EngineOptions engineOptions, ILogger<AlertService> log) : BackgroundService
+public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineManager engine, ConnectivityMonitor connectivity, AlertOptions options, EngineOptions engineOptions, Mailer mailer, ILogger<AlertService> log) : BackgroundService
 {
     private readonly ConcurrentDictionary<Guid, DateTime> _nextCheck = new();
     private readonly HttpClient _http = SafeHttp.Create(engineOptions, 15);
@@ -168,22 +168,12 @@ public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineM
         }
         if (!string.IsNullOrWhiteSpace(r.Emails))
         {
-            if (string.IsNullOrWhiteSpace(options.SmtpHost)) delivered.Add("email skipped: no SMTP server configured (Alerts:SmtpHost)");
+            if (!await mailer.ConfiguredAsync(ct)) delivered.Add("email skipped: no mail server set up (Settings page)");
             else
             {
                 try
                 {
-                    var m = new MimeMessage();
-                    m.From.Add(MailboxAddress.Parse(options.From));
-                    foreach (var to in r.Emails.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) m.To.Add(MailboxAddress.Parse(to));
-                    m.Subject = $"[NexBridge] {r.Name}";
-                    m.Body = new TextPart("plain") { Text = message };
-                    using var smtp = new SmtpClient { Timeout = 20000 };
-                    var tls = options.Security.ToLowerInvariant() switch { "none" => SecureSocketOptions.None, "starttls" => SecureSocketOptions.StartTls, "ssl" => SecureSocketOptions.SslOnConnect, _ => SecureSocketOptions.Auto };
-                    await smtp.ConnectAsync(options.SmtpHost, options.SmtpPort, tls, ct);
-                    if (options.SmtpUser.Length > 0) await smtp.AuthenticateAsync(options.SmtpUser, options.SmtpPassword, ct);
-                    await smtp.SendAsync(m, ct);
-                    await smtp.DisconnectAsync(true, ct);
+                    await mailer.SendAsync(r.Emails.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), $"[NexBridge] {r.Name}", message, ct);
                     delivered.Add("email ok");
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException) { delivered.Add("email failed: " + ex.Message); }

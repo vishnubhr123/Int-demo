@@ -331,3 +331,26 @@ aside nav { mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #00
 
 .plain-table { width: 100%; border-collapse: collapse; } .plain-table th, .plain-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--lp-color-border); } .plain-table th { font-size: 12.5px; color: var(--lp-color-text-muted); }
 
+
+/* ---------- environment bar, dashboard log panel, small tags ---------- */
+.envbar { color: #fff; font-weight: 800; font-size: 12px; letter-spacing: .6px; text-transform: uppercase; text-align: center; padding: 3px 8px; flex: none; }
+.env-chip { display: inline-block; color: #fff; font-weight: 800; font-size: 11px; letter-spacing: .5px; text-transform: uppercase; padding: 3px 8px; border-radius: 6px; width: max-content; }
+.login-notice { border: 1px solid var(--lp-color-border); border-left: 4px solid var(--lp-color-caution); border-radius: 8px; padding: 10px 12px; font-size: 13px; white-space: pre-wrap; max-height: 200px; overflow: auto; background: #fffaf3; }
+.mini-tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 6px; margin-right: 4px; border-radius: 5px; background: var(--lp-color-primary-highlight); color: var(--lp-color-primary); }
+.page-head .seg { display: inline-flex; border: 1px solid var(--lp-color-border-field); border-radius: var(--lp-radius); overflow: hidden; }
+.page-head .seg button { border: 0 !important; border-radius: 0 !important; height: var(--lp-control-height-md); font-size: 13px; }
+.page-head .seg button.on { background: var(--lp-color-primary) !important; color: #fff !important; }
+.dash { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.dash .lpgrid { min-height: 380px; }
+.logpanel { flex: none; border: 1px solid var(--lp-color-border); border-radius: 8px; margin-top: 10px; background: #fff; display: flex; flex-direction: column; }
+.logpanel.open { height: 170px; }
+.logpanel-head { display: flex; align-items: center; gap: 2px; border-bottom: 1px solid var(--lp-color-border); padding: 0 6px; flex: none; }
+.logpanel-head button:not(.icon-btn) { border: 0 !important; background: none !important; height: 34px; padding: 0 12px; font-size: 13px; font-weight: 600; color: var(--lp-color-text-muted) !important; border-radius: 0 !important; position: relative; }
+.logpanel-head button.on { color: var(--lp-color-primary) !important; font-weight: 800; }
+.logpanel-head button.on::after { content: ''; position: absolute; left: 6px; right: 6px; bottom: 0; height: 3px; background: var(--lp-color-caution); border-radius: 2px 2px 0 0; }
+.logpanel-body { overflow: auto; flex: 1; padding: 4px 8px; }
+.loglines { width: 100%; border-collapse: collapse; font-family: ui-monospace, 'Cascadia Code', Consolas, monospace; font-size: 12px; }
+.loglines td { padding: 3px 8px; border-bottom: 1px solid #f0f2f5; vertical-align: top; white-space: nowrap; }
+.loglines td:last-child { white-space: normal; word-break: break-word; width: 100%; }
+.loglines tr.bad td { color: var(--bad); } .loglines tr.warn td { color: var(--warn); }
+@media (max-width: 900px) { .logpanel.open { height: 200px; } .page-head .seg button { padding: 0 8px; } }

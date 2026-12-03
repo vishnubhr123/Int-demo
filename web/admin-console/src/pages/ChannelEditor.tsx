@@ -32,7 +32,7 @@ interface TestResult { ok: boolean; message: string; milliseconds: number; steps
 function TestConnection({ value, role, channelId, name }: { value: Connector; role: 'source' | 'destination'; channelId?: string; name?: string }) {
   const [busy, setBusy] = useState(false)
   const [res, setRes] = useState<TestResult | null>(null)
-  const listener = role === 'source' && ['http', 'mllp', 'dicom'].includes(value.type)
+  const listener = role === 'source' && ['http', 'mllp', 'dicom', 'soap'].includes(value.type)
   if (NO_TEST.has(value.type) || listener) return null
   async function run() {
     setBusy(true); setRes(null)
@@ -302,6 +302,7 @@ export function ChannelEditor() {
           <div className="card"><h3>Where does the data come from?</h3>
             <ConnectorForm defs={defs} role="source" value={config.source} channelId={isNew ? undefined : id} onChange={s => edit(c => ({ ...c, source: s }))} />
             {config.source.type === 'http' && !isNew && <p className="small muted">Send data with <code>POST /ingest/{id}</code> and the header <code>X-Api-Key</code>.</p>}
+            {config.source.type === 'soap' && !isNew && <p className="small muted">SOAP clients call <code>POST /ws/{id}</code>. The WSDL is at <code>/ws/{id}?wsdl</code>.</p>}
             {config.source.type === 'script' && <div style={{ marginTop: 12 }}><ScriptEditor title="Reader script" help="Runs on the schedule above. Return a string for one message, an array for several, or nothing when there is no data. DatabaseConnectionFactory, HTTP calls and configurationMap are available." kind="transform" snippets={READER_SNIPPETS} canCs={false}
               value={config.sourceScript ?? { language: 'mirth', code: '', enabled: true, inType: 'raw' }} onChange={s => edit(c => ({ ...c, sourceScript: s }))} /></div>}
           </div>

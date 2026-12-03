@@ -71,6 +71,8 @@ public sealed class ScriptContext
     public List<string> Logs { get; } = new();
     /// <summary>Sends text to another channel by name (router.routeMessage). Null when routing is not available.</summary>
     public Action<string, string>? Route { get; set; }
+    /// <summary>Destinations this message still goes to; scripts call destinationSet.remove(...) (Mirth Destination Set Filter).</summary>
+    public DestinationSet Destinations { get; init; } = new([]);
     /// <summary>Tenant configuration values (configurationMap / $cfg).</summary>
     public IReadOnlyDictionary<string, string> Config { get; init; } = new Dictionary<string, string>();
     /// <summary>Used for file access from scripts (FileUtil). Empty turns it off.</summary>
@@ -110,6 +112,9 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
         function uuid(){ return __util.Uuid(); }
         var DateUtil = { now: function(f){ return __util.Now(f); } };
         var Base64 = { encode: function(s){ return __util.Base64Encode(s); }, decode: function(s){ return __util.Base64Decode(s); } };
+        var __dsl = function(x){ return (x !== null && typeof x === 'object' && typeof x.length === 'number') ? Array.prototype.map.call(x, String) : (typeof x === 'object' && x && typeof x.toArray === 'function') ? x.toArray().map(String) : [String(x)]; };
+        var destinationSet = { remove: function(x){ return __ds.Remove(__dsl(x)); }, removeAll: function(){ __ds.RemoveAll(); }, removeAllExcept: function(x){ return __ds.RemoveAllExcept(__dsl(x)); },
+          contains: function(x){ return __ds.Contains(String(x)); }, isEmpty: function(){ return __ds.Count() === 0; }, size: function(){ return __ds.Count(); } };
         """;
 
     // parsed once; every run reuses them
@@ -299,6 +304,7 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
         engine.SetValue("__http", db.Http);
         engine.SetValue("__route", ctx.Route);
         engine.SetValue("__db", db);
+        engine.SetValue("__ds", ctx.Destinations);
         engine.SetValue("__file", new ScriptFiles(options, ctx.TenantId));
         engine.SetValue("__cfgm", new MapShim(ctx.Config.ToDictionary(k => k.Key, k => (object?)k.Value, StringComparer.OrdinalIgnoreCase)));
         return db;

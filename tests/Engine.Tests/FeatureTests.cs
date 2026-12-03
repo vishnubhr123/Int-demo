@@ -1210,6 +1210,125 @@ public partial class ApiIntegrationTests
         Assert.Equal(1, counts.GetProperty("byStatus").EnumerateObject().Sum(p => p.Value.GetInt32()));
     }
     [Fact]
+    public async Task Dashboard_operations_pause_send_clear_and_destination_set()
+    {
+        var t = await NewTenantAsync();
+        var chId = await CreateAndDeploy(t, new
+        {
+            name = UniqueName("ops"),
+            config = new
+            {
+                source = new { type = "http", settings = new Dictionary<string, string> { ["apiKey"] = "k-ops" } },
+                // the source script sends HL7 lab results to the lab destination only
+                transformer = new { language = "javascript", code = "if (msg.indexOf('ORU') >= 0) destinationSet.removeAllExcept(['Lab']); return msg;" },
+                destinations = new[]
+                {
+                    new { name = "Lab", type = "file", settings = new Dictionary<string, string> { ["directory"] = "ops-lab" } },
+                    new { name = "Billing", type = "file", settings = new Dictionary<string, string> { ["directory"] = "ops-bill" } }
+                }
+            }
+        });
+        Assert.Equal(HttpStatusCode.OK, (await t.Http.PutAsJsonAsync($"/api/channels/{chId}/organize", new { group = "Hospital A", tags = new[] { "HL7", "lab" } })).StatusCode);
+        var sent = await Post(t.Http, $"/api/channels/{chId}/send", new { content = "MSH|^~\\&|LAB||||||ORU^R01" });
+        Assert.Equal("QUEUED", sent.GetProperty("status").GetString());
+        var detail = await Body(await t.Http.GetAsync($"/api/messages/{sent.GetProperty("messageId").GetGuid()}"));
+        var dstatus = detail.GetProperty("destinations").EnumerateArray().ToDictionary(d => d.GetProperty("destinationName").GetString()!, d => d.GetProperty("status").GetString());
+        Assert.Equal("FILTERED", dstatus["Billing"]);
+
+        var dash = await Body(await t.Http.GetAsync("/api/dashboard/channels"));
+        var row = dash.GetProperty("channels").EnumerateArray().Single(c => c.GetProperty("id").GetGuid() == chId);
+        Assert.Equal("Hospital A", row.GetProperty("group").GetString());
+        Assert.Equal(1, row.GetProperty("received").GetInt64());
+        Assert.Equal(row.GetProperty("revision").GetInt32(), row.GetProperty("deployedRevision").GetInt32());
+        Assert.Equal("Listening", row.GetProperty("source").GetProperty("status").GetString());
+
+        await Post(t.Http, $"/api/channels/{chId}/clear-stats", new { });
+        var after = (await Body(await t.Http.GetAsync("/api/dashboard/channels"))).GetProperty("channels").EnumerateArray().Single(c => c.GetProperty("id").GetGuid() == chId);
+        Assert.Equal(0, after.GetProperty("received").GetInt64());
+        var life = (await Body(await t.Http.GetAsync("/api/dashboard/channels?stats=lifetime"))).GetProperty("channels").EnumerateArray().Single(c => c.GetProperty("id").GetGuid() == chId);
+        Assert.Equal(1, life.GetProperty("received").GetInt64());
+
+        await Post(t.Http, $"/api/channels/{chId}/pause", new { });
+        var paused = (await Body(await t.Http.GetAsync("/api/dashboard/channels"))).GetProperty("channels").EnumerateArray().Single(c => c.GetProperty("id").GetGuid() == chId);
+        Assert.Equal("PAUSED", paused.GetProperty("state").GetString());
+        await Post(t.Http, $"/api/channels/{chId}/resume", new { });
+
+        var conn = await Body(await t.Http.GetAsync($"/api/logs/connections?channelId={chId}"));
+        Assert.Contains(conn.EnumerateArray(), e => e.GetProperty("event").GetString() == "Paused");
+        var removed = await t.Http.DeleteAsync($"/api/channels/{chId}/messages");
+        Assert.Equal(1, (await Body(removed)).GetProperty("removed").GetInt32());
+    }
+
+    [Fact]
+    public async Task Web_service_listener_takes_soap_calls_and_publishes_a_wsdl()
+    {
+        var t = await NewTenantAsync();
+        var chId = await CreateAndDeploy(t, new
+        {
+            name = UniqueName("soap-in"),
+            config = new
+            {
+                source = new { type = "soap", settings = new Dictionary<string, string> { ["apiKey"] = "k-soap" } },
+                destinations = new[] { new { name = "o", type = "file", settings = new Dictionary<string, string> { ["directory"] = "soap-in", ["fileName"] = "{{messageId}}.xml" } } }
+            }
+        });
+        var anon = NewClient();
+        var wsdl = await anon.GetStringAsync($"/ws/{chId}?wsdl");
+        Assert.Contains("acceptMessage", wsdl);
+        const string env = "<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\"><soap:Body><acceptMessage xmlns=\"urn:x\"><arg0>MSH|^~\\&amp;|A</arg0></acceptMessage></soap:Body></soap:Envelope>";
+        var req = new HttpRequestMessage(HttpMethod.Post, $"/ws/{chId}") { Content = new StringContent(env, Encoding.UTF8, "text/xml") };
+        req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("any:k-soap")));
+        var resp = await anon.SendAsync(req);
+        var text = await resp.Content.ReadAsStringAsync();
+        Assert.True(resp.IsSuccessStatusCode, text);
+        Assert.Contains("<return>QUEUED</return>", text);
+        var dir = TenantPath(t.TenantId, "soap-in");
+        await Eventually(async () => { await Task.CompletedTask; return Directory.Exists(dir) && Directory.GetFiles(dir).Length == 1 ? "ok" : null; });
+        Assert.Equal("MSH|^~\\&|A", await File.ReadAllTextAsync(Directory.GetFiles(dir)[0]));
+        var bad = new HttpRequestMessage(HttpMethod.Post, $"/ws/{chId}") { Content = new StringContent(env, Encoding.UTF8, "text/xml") };
+        var badResp = await anon.SendAsync(bad);
+        Assert.Equal(HttpStatusCode.Unauthorized, badResp.StatusCode);
+        Assert.Contains("soap:Fault", await badResp.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Global_scripts_server_settings_and_user_profiles()
+    {
+        var t = await NewTenantAsync();
+        await t.Http.PutAsJsonAsync("/api/settings/tenant", new { globalPreprocessor = new { language = "javascript", code = "return msg + '|global';", enabled = true } });
+        var chId = await CreateAndDeploy(t, new
+        {
+            name = UniqueName("global"),
+            config = new
+            {
+                source = new { type = "http", settings = new Dictionary<string, string> { ["apiKey"] = "k-g" } },
+                destinations = new[] { new { name = "o", type = "file", settings = new Dictionary<string, string> { ["directory"] = "global-out" } } }
+            }
+        });
+        var sent = await Post(t.Http, $"/api/channels/{chId}/send", new { content = "hello" });
+        var dir = TenantPath(t.TenantId, "global-out");
+        await Eventually(async () => { await Task.CompletedTask; return Directory.Exists(dir) && Directory.GetFiles(dir).Length == 1 ? "ok" : null; });
+        Assert.Equal("hello|global", await File.ReadAllTextAsync(Directory.GetFiles(dir)[0]));
+
+        var super = await SuperAsync();
+        var put = await super.PutAsJsonAsync("/api/settings/server", new { environmentName = "Production", environmentColor = "#b42318", autoLogoutMinutes = 30, loginNotice = "Authorised use only.", requireConsent = true, smtpHost = "", smtpPort = 587, smtpSecurity = "starttls", smtpUser = "", smtpPassword = "", smtpFrom = "", smtpTimeoutSeconds = 20 });
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        var pub = await Body(await NewClient().GetAsync("/api/settings/public"));
+        Assert.Equal("Production", pub.GetProperty("environmentName").GetString());
+        Assert.True(pub.GetProperty("requireConsent").GetBoolean());
+        Assert.Equal(HttpStatusCode.Forbidden, (await t.Http.GetAsync("/api/settings/server")).StatusCode);   // tenant admins cannot
+        Assert.Equal(HttpStatusCode.Forbidden, (await t.Http.GetAsync("/api/logs/server")).StatusCode);
+        await super.PutAsJsonAsync("/api/settings/server", new { environmentName = "", environmentColor = "#0f7b4f", autoLogoutMinutes = 0, loginNotice = "", requireConsent = false, smtpPort = 587, smtpTimeoutSeconds = 20 });
+
+        var me = await Body(await t.Http.GetAsync("/api/auth/me"));
+        var uid = me.GetProperty("id").GetGuid();
+        await t.Http.PutAsJsonAsync($"/api/users/{uid}/profile", new { firstName = "Asha", lastName = "Rao", phone = "555-0100", organization = "Supply", description = "Lead" });
+        var users = await Body(await t.Http.GetAsync("/api/users"));
+        var u = users.EnumerateArray().Single(x => x.GetProperty("id").GetGuid() == uid);
+        Assert.Equal("Asha", u.GetProperty("firstName").GetString());
+        Assert.Equal("Supply", u.GetProperty("organization").GetString());
+    }
+    [Fact]
     public async Task Mirth_code_template_library_is_imported_and_unsafe_code_is_left_switched_off()
     {
         var t = await NewTenantAsync("Editor");

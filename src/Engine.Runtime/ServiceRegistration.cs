@@ -26,7 +26,7 @@ public static class ServiceRegistration
         s.AddSingleton<IBlobStore>(sp => string.IsNullOrWhiteSpace(engine.BlobBucket)
             ? new FileBlobStore(sp.GetRequiredService<BlobOptions>())
             : new global::Engine.Runtime.Connectors.S3BlobStore(engine.BlobBucket, engine.BlobRegion));
-        s.AddSingleton<LeaseRepo>().AddSingleton<SsoStateRepo>();
+        s.AddSingleton<LeaseRepo>().AddSingleton<SsoStateRepo>().AddSingleton<ChannelOpsRepo>().AddSingleton<SettingsRepo>().AddSingleton<UserProfileRepo>();
         s.AddSingleton<TenantRepo>().AddSingleton<UserRepo>().AddSingleton<ChannelRepo>().AddSingleton<MessageRepo>().AddSingleton<AuditRepo>()
          .AddSingleton<MappingRepo>().AddSingleton<ControlNumberRepo>().AddSingleton<AlertRepo>().AddSingleton<ScheduleRepo>().AddSingleton<KbRepo>().AddSingleton<CodeTemplateRepo>().AddSingleton<ChannelAccessRepo>().AddSingleton<ArchiveRepo>().AddSingleton<PartnerRepo>().AddSingleton<HealthRepo>().AddSingleton<ConfigRepo>();
         s.AddSingleton<MessageArchiver>();
@@ -44,6 +44,7 @@ public static class ServiceRegistration
         s.AddSingleton<AlertService>().AddHostedService(sp => sp.GetRequiredService<AlertService>());
         s.AddSingleton<SchedulerService>().AddHostedService(sp => sp.GetRequiredService<SchedulerService>());
         s.AddSingleton<ScriptRunner>();
+        s.AddSingleton<ConnectionLog>().AddSingleton<Mailer>();
         s.AddSingleton<EngineManager>();
         s.AddSingleton<IChannelRouter>(sp => sp.GetRequiredService<EngineManager>());
         s.AddHostedService(sp => sp.GetRequiredService<EngineManager>());

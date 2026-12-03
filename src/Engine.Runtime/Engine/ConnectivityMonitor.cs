@@ -43,7 +43,7 @@ public sealed class ConnectivityMonitor(ChannelRepo channels, EngineOptions opti
         {
             var cfg = row.ParseConfig();
             // listeners (HTTP, MLLP, DICOM sources) wait for others to connect, so there is nothing to reach out to
-            if (Network.Contains(cfg.Source.Type) && cfg.Source.Type.ToLowerInvariant() is not ("http" or "mllp" or "dicom")) work.Add((row, "Source", "source", cfg.Source));
+            if (Network.Contains(cfg.Source.Type) && cfg.Source.Type.ToLowerInvariant() is not ("http" or "mllp" or "dicom" or "soap")) work.Add((row, "Source", "source", cfg.Source));
             foreach (var d in cfg.Destinations.Where(d => d.Enabled && Network.Contains(d.Type))) work.Add((row, d.Name, "destination", d));
         }
         var seen = work.Select(w => (w.Row.Id, w.Name)).ToHashSet();

@@ -20,6 +20,10 @@ var jwt = cfg.GetSection("Jwt").Get<JwtOptions>() ?? new JwtOptions();
 if (jwt.Key.Length < 32)
     throw new InvalidOperationException("Jwt:Key must be set (at least 32 characters). Use an environment variable, never source control.");
 
+// the last server log lines are kept for the Server Log view
+var serverLog = new Engine.Runtime.Engine.ServerLog();
+builder.Logging.AddProvider(serverLog);
+builder.Services.AddSingleton(serverLog);
 builder.Services.AddNexBridgeEngine(cfg);
 var dbOptions = new DbOptions { App = cfg.GetConnectionString("App")!, Owner = cfg.GetConnectionString("Owner")! };
 builder.Services.AddSingleton(jwt);
@@ -111,6 +115,7 @@ BackupEndpoints.Map(app);
 PartnerEndpoints.Map(app);
 DiagnosticsEndpoints.Map(app);
 ConfigEndpoints.Map(app);
+OpsEndpoints.Map(app);
 app.MapFallbackToFile("index.html").AllowAnonymous();
 
 app.Run();

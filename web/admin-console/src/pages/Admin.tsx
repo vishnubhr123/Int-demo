@@ -9,7 +9,7 @@ import { Tabs } from '../components/Tabs'
 import { toast } from '../components/Toast'
 import { ErrorText, Field, Modal, PageHead, useAsync } from '../ui'
 
-interface User { id: string; email: string; displayName: string; role: string; enabled: boolean; lastLoginAt?: string; lockedUntil?: string }
+interface User { id: string; email: string; displayName: string; role: string; enabled: boolean; lastLoginAt?: string; lockedUntil?: string ; firstName?: string; lastName?: string; phone?: string; organization?: string; description?: string }
 interface Tenant { id: string; name: string; slug: string; enabled: boolean; createdAt: string }
 interface Audit { id: number; userEmail: string; action: string; entityType: string; entityId: string; at: string; ip: string }
 
@@ -20,6 +20,7 @@ export function Users() {
   const { data, error, reload, loading } = useAsync(() => api<User[]>('/api/users'), [])
   const [creating, setCreating] = useState(false)
   const [resetFor, setResetFor] = useState<User | null>(null)
+  const [profileFor, setProfileFor] = useState<User | null>(null)
   const [tab, setTab] = useState('all')
   const [filters, setFilters] = useState(true)
   const roles = me?.role === 'SuperAdmin' ? ['Viewer', 'Editor', 'TenantAdmin', 'SuperAdmin'] : ['Viewer', 'Editor', 'TenantAdmin']
@@ -33,6 +34,10 @@ export function Users() {
   const cols = useMemo<ColDef<User>[]>(() => [
     textCol<User>({ colId: 'name', headerName: 'Name', field: 'displayName', cellStyle: { fontWeight: 700 } }),
     textCol<User>({ colId: 'email', headerName: 'Email', field: 'email' }),
+    textCol<User>({ colId: 'fullName', headerName: 'First and last name', valueGetter: p => [p.data?.firstName, p.data?.lastName].filter(Boolean).join(' ') }),
+    textCol<User>({ colId: 'organization', headerName: 'Organization', field: 'organization' }),
+    textCol<User>({ colId: 'phone', headerName: 'Phone', field: 'phone', hide: true }),
+    textCol<User>({ colId: 'description', headerName: 'Description', field: 'description', hide: true }),
     tagCol<User>({ colId: 'role', headerName: 'Role', field: 'role', options: roles, colors: { Viewer: '#6b7280', Editor: '#005390', TenantAdmin: '#23890b', SuperAdmin: '#b54708' } }),
     tagCol<User>({ colId: 'status', headerName: 'Status', valueGetter: p => (p.data ? userStatus(p.data) : ''), options: ['ACTIVE', 'LOCKED', 'DISABLED'] }),
     dateCol<User>({ colId: 'last', headerName: 'Last sign-in', field: 'lastLoginAt' }),
@@ -50,14 +55,39 @@ export function Users() {
           ...roles.filter(r => r !== u.role && u.id !== me?.id).map(r => ({ label: `Make ${r}`, icon: 'users', onClick: (x: User) => update(x, { role: r }, `${x.email} is now ${r}.`) })),
           { label: u.enabled ? 'Disable' : 'Enable', icon: 'stop', hidden: u.id === me?.id, onClick: x => update(x, { enabled: !x.enabled }, x.enabled ? 'User disabled.' : 'User enabled.') },
           { label: 'Reset password', icon: 'key', onClick: x => setResetFor(x) },
+          { label: 'Edit details', icon: 'users', onClick: x => setProfileFor(x) },
         ]}
         empty={{ title: 'No users' }} />
       {creating && <CreateUser roles={roles} onClose={() => setCreating(false)} onDone={() => { setCreating(false); toast.success('User created. They must change the password at first sign-in.'); reload() }} />}
       {resetFor && <ResetPassword user={resetFor} onClose={() => setResetFor(null)} />}
+      {profileFor && <EditProfile user={profileFor} onClose={() => setProfileFor(null)} onDone={() => { setProfileFor(null); toast.success('Saved.'); reload() }} />}
     </>
   )
 }
 
+function EditProfile({ user, onClose, onDone }: { user: User; onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState({ firstName: user.firstName ?? '', lastName: user.lastName ?? '', phone: user.phone ?? '', organization: user.organization ?? '', description: user.description ?? '' })
+  const [error, setError] = useState<string | null>(null)
+  async function submit(e: FormEvent) {
+    e.preventDefault(); setError(null)
+    try { await api(`/api/users/${user.id}/profile`, { method: 'PUT', body: f }); onDone() } catch (err) { setError((err as Error).message) }
+  }
+  return (
+    <Modal title={`Details of ${user.email}`} onClose={onClose}>
+      <form className="stack" onSubmit={submit} data-testid="edit-profile">
+        <div className="grid2">
+          <Field label="First name"><input value={f.firstName} onChange={e => setF({ ...f, firstName: e.target.value })} /></Field>
+          <Field label="Last name"><input value={f.lastName} onChange={e => setF({ ...f, lastName: e.target.value })} /></Field>
+          <Field label="Phone"><input value={f.phone} onChange={e => setF({ ...f, phone: e.target.value })} /></Field>
+          <Field label="Organization"><input value={f.organization} onChange={e => setF({ ...f, organization: e.target.value })} /></Field>
+        </div>
+        <Field label="Description"><textarea rows={3} value={f.description} onChange={e => setF({ ...f, description: e.target.value })} /></Field>
+        <ErrorText error={error} />
+        <button className="primary">Save</button>
+      </form>
+    </Modal>
+  )
+}
 function CreateUser({ roles, onClose, onDone }: { roles: string[]; onClose: () => void; onDone: () => void }) {
   const [f, setF] = useState({ email: '', displayName: '', role: 'Viewer', password: '' })
   const [error, setError] = useState<string | null>(null)

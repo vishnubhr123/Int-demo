@@ -247,6 +247,15 @@ try {
   await clickText('.tabs button', 'Start, stop')
   check(await page.evaluate(() => document.body.innerText.includes('When the channel starts') && document.body.innerText.includes('After each message')), 'channel has start, stop and after-message scripts')
   await shot('21-channel-lifecycle')
+  // ---- Mirth-style dashboard: statistics, actions, logs; settings ----
+  await page.goto(BASE + '/', { waitUntil: 'networkidle0' })
+  await page.waitForSelector('[data-testid=log-panel]', { timeout: 10000 })
+  check(await page.evaluate(() => document.body.innerText.includes('Lifetime statistics') && document.body.innerText.includes('Connection log')), 'dashboard has current/lifetime statistics and the connection log')
+  check(await page.evaluate(() => [...document.querySelectorAll('.ag-header-cell-text')].some(h => h.textContent === 'Rev Δ') && [...document.querySelectorAll('.ag-header-cell-text')].some(h => h.textContent === 'Connection')), 'dashboard shows Rev Δ and connection status columns')
+  await shot('22-dashboard')
+  await page.goto(BASE + '/settings', { waitUntil: 'networkidle0' })
+  await page.waitForSelector('[data-testid=global-scripts]', { timeout: 8000 })
+  check(true, 'settings page offers global scripts')
   // ---- health, connection test, grid search ----
   await page.goto(BASE + '/monitoring', { waitUntil: 'networkidle0' })
   await page.waitForSelector('.stat', { timeout: 10000 })
@@ -290,7 +299,7 @@ try {
   check(await page.evaluate(() => location.pathname === '/monitoring' && !document.querySelector('.backdrop')), 'phone: choosing a page closes the drawer')
   await shot('17-phone-health')
   await page.setViewport({ width: 1500, height: 950 })
-  for (const p of ['/', '/channels', '/messages', '/schedules', '/alerts', '/assistant', '/import', '/users', '/audit', '/backup', '/partners', '/monitoring', '/configuration']) {
+  for (const p of ['/', '/channels', '/messages', '/schedules', '/alerts', '/assistant', '/import', '/users', '/audit', '/backup', '/partners', '/monitoring', '/configuration', '/settings']) {
     await page.goto(BASE + p, { waitUntil: 'networkidle0' })
     await sleep(900)
     const text = await page.evaluate(() => document.body.innerText)

@@ -52,6 +52,9 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
         Set("Seed__AdminPassword", SuperPassword);
         Set("Engine__DataRoot", DataRoot);
         Set("Engine__AllowPrivateNetworkTargets", "true");
+        // the fixture creates its own database, so it always migrates (whatever the shell has set)
+        Set("Db__AutoMigrate", "true");
+        Set("Engine__NodeName", "");
         Set("Engine__AllowAbsolutePaths", "false");
         Set("Engine__AllowCSharpScripts", "true");
         Set("RateLimits__LoginPerMinute", "1000");
@@ -97,7 +100,7 @@ public partial class ApiIntegrationTests(ApiFactory f) : IClassFixture<ApiFactor
     {
         var c = NewClient();
         var r = await c.PostAsJsonAsync("/api/auth/login", new { email, password });
-        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        Assert.True(r.StatusCode == HttpStatusCode.OK, $"login {email}: {(int)r.StatusCode} {(await r.Content.ReadAsStringAsync()).Split('\n')[0]}");
         var b = await Body(r);
         c.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", b.GetProperty("token").GetString());
         if (b.GetProperty("user").GetProperty("mustChangePassword").GetBoolean())

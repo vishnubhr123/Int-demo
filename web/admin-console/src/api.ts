@@ -37,6 +37,7 @@ export interface Channel {
   id: string; name: string; description: string; enabled: boolean; revision: number
   state: ChannelState; sourceType: string; destinationCount: number; config?: ChannelConfig
   updatedAt: string
+  group?: string; tags?: string[]; paused?: boolean
 }
 export interface FieldDef { key: string; label: string; kind: string; required: boolean; default?: string | null; help?: string | null; options?: string[] | null }
 export interface ConnectorDef { type: string; label: string; role: string; description: string; fields: FieldDef[] }
@@ -135,3 +136,11 @@ export const defaultOptions = (): FormatOptions => ({
 export const emptyMapping = (): MappingDef => ({
   sourceFormat: "json", targetFormat: "json", source: defaultOptions(), target: defaultOptions(), rules: [], groups: [], lookups: {},
 })
+
+export interface PublicSettings { environmentName: string; environmentColor: string; autoLogoutMinutes: number; loginNotice: string; requireConsent: boolean }
+let publicSettings: Promise<PublicSettings> | null = null
+/** Environment name and colour, idle sign-out and the login notice. Read once per page load. */
+export function getPublicSettings(): Promise<PublicSettings> {
+  publicSettings ??= fetch('/api/settings/public').then(r => r.json() as Promise<PublicSettings>).catch(() => ({ environmentName: '', environmentColor: '#0f7b4f', autoLogoutMinutes: 0, loginNotice: '', requireConsent: false }))
+  return publicSettings
+}

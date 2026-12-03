@@ -2,7 +2,7 @@
 
 All nine phases have working code. Honest limits are listed at the end.
 
-## Verified by automated tests (139 tests, plus a browser test)
+## Verified by automated tests (142 tests, plus a browser test)
 - Tenant isolation with PostgreSQL row-level security; login, lockout, forced password change, roles; audit log.
 - Channels: file, SFTP (against a real SFTP server), Kafka (real broker), HTTP in and out, MLLP, PostgreSQL, REST API polling, SMTP (against a fake mail server), DICOM (real C-STORE round trip), channel to channel.
 - Retries with back-off, resend, reprocess, message search, secret masking, path and network guards, script sandbox limits.
@@ -72,3 +72,7 @@ All nine phases have working code. Honest limits are listed at the end.
 - See `docs/SCALING.md`. Source leases (one server reads each polling source, failover in about 40 s), file fingerprints (a file read twice is one message), configuration changes reach every server, SSO state in PostgreSQL, serialised migrations, large bodies outside PostgreSQL (gzip files or S3), memory guard for large messages, parallel file reading.
 - Measured: two servers, 1,000 files once each in 38 s; 2,000 files with the reading server killed mid-run, all once each.
 - Fixed: saving a schedule without a channel gave a server error; bad request bodies now get a clear 400 naming the field.
+
+## Mirth administrator screens
+- Dashboard like Mirth (statistics, Rev Δ, connection status, send message, pause, clear statistics, remove all messages, redeploy all, connection/server log and global maps panel), channel groups and tags, global scripts, server settings (environment bar, auto logout, login consent, SMTP and test e-mail), user details, SOAP Web Service Listener, destination set filter. See the table at the end of `docs/MIRTH_PARITY.md`.
+- Fixed: tests could fail at sign-in when the shell had Db__AutoMigrate=false; the test fixture now always migrates its own database.

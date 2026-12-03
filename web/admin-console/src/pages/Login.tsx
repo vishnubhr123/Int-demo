@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, session } from '../api'
+import { api, getPublicSettings, session, type PublicSettings } from '../api'
 import { useAuth } from '../auth'
 import { ErrorText, Field } from '../ui'
 
@@ -10,7 +10,10 @@ export function Login() {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [sso, setSso] = useState<{ enabled: boolean; label: string } | null>(null)
+  const [pub, setPub] = useState<PublicSettings | null>(null)
+  const [agreed, setAgreed] = useState(false)
   useEffect(() => {
+    getPublicSettings().then(setPub)
     api<{ enabled: boolean; label: string }>('/api/auth/sso/config').then(setSso).catch(() => setSso(null))
     const e = new URLSearchParams(location.search).get('sso_error')
     if (e) { setError(e); history.replaceState(null, '', location.pathname) }
@@ -26,11 +29,14 @@ export function Login() {
     <div className="login-wrap">
       <form className="card login" onSubmit={submit}>
         <div className="brand big">NexBridge</div>
+        {pub?.environmentName && <span className="env-chip" style={{ background: pub.environmentColor }}>{pub.environmentName}</span>}
         <p className="muted">Integration platform</p>
         <Field label="Email"><input type="email" autoFocus required value={email} onChange={e => setEmail(e.target.value)} autoComplete="username" /></Field>
         <Field label="Password"><input type="password" required value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" /></Field>
+        {pub?.loginNotice && <div className="login-notice" data-testid="login-notice">{pub.loginNotice}</div>}
+        {pub?.requireConsent && <label className="check"><input type="checkbox" checked={agreed} onChange={e => setAgreed(e.target.checked)} /> I have read and agree</label>}
         <ErrorText error={error} />
-        <button className="primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+        <button className="primary" disabled={busy || (!!pub?.requireConsent && !agreed)}>{busy ? 'Signing in…' : 'Sign in'}</button>
         {sso?.enabled && <a className="btn" href="/api/auth/sso/start" style={{ justifyContent: 'center' }}>{sso.label}</a>}
       </form>
     </div>
