@@ -1,0 +1,13 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <!-- OnCare invoice rules: the OnCare invoice parsers and the balance/fit analysis, taken from the OnCare parser harness.
+       Parser logic is kept exactly as OnCare runs it; do not "tidy" it. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>NbOncare</RootNamespace>
+    <NoWarn>$(NoWarn);CS8632;CS0168;CS0219;CS0414</NoWarn>
+  </PropertyGroup>
+</Project>
+

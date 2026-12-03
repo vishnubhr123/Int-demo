@@ -17,8 +17,11 @@ export interface Connector {
   type: string; settings: Record<string, string>; name?: string; enabled?: boolean
   filter?: Script | null; transformer?: Script | null; mapping?: MappingRef | null; sendsAck?: boolean
 }
+export interface InvoiceRuleRef { enabled: boolean; rule: string; customerId: number; vendorName: string; allowedVariance: number; decimalPoints?: number | null; whenNotBalanced: 'error' | 'flag' }
+export interface InvoiceRuleInfo { key: string; id: number; title: string; family: string; whatItDoes: string; whenToUse: string; common: boolean }
 export interface ChannelConfig {
   source: Connector
+  invoiceRule?: InvoiceRuleRef | null
   preprocessor?: Script | null
   filter?: Script | null
   transformer?: Script | null

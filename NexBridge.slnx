@@ -5,6 +5,7 @@
     <Project Path="src/Engine.Data/Engine.Data.csproj" />
     <Project Path="src/Engine.Formats.X12/Engine.Formats.X12.csproj" />
     <Project Path="src/Engine.Mapping/Engine.Mapping.csproj" />
+    <Project Path="src/Engine.Oncare/Engine.Oncare.csproj" />
     <Project Path="src/Engine.Runtime/Engine.Runtime.csproj" />
     <Project Path="src/Engine.Worker/Engine.Worker.csproj" />
   </Folder>

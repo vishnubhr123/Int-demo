@@ -498,3 +498,6 @@ api.log
 import-dryrun*.json
 dry.ps1
 /scratch/
+
+# OnCare parser harness as pasted (its parsers are copied into src/Engine.Oncare)
+oncare-harness-main/

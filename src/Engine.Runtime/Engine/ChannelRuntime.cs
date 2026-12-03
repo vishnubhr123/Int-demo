@@ -255,6 +255,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
                 return new SinkResult(id, MessageStatus.Filtered, null);
             }
 
+            if (Config.InvoiceRule is { Enabled: true } ir) ctx.Msg = await Task.Run(() => InvoiceRuleStep.Apply(ir, ctx.Msg, extra), ct);
             if (Config.Mapping is { Enabled: true } mr) ctx.Msg = await RunMappingAsync(mr, ctx.Msg, ct);
             if (Config.Transformer is { } tr) ctx.Msg = await _scripts.TransformAsync(tr, ctx, ct);
             var transformed = ctx.Msg;

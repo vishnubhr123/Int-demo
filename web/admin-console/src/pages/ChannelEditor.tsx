@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ApiError, api, emptyConfig, type Channel, type ChannelConfig, type Connector, type ConnectorDef, type MappingRef, type MappingSummary, type Script } from '../api'
+import { ApiError, api, emptyConfig, type Channel, type ChannelConfig, type Connector, type ConnectorDef, type InvoiceRuleInfo, type InvoiceRuleRef, type MappingRef, type MappingSummary, type Script } from '../api'
 import { useAuth } from '../auth'
 import { toast } from '../components/Toast'
 import { Badge, ErrorText, Field, Modal, useAsync } from '../ui'
@@ -156,6 +156,42 @@ function ScriptTester({ script, kind, onClose }: { script: Script; kind: 'filter
         </div>
       </div>
     </Modal>
+  )
+}
+
+/** OnCare invoice rule: reads vendor invoices the way OnCare does. Runs before the mapping, so a mapping can reshape the OnCare invoice JSON. */
+function InvoiceRuleCard({ value, onChange }: { value?: InvoiceRuleRef | null; onChange: (r: InvoiceRuleRef | null) => void }) {
+  const rules = useAsync(() => api<InvoiceRuleInfo[]>('/api/invoice-rules'), [])
+  const on = !!value?.enabled
+  const r: InvoiceRuleRef = value ?? { enabled: true, rule: 'InvoiceEdi810Discount', customerId: 0, vendorName: '', allowedVariance: 0.01, whenNotBalanced: 'error' }
+  const set = (p: Partial<InvoiceRuleRef>) => onChange({ ...r, ...p })
+  const info = rules.data?.find(x => x.key === r.rule)
+  const families = [...new Set((rules.data ?? []).map(x => x.family))]
+  return (
+    <div className="card stack" data-testid="invoice-rule-card">
+      <strong>OnCare invoice rule</strong>
+      <label className="check"><input type="checkbox" checked={on} onChange={e => onChange(e.target.checked ? { ...r, enabled: true } : null)} /> Messages are vendor invoices: read them the way OnCare does (lines, tax, freight, discounts) and check that they balance</label>
+      {on && <>
+        <div className="grid2">
+          <Field label="Rule" help={info ? `${info.whatItDoes} ${info.whenToUse}` : r.rule === 'auto' ? 'Every file is checked against all rules and the best fitting one is used. Choosing a fixed rule is safer.' : null}>
+            <select value={r.rule} onChange={e => set({ rule: e.target.value })} aria-label="Invoice rule">
+              <option value="auto">Pick the best rule for each file (automatic)</option>
+              {families.map(f => <optgroup key={f} label={f}>{rules.data!.filter(x => x.family === f).map(x => <option key={x.key} value={x.key}>{x.title}</option>)}</optgroup>)}
+            </select>
+          </Field>
+          <Field label="If an invoice does not balance">
+            <select value={r.whenNotBalanced} onChange={e => set({ whenNotBalanced: e.target.value as 'error' | 'flag' })}>
+              <option value="error">Stop it and show the reason (recommended)</option>
+              <option value="flag">Send it on and mark it</option>
+            </select>
+          </Field>
+          <Field label="Vendor name" help="Filled into invoices that do not carry one."><input value={r.vendorName} onChange={e => set({ vendorName: e.target.value })} /></Field>
+          <Field label="OnCare customer ID"><input type="number" min={0} value={r.customerId || ''} onChange={e => set({ customerId: Number(e.target.value) || 0 })} /></Field>
+          <Field label="Allowed tax difference" help="Tax differences up to this amount are reconciled the OnCare way."><input type="number" step="0.01" min={0} value={r.allowedVariance} onChange={e => set({ allowedVariance: Number(e.target.value) })} /></Field>
+        </div>
+        <p className="small muted">Not sure which rule? Use <a href="/invoices">Invoice setup</a>: upload one of the vendor&apos;s invoices and it shows which rule balances.</p>
+      </>}
+    </div>
   )
 }
 
@@ -317,6 +353,7 @@ export function ChannelEditor() {
               </div>}
               {config.x12?.enabled && <p className="small muted">On the Destinations tab, tick &quot;Sends the acknowledgment&quot; on the destination that should receive the 997/999 (usually back to the partner).</p>}
             </div>
+            <InvoiceRuleCard value={config.invoiceRule} onChange={r => edit(c => ({ ...c, invoiceRule: r }))} />
             <div className="card"><MappingPicker label="Mapping (converts the message)" value={config.mapping} list={mappings.data ?? []} onChange={m => edit(c => ({ ...c, mapping: m }))} /></div>
             <ScriptEditor title="Preprocessor" help="Runs first on the raw message." kind="transform" snippets={SNIPPETS} canCs={canCs}
               value={config.preprocessor} onChange={s => edit(c => ({ ...c, preprocessor: s }))} />

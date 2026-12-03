@@ -87,3 +87,10 @@ All nine phases have working code. Honest limits are listed at the end.
 - Grid filter row: search boxes, drop-downs, number boxes accepting >10 or <5, date choices (today, last 7 days); no funnel icons. Collapsed side bar: the avatar opens the account menu.
 - Tests: 157 automated (140 + 17), 72 browser checks. Services used: ActiveMQ 5.18.6, MariaDB 11.4 (port 3307), OpenLDAP 1.5.0, Oracle Free 23 (`--profile oracle`).
 - Limits: MySQL tested on MariaDB, not on MySQL 8 (that image does not start on this machine). PDF output is plain text (no HTML, tables or images). JMS needs an OpenWire broker (not IBM MQ or AMQP-only brokers).
+
+## Added: OnCare invoice rules for support staff (tested)
+- `src/Engine.Oncare`: OnCare's invoice parsers (9 EDI 810, 12 cXML, 18 flat-file) and the harness balance/fit analysis, copied from the OnCare parser harness without logic changes. The harness's own 59 checks pass against the copy.
+- Invoice setup page (Design > Invoice setup): upload one vendor invoice, see which rule reads it in balance, the vendor's document next to what OnCare stores, the charges and how they count, and a plain "what to do". Then answer a few questions (vendor, where files arrive, where OnCare invoices go, what to do when an invoice does not balance) and a stopped channel is created.
+- Channel step "OnCare invoice rule" (Filter & transform tab): a fixed rule or automatic choice per file; unbalanced invoices stop with the reason, or are passed on and marked. The output is OnCare invoice JSON (header, lines, charges with IgnoreOnGlCoding, balanced, problems), which a mapping can reshape.
+- Message details show the OnCare invoices of a message with their balance.
+- Limits: the price, confirmation and splitter parsers of OnCare are not included (the harness does not run them either). "Automatic" picks the harness's best-scoring rule per file; a fixed rule per vendor is safer.

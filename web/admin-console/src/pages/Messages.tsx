@@ -141,6 +141,7 @@ function MessageDrawer({ id, onClose, onChange }: { id: string; onClose: () => v
           {d.data.validation && <details open><summary>What is wrong with the file</summary><pre className="log">{d.data.validation}</pre></details>}
           {d.data.ack && <details><summary>Acknowledgment prepared for the sender</summary><pre className="log">{d.data.ack}</pre></details>}
           <AttachmentPanel id={current} raw={d.data.raw} />
+          <OncareInvoices json={d.data.transformed} />
           <div className="grid2">
             <div><h4>Original</h4><pre className="log tall">{d.data.raw}</pre></div>
             <div><h4>After transformation</h4><pre className="log tall">{d.data.transformed ?? '(none)'}</pre></div>
@@ -203,6 +204,31 @@ function AttachmentPanel({ id, raw }: { id: string; raw?: string | null }) {
           </div>
         </details>
       )}
+    </div>
+  )
+}
+
+interface OncareInvoice { invoiceNumber?: string; facilityName?: string; poNumber?: string; totalAmount?: number; netAmount?: number; otherChargesAmount?: number; balanced?: boolean; problems?: string[]; lines?: unknown[] }
+/** When the channel uses an OnCare invoice rule, show the invoices it produced instead of making people read JSON. */
+function OncareInvoices({ json }: { json?: string | null }) {
+  const doc = useMemo(() => {
+    if (!json || !json.includes('"ruleTitle"')) return null
+    try { const j = JSON.parse(json); return Array.isArray(j?.invoices) ? j as { ruleTitle: string; invoices: OncareInvoice[] } : null } catch { return null }
+  }, [json])
+  if (!doc) return null
+  const money = (n?: number) => (n == null ? '-' : n.toFixed(2))
+  return (
+    <div className="card stack" data-testid="oncare-invoices">
+      <h4 style={{ margin: 0 }}>OnCare invoices <span className="muted small">· {doc.ruleTitle}</span></h4>
+      <table className="dense">
+        <thead><tr><th>Invoice</th><th>Facility</th><th>PO</th><th className="num">Lines</th><th className="num">Charges</th><th className="num">Total</th><th>Balance</th></tr></thead>
+        <tbody>{doc.invoices.map((i, n) => (
+          <tr key={n}><td>{i.invoiceNumber}</td><td className="small">{i.facilityName}</td><td className="small">{i.poNumber}</td>
+            <td className="num">{money(i.netAmount)}</td><td className="num">{money(i.otherChargesAmount)}</td><td className="num"><b>{money(i.totalAmount)}</b></td>
+            <td>{i.balanced ? <span className="pill good">Balances</span> : <span className="pill bad" title={(i.problems ?? []).join('\n')}>Does not balance</span>}</td></tr>
+        ))}</tbody>
+      </table>
+      {doc.invoices.some(i => !i.balanced) && <ul className="small bad-text">{doc.invoices.flatMap(i => i.problems ?? []).map(p => <li key={p}>{p}</li>)}</ul>}
     </div>
   )
 }

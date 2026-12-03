@@ -52,6 +52,23 @@ public sealed class MappingRef
     public Guid MappingId { get; set; }
     public bool Enabled { get; set; } = true;
 }
+/// <summary>
+/// OnCare invoice rule: reads vendor invoices (EDI 810, cXML or a vendor flat file) the way OnCare does and turns them into
+/// OnCare invoices (JSON with header, lines, charges and a balance check).
+/// </summary>
+public sealed class InvoiceRuleRef
+{
+    public bool Enabled { get; set; } = true;
+    /// <summary>OnCare parser name, for example InvoiceEdi810Discount, or "auto" to pick the best fitting rule per file.</summary>
+    public string Rule { get; set; } = "";
+    public int CustomerId { get; set; }
+    public string VendorName { get; set; } = "";
+    /// <summary>Largest tax difference (in currency) that OnCare reconciles automatically.</summary>
+    public decimal AllowedVariance { get; set; } = 0.01m;
+    public int? DecimalPoints { get; set; }
+    /// <summary>"error" = an invoice that does not balance stops the message; "flag" = it is sent on and marked.</summary>
+    public string WhenNotBalanced { get; set; } = "error";
+}
 
 public sealed class X12Options
 {
@@ -107,6 +124,7 @@ public sealed class ChannelConfig
     public ScriptConfig? Filter { get; set; }
     public ScriptConfig? Transformer { get; set; }
     public MappingRef? Mapping { get; set; }
+    public InvoiceRuleRef? InvoiceRule { get; set; }
     public X12Options? X12 { get; set; }
     public List<DestinationConfig> Destinations { get; set; } = new();
     /// <summary>Script that produces messages when the source type is "script" (Mirth JavaScript Reader).</summary>
@@ -141,6 +159,13 @@ public sealed class ChannelConfig
         if (string.IsNullOrWhiteSpace(Source.Type)) errors.Add("Source connector type is required.");
         if (Source.Type == "script" && string.IsNullOrWhiteSpace(SourceScript?.Code)) errors.Add("A script source needs a script that returns the messages.");
         if (Destinations.Count == 0) errors.Add("At least one destination is required.");
+        if (InvoiceRule is { Enabled: true } ir)
+        {
+            if (string.IsNullOrWhiteSpace(ir.Rule)) errors.Add("Choose an invoice rule, or switch the invoice rule off.");
+            if (ir.WhenNotBalanced is not ("error" or "flag")) errors.Add("When an invoice does not balance: choose error or flag.");
+            if (ir.AllowedVariance is < 0 or > 100) errors.Add("Allowed tax difference must be between 0 and 100.");
+            if (ir.DecimalPoints is < 0 or > 6) errors.Add("Decimal places must be between 0 and 6.");
+        }
         if (RetentionDays is < 0 or > 3650) errors.Add("Keep messages for 0 (forever) to 3650 days.");
         if (ContentRetentionDays is < 0 or > 3650) errors.Add("Keep message content for 0 to 3650 days.");
         if (ContentRetentionDays > 0 && RetentionDays > 0 && ContentRetentionDays > RetentionDays) errors.Add("Message content cannot be kept longer than the message itself.");

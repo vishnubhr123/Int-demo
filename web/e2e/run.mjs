@@ -344,6 +344,35 @@ try {
   await clickText('button', 'Add field')
   check(await page.evaluate(() => document.querySelectorAll('.fixed-layout input[aria-label$=name]').length === 2 && document.body.innerText.includes('from 11')), 'fixed-width layout editor adds fields and shows their positions')
   await shot('26-fixed-layout')
+  // ---- invoice setup: a support person connects a vendor's invoices to OnCare ----
+  await page.goto(BASE + '/invoices', { waitUntil: 'networkidle0' })
+  await page.waitForSelector('[data-testid=invoice-step1]', { timeout: 8000 })
+  await clickText('button', 'Use an example invoice')
+  await clickText('button', 'Check the invoice')
+  await page.waitForSelector('[data-testid=invoice-step2]', { timeout: 20000 })
+  const inv = await page.evaluate(() => ({
+    verdict: document.querySelector('.verdict')?.className ?? '', text: document.querySelector('.verdict')?.textContent ?? '',
+    card: document.querySelector('[data-testid=invoice-card] .pill')?.textContent ?? '',
+    docs: document.querySelectorAll('.invoice-doc').length, rule: document.querySelector('select[aria-label="Rule to use"]')?.selectedOptions[0]?.textContent ?? '',
+  }))
+  check(inv.verdict.includes('ok') && inv.card === 'Balances' && inv.docs === 2 && inv.rule.includes('recommended'), `invoice check recommends a rule and shows vendor vs OnCare documents (${JSON.stringify(inv)})`)
+  await shot('27-invoice-check')
+  await setValue('select[aria-label="Rule to use"]', 'InvoiceEdi810Discount')
+  await page.waitForSelector('[data-testid=trial]', { timeout: 10000 })
+  check(await page.evaluate(() => /1 of 1 invoice\(s\) balance/.test(document.querySelector('[data-testid=trial]').textContent)), 'choosing another rule shows a trial run with that rule')
+  await clickText('button', 'Use this rule')
+  await page.waitForSelector('[data-testid=invoice-step3]', { timeout: 5000 })
+  const vendorName = 'E2E Medical ' + Date.now()
+  await setValue('input[aria-label="Vendor name"]', vendorName)
+  await page.evaluate(() => [...document.querySelectorAll('.choice')].find(c => c.textContent.includes('A folder')).querySelector('input').click())
+  await clickText('button', 'Create channel')
+  await page.waitForFunction(() => /\/channels\/[0-9a-f-]{36}$/.test(location.pathname), { timeout: 10000 })
+  await page.waitForFunction(() => [...document.querySelectorAll('.tabs button')].some(b => b.textContent.startsWith('Filter')), { timeout: 10000 })
+  await clickText('.tabs button', 'Filter & transform')
+  await page.waitForSelector('[data-testid=invoice-rule-card]', { timeout: 5000 })
+  const ruleSet = await page.waitForFunction(() => document.querySelector('[data-testid=invoice-rule-card] select[aria-label="Invoice rule"]')?.value === 'InvoiceEdi810Discount', { timeout: 8000 }).then(() => true, () => false)
+  check(ruleSet, 'invoice setup creates a channel that uses the chosen OnCare rule')
+  await shot('28-invoice-channel')
   // ---- phone layout ----
   await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true })
   await page.goto(BASE + '/messages', { waitUntil: 'networkidle0' })
@@ -360,7 +389,7 @@ try {
   check(await page.evaluate(() => location.pathname === '/monitoring' && !document.querySelector('.backdrop')), 'phone: choosing a page closes the drawer')
   await shot('17-phone-health')
   await page.setViewport({ width: 1500, height: 950 })
-  for (const p of ['/', '/channels', '/messages', '/mappings', '/code-library', '/schedules', '/alerts', '/assistant', '/import', '/users', '/audit', '/backup', '/partners', '/monitoring', '/configuration', '/settings']) {
+  for (const p of ['/', '/channels', '/messages', '/mappings', '/code-library', '/schedules', '/alerts', '/assistant', '/import', '/users', '/audit', '/backup', '/partners', '/invoices', '/monitoring', '/configuration', '/settings']) {
     await page.goto(BASE + p, { waitUntil: 'networkidle0' })
     await sleep(900)
     const text = await page.evaluate(() => document.body.innerText)

@@ -380,6 +380,8 @@ public static class EngineEndpoints
         var errors = req.Config.Validate();
         foreach (var s in req.Config.AllScripts())
             if (s.Code.Length > 200_000) errors.Add("A script is larger than 200 KB.");
+        if (req.Config.InvoiceRule is { Enabled: true } ir && ir.Rule != "auto" && !string.IsNullOrWhiteSpace(ir.Rule) && !NbOncare.InvoiceRules.TryParse(ir.Rule, out _))
+            errors.Add($"There is no invoice rule called '{ir.Rule}'.");
         if (errors.Count > 0) return Results.BadRequest(new { error = string.Join(" ", errors), errors });
         var usesCs = req.Config.AllScripts().Any(s => s.Enabled && IsCSharp(s.Language) && !string.IsNullOrWhiteSpace(s.Code));
         if (usesCs && !http.IsSuper())
