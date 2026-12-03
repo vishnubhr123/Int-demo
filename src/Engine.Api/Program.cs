@@ -30,6 +30,8 @@ builder.Services.AddSingleton(jwt);
 builder.Services.AddSingleton<TokenService>();
 builder.Services.AddSingleton(cfg.GetSection("Sso").Get<SsoOptions>() ?? new SsoOptions());
 builder.Services.AddSingleton<SsoService>();
+builder.Services.AddSingleton(cfg.GetSection("Ldap").Get<LdapOptions>() ?? new LdapOptions());
+builder.Services.AddSingleton<LdapService>();
 
 builder.Services.ConfigureHttpJsonOptions(o =>
 {

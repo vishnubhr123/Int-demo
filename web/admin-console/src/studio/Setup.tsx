@@ -1,9 +1,57 @@
 import type { FormatOptions, MappingCatalog, MappingDef } from '../api'
 import { Field } from '../ui'
 
-const LABELS: Record<string, string> = { x12: 'EDI (X12)', json: 'JSON', csv: 'CSV / Excel export', xml: 'XML', hl7: 'HL7 v2', xlsx: 'Excel (.xlsx), reading only', edifact: 'EDIFACT' }
+const LABELS: Record<string, string> = {
+  x12: 'EDI (X12)', edifact: 'EDI (EDIFACT)', hl7: 'HL7 v2', cda: 'HL7 v3 / CDA (XML)', ncpdp: 'NCPDP D.0 (pharmacy)',
+  json: 'JSON', xml: 'XML', csv: 'CSV / delimited', fixed: 'Fixed-width text', xlsx: 'Excel (.xlsx), reading only',
+}
+
+/** Fixed-width layout: one row per field, stored as "name:length,name:length". */
+function FixedLayout({ o, set, side }: { o: FormatOptions; set: (p: Partial<FormatOptions>) => void; side: 'source' | 'target' }) {
+  const spec = o.fixedLayout ?? ''
+  const fields = spec.split(',').map(s => s.trim()).filter(Boolean).map(s => { const i = s.lastIndexOf(':'); return i > 0 ? { name: s.slice(0, i), len: s.slice(i + 1) } : { name: s, len: '' } })
+  const save = (f: { name: string; len: string }[]) => set({ fixedLayout: f.map(x => `${x.name.trim()}:${x.len.trim()}`).join(',') })
+  let pos = 1
+  return (
+    <div className="stack">
+      <Field label="Fields, in order" help="Each line of the file is one record. Give each field a name and a width in characters.">
+        <div className="fixed-layout">
+          {fields.length === 0 && <p className="small muted">No fields yet.</p>}
+          {fields.map((f, i) => {
+            const start = pos; pos += Number(f.len) || 0
+            return (
+              <div className="row" key={i}>
+                <input aria-label={`Field ${i + 1} name`} value={f.name} placeholder="name" onChange={e => save(fields.map((x, j) => j === i ? { ...x, name: e.target.value.replace(/[,:]/g, '') } : x))} />
+                <input aria-label={`Field ${i + 1} width`} type="number" min={1} style={{ width: 80 }} value={f.len} onChange={e => save(fields.map((x, j) => j === i ? { ...x, len: e.target.value } : x))} />
+                <span className="small muted">from {start}</span>
+                <button className="sm" onClick={() => save(fields.filter((_, j) => j !== i))} aria-label={`Remove field ${i + 1}`}>Remove</button>
+              </div>
+            )
+          })}
+          <button className="sm" onClick={() => save([...fields, { name: `field${fields.length + 1}`, len: '10' }])}>Add field</button>
+        </div>
+      </Field>
+      {side === 'source'
+        ? <label className="check"><input type="checkbox" checked={o.eachRowIsDocument} onChange={e => set({ eachRowIsDocument: e.target.checked })} /> Treat every line as its own record <span className="small muted">(otherwise all lines form one record with a list called "rows")</span></label>
+        : <Field label="Repeating list that becomes the lines" help="Leave empty to use a list called rows."><input value={o.rowsPath} onChange={e => set({ rowsPath: e.target.value })} placeholder="for example lines" /></Field>}
+      <p className="small muted">Numbers are right-aligned when written; other values are left-aligned and padded with spaces.</p>
+    </div>
+  )
+}
 
 function Options({ side, format, o, set, catalog }: { side: 'source' | 'target'; format: string; o: FormatOptions; set: (p: Partial<FormatOptions>) => void; catalog: MappingCatalog }) {
+  if (format === 'fixed') return <FixedLayout o={o} set={set} side={side} />
+  if (format === 'cda') return <p className="small muted">{side === 'source' ? 'Paste a CDA document. Fields are named by element (for example ClinicalDocument.recordTarget.patientRole.id.@extension).' : 'The output is a ClinicalDocument in the urn:hl7-org:v3 namespace. Use a sample CDA as the result sample so its fields appear on the right.'}</p>
+  if (format === 'ncpdp') return <p className="small muted">{side === 'source' ? 'NCPDP Telecommunication D.0 claims or responses. The header fields are under header; segments are listed under segments and transactions with their two-letter field ids (for example D7 = product id).' : 'Write header.* and segments with AM (segment id) and fields. The header kind "response" writes a response header.'}</p>
+  if (format === 'hl7') return <p className="small muted">{side === 'source' ? 'HL7 v2 messages. Fields are named by segment and position, for example PID.5.1 for the family name.' : 'Fields are written by segment and position, for example MSH.9.1 or PID.3.1. Segments are separated by carriage returns.'}</p>
+  if (format === 'edifact' && side === 'target') return (
+    <div className="grid2">
+      <Field label="Our ID (sender, UNB)"><input value={o.senderId} onChange={e => set({ senderId: e.target.value })} /></Field>
+      <Field label="Partner ID (receiver, UNB)"><input value={o.receiverId} onChange={e => set({ receiverId: e.target.value })} /></Field>
+      <label className="check"><input type="checkbox" checked={o.newLines} onChange={e => set({ newLines: e.target.checked })} /> Start every segment on a new line</label>
+    </div>
+  )
+  if (format === 'xml' && side === 'source') return <p className="small muted">Fields are named by element; attributes start with @.</p>
   if (format === 'xlsx') return (
     <div className="stack">
       <div className="grid2">

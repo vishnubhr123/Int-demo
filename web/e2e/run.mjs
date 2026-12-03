@@ -283,6 +283,67 @@ try {
   const after = await page.evaluate(() => document.querySelectorAll('.ag-body .ag-row').length)
   const countText = await page.evaluate(() => document.querySelector('.lpgrid-count')?.textContent)
   check(before > 0 && after === 0 && (countText ?? '').startsWith('0 of'), `grid search narrows the rows and shows the count (${before} -> ${after}, '${countText}')`)
+  // ---- collapsed side bar: the account menu stays inside the bar ----
+  await page.goto(BASE + '/', { waitUntil: 'networkidle0' })
+  await page.click('aside .collapse')
+  await sleep(400)
+  const bar = await page.evaluate(() => {
+    const a = document.querySelector('aside').getBoundingClientRect()
+    const av = document.querySelector('aside .avatar').getBoundingClientRect()
+    const gear = document.querySelector('aside .gear')
+    return { collapsed: document.querySelector('aside').classList.contains('collapsed'), inside: av.left >= a.left && av.right <= a.right, gearHidden: !gear || getComputedStyle(gear).display === 'none' }
+  })
+  check(bar.collapsed && bar.inside && bar.gearHidden, `collapsed side bar keeps the avatar inside and hides the gear (${JSON.stringify(bar)})`)
+  await page.click('aside .avatar')
+  await sleep(200)
+  check(await page.evaluate(() => { const h = document.querySelector('.usermenu .um-head'); return !!h && getComputedStyle(h).display !== 'none' && document.querySelector('.usermenu').textContent.includes('Sign out') }), 'collapsed side bar: the avatar opens the account menu with the user name')
+  await shot('23-collapsed-sidebar')
+  await page.click('aside .avatar')
+  await page.click('aside .collapse')
+  await sleep(300)
+  // ---- grid filter row: search boxes and drop-downs, no calendar box, no funnel buttons on text columns ----
+  await page.waitForSelector('.lpgrid .ag-floating-filter', { timeout: 8000 })
+  const ff = await page.evaluate(() => ({
+    dateBoxes: document.querySelectorAll('.lpgrid .ag-floating-filter input[type=date], .lpgrid .ag-floating-filter .ag-date-floating-filter, .lpgrid input[placeholder="dd-mm-yyyy"]').length,
+    search: document.querySelectorAll('.lpgrid .ff-text input[placeholder=Search]').length,
+    selects: document.querySelectorAll('.lpgrid .ff-select select').length,
+    buttons: [...document.querySelectorAll('.lpgrid .ag-floating-filter-button')].filter(b => getComputedStyle(b).display !== 'none' && b.offsetParent).length,
+  }))
+  check(ff.dateBoxes === 0 && ff.search > 0 && ff.buttons === 0, `grid filter row uses search boxes and drop-downs (${JSON.stringify(ff)})`)
+  await shot('24-grid-filters')
+  // ---- new connectors, listener test, data pruning ----
+  await page.goto(BASE + '/channels/new', { waitUntil: 'networkidle0' })
+  await clickText('.tabs button', 'Source')
+  await page.waitForSelector('.card select', { timeout: 10000 })
+  check(await page.evaluate(() => [...document.querySelectorAll('.card select')].some(s => [...s.options].some(o => o.value === 'jms'))), 'source types include JMS')
+  await page.evaluate(() => { const s = [...document.querySelectorAll('.card select')].find(x => [...x.options].some(o => o.value === 'mllp')); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'mllp'); s.dispatchEvent(new Event('change', { bubbles: true })) })
+  await page.waitForSelector('[data-testid=conn-test] button', { timeout: 5000 })
+  await clickText('[data-testid=conn-test] button', 'Test connection')
+  await page.waitForSelector('.conn-result', { timeout: 25000 })
+  check(await page.evaluate(() => /Port \d+/.test(document.querySelector('.conn-result').textContent)), 'listener source: test connection checks the port')
+  await clickText('.tabs button', 'Destinations')
+  await page.waitForSelector('.card select', { timeout: 5000 })
+  check(await page.evaluate(() => [...document.querySelectorAll('.card select')].some(s => [...s.options].some(o => o.value === 'document') && [...s.options].some(o => o.value === 'jms'))), 'destination types include Document Writer and JMS')
+  await page.evaluate(() => { const s = [...document.querySelectorAll('.card select')].find(x => [...x.options].some(o => o.value === 'db')); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'db'); s.dispatchEvent(new Event('change', { bubbles: true })) })
+  await sleep(300)
+  check(await page.evaluate(() => [...document.querySelectorAll('.card select')].some(s => ['mysql', 'oracle'].every(v => [...s.options].some(o => o.value === v)))), 'database destination offers MySQL and Oracle')
+  await clickText('.tabs button', 'Retries')
+  await page.waitForSelector('[data-testid=retention-mode]', { timeout: 5000 })
+  await setValue('[data-testid=retention-mode]', 'days')
+  await page.waitForSelector('[data-testid=retention-days]', { timeout: 3000 })
+  check(await page.evaluate(() => document.querySelector('[data-testid=retention-days]').value === '30' && document.body.innerText.includes('Remove message content after')), 'channel has its own data pruning settings')
+  await shot('25-channel-pruning')
+  // ---- mapping studio: fixed-width layout editor and new formats ----
+  await page.goto(BASE + '/mappings/new', { waitUntil: 'networkidle0' })
+  await page.waitForSelector('select', { timeout: 10000 })
+  const fmts = await page.evaluate(() => { const s = [...document.querySelectorAll('label.field')].find(f => f.querySelector('.label')?.textContent.trim().startsWith('Format'))?.querySelector('select'); return s ? [...s.options].map(o => o.value) : [] })
+  check(['cda', 'ncpdp', 'fixed', 'edifact', 'hl7', 'xlsx'].every(f => fmts.includes(f)), `mapping formats include CDA, NCPDP and fixed-width (${fmts.join(',')})`)
+  await selectByLabel('Format', 'Fixed-width')
+  await page.waitForFunction(() => [...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Add field'), { timeout: 5000 })
+  await clickText('button', 'Add field')
+  await clickText('button', 'Add field')
+  check(await page.evaluate(() => document.querySelectorAll('.fixed-layout input[aria-label$=name]').length === 2 && document.body.innerText.includes('from 11')), 'fixed-width layout editor adds fields and shows their positions')
+  await shot('26-fixed-layout')
   // ---- phone layout ----
   await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true })
   await page.goto(BASE + '/messages', { waitUntil: 'networkidle0' })
@@ -299,7 +360,7 @@ try {
   check(await page.evaluate(() => location.pathname === '/monitoring' && !document.querySelector('.backdrop')), 'phone: choosing a page closes the drawer')
   await shot('17-phone-health')
   await page.setViewport({ width: 1500, height: 950 })
-  for (const p of ['/', '/channels', '/messages', '/schedules', '/alerts', '/assistant', '/import', '/users', '/audit', '/backup', '/partners', '/monitoring', '/configuration', '/settings']) {
+  for (const p of ['/', '/channels', '/messages', '/mappings', '/code-library', '/schedules', '/alerts', '/assistant', '/import', '/users', '/audit', '/backup', '/partners', '/monitoring', '/configuration', '/settings']) {
     await page.goto(BASE + p, { waitUntil: 'networkidle0' })
     await sleep(900)
     const text = await page.evaluate(() => document.body.innerText)

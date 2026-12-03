@@ -10,7 +10,7 @@ public sealed class FormatException2(string message) : Exception(message);
 
 public static class FormatIO
 {
-    public static readonly string[] Supported = ["x12", "json", "csv", "xml", "hl7", "xlsx", "edifact"];
+    public static readonly string[] Supported = ["x12", "edifact", "hl7", "cda", "ncpdp", "json", "xml", "csv", "fixed", "xlsx"];
 
     // ================= parse: text -> documents =================
 
@@ -43,6 +43,19 @@ public static class FormatIO
                     }
                 case "hl7":
                     return ParseHl7(text);
+                case "cda":
+                    {
+                        // HL7 v3 / CDA: XML in the urn:hl7-org:v3 namespace; the tree uses local names
+                        var doc = XDocument.Parse(text);
+                        return [new JsonObject { [doc.Root!.Name.LocalName] = XmlToJson(doc.Root) }];
+                    }
+                case "ncpdp":
+                    return [Ncpdp.Parse(text)];
+                case "fixed":
+                    {
+                        var rows = FixedWidth.Parse(text, o.FixedLayout);
+                        return o.EachRowIsDocument ? rows.Cast<JsonNode>().ToList() : [new JsonObject { ["rows"] = new JsonArray(rows.Select(r => (JsonNode?)r).ToArray()) }];
+                    }
                 case "edifact":
                     return Engine.Formats.Edifact.EdifactParser.Parse(text).SelectMany(ic => Engine.Formats.Edifact.EdifactParser.Documents(ic)).Cast<JsonNode>().ToList();
                 case "xlsx":
@@ -92,6 +105,25 @@ public static class FormatIO
                     }, schemas, nextControl);
                 }
             case "hl7": return string.Join("\r", docs.Select(WriteHl7));
+            case "cda":
+                {
+                    XNamespace v3 = "urn:hl7-org:v3";
+                    var src = docs[0] is JsonObject jo && jo.Count == 1 && jo.First().Value is JsonObject inner && jo.First().Key == "ClinicalDocument" ? inner : docs[0];
+                    var root = new XElement("ClinicalDocument");
+                    AddXml(root, src);
+                    // put every element in the HL7 v3 namespace, as CDA requires
+                    XNamespace xsi = "http://www.w3.org/2001/XMLSchema-instance";
+                    foreach (var e in root.DescendantsAndSelf())
+                    {
+                        e.Name = v3 + e.Name.LocalName;
+                        // CDA only uses "type" as xsi:type (for example <value xsi:type="PQ"/>); reading drops the prefix, writing restores it
+                        if (e.Attribute("type") is { } ta) { ta.Remove(); e.SetAttributeValue(xsi + "type", ta.Value); }
+                    }
+                    root.SetAttributeValue(XNamespace.Xmlns + "xsi", xsi.NamespaceName);
+                    return new XDocument(new XDeclaration("1.0", "utf-8", null), root).ToString();
+                }
+            case "ncpdp": return string.Concat(docs.OfType<JsonObject>().Select(Ncpdp.Write));
+            case "fixed": return FixedWidth.Write(docs, o.FixedLayout, o.RowsPath);
             case "edifact":
                 {
                     var n = (int)(DateTime.UtcNow.Ticks % 99_999_999) + 1;

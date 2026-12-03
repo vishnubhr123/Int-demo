@@ -333,15 +333,18 @@ Server settings such as the environment name, auto logout, login notice and SMTP
 
 ---
 
-## 4. Not yet built
+## 4. Recently added
 
-- JMS connectors.
-- Document Writer (PDF/RTF).
-- HL7 v3 and CDA.
-- NCPDP.
-- Oracle and MySQL connectors.
-- Image and DICOM viewers.
-- Data pruning settings per channel.
-- LDAP.
+- JMS Listener and Sender (ActiveMQ, Artemis, Amazon MQ over OpenWire).
+- Document Writer: PDF or RTF files from a text template.
+- Formats: HL7 v3 / CDA, NCPDP D.0, fixed-width text (field layout editor in the Mapping Studio).
+- Databases: MySQL/MariaDB and Oracle, next to PostgreSQL and SQL Server.
+- Message viewer for pictures, PDF and DICOM (tags and a picture of the first frame).
+- Data pruning per channel (Retries & pruning tab): days to keep messages, days to keep content, archive on/off.
+- LDAP / Active Directory sign-in, configured with the `Ldap__*` settings (host, bind account, base DN, user filter, group to role).
+- Test connection for every connector type, including listeners (port check) and folders.
+- More mapping steps: date math, today, number format, if contains/matches/empty, short value lists, length and required checks, HL7/X12 escaping, Base64.
+
+Not yet built: per-user background colour, DICOM query/retrieve, pictures of compressed DICOM images.
 
 Not yet run against real AWS (EKS, Aurora, EFS, S3, Bedrock) or against real partner systems. See `STATUS.md` for the full list.

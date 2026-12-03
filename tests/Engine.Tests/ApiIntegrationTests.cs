@@ -61,6 +61,10 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
         Set("Sso__Enabled", "true"); Set("Sso__Authority", Idp.Authority); Set("Sso__ClientId", Idp.ClientId); Set("Sso__ClientSecret", Idp.ClientSecret);
         Set("Sso__AutoProvision", "true"); Set("Sso__AllowedDomains__0", "acme-sso.test"); Set("Sso__TenantSlug", "sso-co");
         Set("Sso__GroupRoles__nexbridge-admins", "TenantAdmin");
+        // directory sign-in against the OpenLDAP container of infra/local
+        Set("Ldap__Enabled", "true"); Set("Ldap__Host", "localhost"); Set("Ldap__Port", "389");
+        Set("Ldap__BindDn", "cn=admin,dc=example,dc=org"); Set("Ldap__BindPassword", "admin_dev"); Set("Ldap__BaseDn", "dc=example,dc=org");
+        Set("Ldap__AutoProvision", "true"); Set("Ldap__TenantSlug", "ldap-co"); Set("Ldap__GroupRoles__nexbridge-editors", "Editor"); Set("Ldap__TimeoutSeconds", "5");
         _ = Server; // boot
     }
 

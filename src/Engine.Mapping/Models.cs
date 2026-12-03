@@ -28,6 +28,8 @@ public sealed class FormatOptions
     public string Version { get; set; } = "00401";
     public string GroupVersion { get; set; } = "004010";
     public bool NewLines { get; set; }
+    /// <summary>Fixed-width records: "name:length" pairs separated by commas, for example "sku:10,qty:5,price:9".</summary>
+    public string FixedLayout { get; set; } = "";
 }
 
 public sealed class Condition
@@ -106,11 +108,13 @@ public sealed class MappingDef
     public List<string> Validate()
     {
         var errors = new List<string>();
-        string[] formats = ["x12", "json", "csv", "xml", "hl7", "xlsx", "edifact"];
+        string[] formats = FormatIO.Supported;
         if (!formats.Contains(SourceFormat)) errors.Add($"Unknown source format '{SourceFormat}'.");
         if (!formats.Contains(TargetFormat)) errors.Add($"Unknown target format '{TargetFormat}'.");
         if (TargetFormat == "xlsx") errors.Add("Excel can only be used as the incoming format. Choose CSV for the output; it opens in Excel.");
         if (TargetFormat == "x12" && string.IsNullOrWhiteSpace(Target.SetId)) errors.Add("An X12 target needs a transaction set (for example 810).");
+        if (SourceFormat == "fixed" && string.IsNullOrWhiteSpace(Source.FixedLayout)) errors.Add("A fixed-width source needs its field layout, for example sku:10,qty:5.");
+        if (TargetFormat == "fixed" && string.IsNullOrWhiteSpace(Target.FixedLayout)) errors.Add("A fixed-width target needs its field layout, for example sku:10,qty:5.");
         foreach (var r in AllRules())
         {
             if (string.IsNullOrWhiteSpace(r.Target)) errors.Add("A rule has no target field.");

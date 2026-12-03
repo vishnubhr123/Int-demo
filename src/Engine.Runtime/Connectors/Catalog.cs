@@ -68,10 +68,10 @@ public static class ConnectorCatalog
             new("key", "Message key (destination)", "text", false, "{{messageId}}"),
             new("username", "SASL username", "text"), new("password", "SASL password", "password")
         ]),
-        new("db", "Database", "both", "Poll rows with a query or run a statement per message. PostgreSQL and Microsoft SQL Server.",
+        new("db", "Database", "both", "Poll rows with a query or run a statement per message. PostgreSQL, Microsoft SQL Server, MySQL/MariaDB and Oracle.",
         [
-            new("dbType", "Database product", "select", false, "postgres", null, ["postgres", "sqlserver"]),
-            new("connectionString", "Connection string", "password", true, null, "PostgreSQL: Host=..;Database=..;Username=..;Password=..   SQL Server: Server=..;Database=..;User Id=..;Password=..;Encrypt=True"),
+            new("dbType", "Database product", "select", false, "postgres", null, ["postgres", "sqlserver", "mysql", "oracle"]),
+            new("connectionString", "Connection string", "password", true, null, "PostgreSQL: Host=..;Database=..;Username=..;Password=..   SQL Server: Server=..;Database=..;User Id=..;Password=..;Encrypt=True   MySQL: Server=..;Port=3306;Database=..;User ID=..;Password=..   Oracle: User Id=..;Password=..;Data Source=host:1521/SERVICE"),
             new("query", "Query (source)", "textarea", false, null, "SELECT id, ... FROM table WHERE processed = false"),
             new("updateStatement", "After-read statement (source)", "textarea", false, null, "UPDATE table SET processed = true WHERE id = @id"),
             new("statement", "Statement (destination)", "textarea", false, null, "INSERT INTO t(payload) VALUES (@msg). Also @messageId, @channel, @map_<key>, @source_<key>"),
@@ -135,6 +135,27 @@ public static class ConnectorCatalog
             [new("apiKey", "API key", "password", true), new("operation", "Operation name", "text", false, "acceptMessage", "The method callers invoke."), new("passEnvelope", "Pass the whole envelope", "bool", false, "false", "Off: the message is the content of the SOAP Body.")]),
         new("script", "Script (JavaScript Reader)", "source", "Runs a script on a schedule. Each value the script returns becomes a message (for example rows read with DatabaseConnectionFactory).",
             [new("pollSeconds", "Run every (seconds)", "number", false, "60"), new("cron", "Or run at these times (schedule)", "text", false, null, "Five fields, for example 0 6 * * 1-5"), new("timezone", "Time zone", "text", false, "UTC")]),
+        new("jms", "JMS (ActiveMQ / Amazon MQ)", "both", "Reads from or sends to a JMS queue or topic over OpenWire (ActiveMQ Classic, Artemis, Amazon MQ). Source messages are acknowledged after they are stored.",
+        [
+            new("brokerUri", "Broker address *", "text", true, "tcp://localhost:61616", "tcp://host:61616, ssl://host:61617 or failover:(tcp://a:61616,tcp://b:61616)"),
+            new("username", "Username", "text"), new("password", "Password", "password"),
+            new("destinationType", "Queue or topic", "select", false, "queue", null, ["queue", "topic"]),
+            new("destinationName", "Queue / topic name *", "text", true),
+            new("selector", "Message selector (source)", "text", false, null, "JMS selector, for example type = 'ORDER'"),
+            new("subscriptionName", "Durable subscription name (source, topics)", "text", false, null, "Set it so topic messages are kept while the channel is stopped."),
+            new("clientId", "Client id", "text", false, null, "Needed for durable topic subscriptions."),
+            new("properties", "Message properties (destination)", "textarea", false, null, "One per line: name=value. Tokens allowed, for example channel={{channel}}")
+        ]),
+        new("document", "Document Writer (PDF / RTF)", "destination", "Writes the message as a PDF or RTF document into a folder of your tenant.",
+        [
+            new("directory", "Folder *", "text", true, "documents", "Relative to your tenant folder."),
+            new("documentType", "Document type", "select", false, "pdf", null, ["pdf", "rtf"]),
+            new("fileName", "File name", "text", false, "{{messageId}}.pdf", "Tokens: {{messageId}} {{timestamp}} {{date}} {{source.filename}} {{map.key}}"),
+            new("title", "Title", "text", false, null, "Printed in bold at the top. Tokens allowed."),
+            new("template", "Template", "textarea", false, null, "Text of the document. {{content}} inserts the message; other tokens allowed. Empty = the message itself."),
+            new("pageSize", "Page size (PDF)", "select", false, "A4", null, ["A4", "letter"]),
+            new("fontSize", "Font size (PDF)", "number", false, "10")
+        ]),
         new("channel", "Channel Reader", "source", "Receives messages that other channels send to this one (by name, or with router.routeMessage).", []),
         new("script", "Script only", "destination", "Delivers nothing. The destination script does the work, for example routing to other channels.", []),
         new("channel", "Another channel", "destination", "Hands the message to another deployed channel of your tenant.",

@@ -35,7 +35,7 @@ All nine phases have working code. Honest limits are listed at the end.
 - HL7 helper (Hl7.parse) and E4X conversion, Mirth code-template import, SSO (OIDC, fake IdP test), per-channel access lists, SQL Server and SOAP connectors, FHIR destination, EDIFACT with CONTRL, message archive before pruning, mapping template gallery with sum functions.
 
 ## Still not built
-- CDA, NCPDP, Oracle/MySQL, JMS, PDF writer, JavaScript Reader/Writer, S3 offload of large payloads, SSO state shared across nodes, live AWS tests (S3, Bedrock), Terraform, applying the Kubernetes manifest.
+- (CDA, NCPDP, Oracle/MySQL, JMS, PDF writer and LDAP were built later, see below.) S3 offload of large payloads, SSO state shared across nodes, live AWS tests (S3, Bedrock), Terraform, applying the Kubernetes manifest.
 
 ## Added after that
 - Tenant backup and restore (Backup page, admin only).
@@ -76,3 +76,14 @@ All nine phases have working code. Honest limits are listed at the end.
 ## Mirth administrator screens
 - Dashboard like Mirth (statistics, Rev Δ, connection status, send message, pause, clear statistics, remove all messages, redeploy all, connection/server log and global maps panel), channel groups and tags, global scripts, server settings (environment bar, auto logout, login consent, SMTP and test e-mail), user details, SOAP Web Service Listener, destination set filter. See the table at the end of `docs/MIRTH_PARITY.md`.
 - Fixed: tests could fail at sign-in when the shell had Db__AutoMigrate=false; the test fixture now always migrates its own database.
+
+## Added: remaining Mirth items (tested)
+- JMS Listener and Sender (ActiveMQ OpenWire). Document Writer (PDF/RTF). MySQL/MariaDB and Oracle databases. CDA, NCPDP D.0 and fixed-width formats.
+- LDAP / Active Directory sign-in (`Ldap__*` settings; falls back to the directory when the local password does not match; platform admins never sign in through LDAP).
+- Per-channel data pruning: days to keep messages (or forever), days to keep content, archive on/off.
+- Message viewer for pictures, PDF and DICOM (tags and a picture of uncompressed images; compressed DICOM shows tags only).
+- Test connection for every connector type: listeners check their port, folders are checked inside the tenant area, JMS opens the queue, databases run a query.
+- 21 more mapping steps (date math, today, number format, divide, if contains/matches/empty, short value lists, length and required checks, HL7/X12 escaping, Base64).
+- Grid filter row: search boxes, drop-downs, number boxes accepting >10 or <5, date choices (today, last 7 days); no funnel icons. Collapsed side bar: the avatar opens the account menu.
+- Tests: 157 automated (140 + 17), 72 browser checks. Services used: ActiveMQ 5.18.6, MariaDB 11.4 (port 3307), OpenLDAP 1.5.0, Oracle Free 23 (`--profile oracle`).
+- Limits: MySQL tested on MariaDB, not on MySQL 8 (that image does not start on this machine). PDF output is plain text (no HTML, tables or images). JMS needs an OpenWire broker (not IBM MQ or AMQP-only brokers).

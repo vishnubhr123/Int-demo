@@ -119,6 +119,12 @@ public sealed class ChannelConfig
     public ScriptConfig? Postprocessor { get; set; }
     public int MaxRetries { get; set; } = 5;
     public int RetryBackoffSeconds { get; set; } = 5;
+    /// <summary>Data pruning: days to keep this channel's messages. null = the server setting (Engine:RetentionDays), 0 = never remove.</summary>
+    public int? RetentionDays { get; set; }
+    /// <summary>Days to keep message content (bodies). After that only the status and delivery history remain. null or 0 = keep content as long as the message.</summary>
+    public int? ContentRetentionDays { get; set; }
+    /// <summary>Archive messages before removing them. null = the server setting (Engine:ArchiveBeforePrune).</summary>
+    public bool? ArchiveBeforePrune { get; set; }
 
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -135,6 +141,9 @@ public sealed class ChannelConfig
         if (string.IsNullOrWhiteSpace(Source.Type)) errors.Add("Source connector type is required.");
         if (Source.Type == "script" && string.IsNullOrWhiteSpace(SourceScript?.Code)) errors.Add("A script source needs a script that returns the messages.");
         if (Destinations.Count == 0) errors.Add("At least one destination is required.");
+        if (RetentionDays is < 0 or > 3650) errors.Add("Keep messages for 0 (forever) to 3650 days.");
+        if (ContentRetentionDays is < 0 or > 3650) errors.Add("Keep message content for 0 to 3650 days.");
+        if (ContentRetentionDays > 0 && RetentionDays > 0 && ContentRetentionDays > RetentionDays) errors.Add("Message content cannot be kept longer than the message itself.");
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var d in Destinations)
         {

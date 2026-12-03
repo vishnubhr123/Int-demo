@@ -27,14 +27,21 @@ public static class AuthAndAdminEndpoints
     {
         var auth = app.MapGroup("/api/auth");
 
-        auth.MapPost("/login", async (LoginRequest req, UserRepo users, TenantRepo tenants, AuditRepo audit, TokenService tokens, HttpContext http) =>
+        auth.MapPost("/login", async (LoginRequest req, UserRepo users, TenantRepo tenants, AuditRepo audit, TokenService tokens, LdapService ldap, HttpContext http, CancellationToken ct) =>
         {
             var invalid = Results.Json(new { error = "Invalid credentials, or the account is locked or disabled." }, statusCode: 401);
             if (string.IsNullOrWhiteSpace(req.Email) || string.IsNullOrEmpty(req.Password)) return invalid;
             var user = await users.FindByEmailAsync(req.Email.Trim());
-            if (user is null) { PasswordHasher.Verify(req.Password, DummyHash); return invalid; }
-            var locked = user.LockedUntil is { } l && l > DateTime.UtcNow;
-            var ok = PasswordHasher.Verify(req.Password, user.PasswordHash);
+            var locked = user?.LockedUntil is { } l && l > DateTime.UtcNow;
+            var ok = user is not null ? PasswordHasher.Verify(req.Password, user.PasswordHash) : PasswordHasher.Verify(req.Password, DummyHash);
+            var via = "password";
+            // the company directory is asked when the local password does not match (or there is no local account yet)
+            if (!ok && !locked && ldap.Enabled && user?.Role != Roles.SuperAdmin)
+            {
+                var r = await ldap.SignInAsync(req.Email, req.Password, http.Ip(), ct);
+                if (r.User is not null) { user = r.User; ok = true; via = "ldap"; locked = user.LockedUntil is { } l2 && l2 > DateTime.UtcNow; }
+            }
+            if (user is null) return invalid;
             if (!ok)
             {
                 await users.RegisterFailureAsync(user.Id, MaxFailedAttempts, LockFor);
@@ -44,7 +51,7 @@ public static class AuthAndAdminEndpoints
             var tenant = await tenants.GetAsync(user.TenantId);
             if (locked || !user.Enabled || tenant is null || !tenant.Enabled) return invalid;
             await users.RegisterSuccessAsync(user.Id);
-            await audit.WriteAsync(user.TenantId, user.Id, user.Email, "login.success", "user", user.Id.ToString(), null, http.Ip());
+            await audit.WriteAsync(user.TenantId, user.Id, user.Email, via == "ldap" ? "login.ldap" : "login.success", "user", user.Id.ToString(), null, http.Ip());
             var (token, expires) = tokens.Create(user, tenant);
             return Results.Ok(new { token, expiresAt = expires, user = ToMe(user, tenant) });
         }).AllowAnonymous().RequireRateLimiting("login");

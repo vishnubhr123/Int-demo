@@ -125,11 +125,12 @@ function Shell() {
           {can('Super') && <Item to="/tenants" icon="tenants" label="Tenants" />}
         </nav>
         <div className="who">
-          <div className="avatar" title={me?.email}>{initials}</div>
+          <button className="avatar" title={`${me?.email ?? ''} · account menu`} onClick={() => setMenu(m => !m)} aria-label="Account menu" aria-expanded={menu}>{initials}</button>
           <div className="who-text"><strong>{me?.displayName || me?.email}</strong><span>{me?.role} · {me?.tenantName}</span></div>
-          <button className="gear" onClick={() => setMenu(m => !m)} aria-label="Account menu"><Icon name="gear" size={20} /></button>
+          <button className="gear" onClick={() => setMenu(m => !m)} aria-label="Account settings" aria-expanded={menu}><Icon name="gear" size={20} /></button>
           {menu && (
             <div className="usermenu" onMouseLeave={() => setMenu(false)}>
+              <div className="um-head"><strong>{me?.displayName || me?.email}</strong><span>{me?.role} · {me?.tenantName}</span></div>
               <TenantSwitcher />
               <button onClick={() => { setMenu(false); setPw(true) }}><Icon name="key" size={16} /> Change password</button>
               <button onClick={() => { session.token = null; logout() }}><Icon name="logout" size={16} /> Sign out</button>

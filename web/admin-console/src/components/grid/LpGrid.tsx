@@ -46,6 +46,8 @@ interface Props<T> {
 /** Shared by every grid. Kept outside the component: a new object on each render makes AG Grid rebuild its columns. */
 const DEFAULT_COL: ColDef = {
   resizable: true, sortable: true, suppressHeaderMenuButton: false, minWidth: 90,
+  // filters live in the row under the header, so the header itself stays clean (no funnel icon per column)
+  suppressHeaderFilterButton: true,
   // long text is cut off in the cell, so show all of it on hover
   tooltipValueGetter: x => {
     const s = typeof x.valueFormatted === 'string' ? x.valueFormatted : typeof x.value === 'string' ? x.value : ''
@@ -80,7 +82,8 @@ export function LpGrid<T>(p: Props<T>) {
 
   const columnDefs = useMemo(() => {
     const show = p.showFilters ?? true
-    const defs: ColDef<T>[] = p.columns.map(c => ({ ...c, floatingFilter: show && !!c.filter }))
+    // every filter is complete in the row under the header (search box, drop-down, number with > or <), so no funnel buttons
+    const defs: ColDef<T>[] = p.columns.map(c => ({ ...c, floatingFilter: show && !!c.filter, suppressFloatingFilterButton: true }))
     if (hasActions) defs.push(actionsCol<T>())
     return defs
   }, [p.columns, p.showFilters, hasActions])

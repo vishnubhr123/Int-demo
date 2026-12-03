@@ -17,7 +17,9 @@ public static class Steps
     {
         "trim", "upper", "lower", "title", "substring", "replace", "regexReplace", "regexExtract", "padLeft", "padRight", "prefix", "suffix",
         "split", "dateFormat", "implied", "toNumber", "multiply", "add", "round", "lookup", "ifEquals", "default", "digitsOnly", "toBool",
-        "removeSpaces", "truncate", "collapseSpaces", "negate", "abs"
+        "removeSpaces", "truncate", "collapseSpaces", "negate", "abs",
+        "divide", "floor", "ceiling", "formatNumber", "addDays", "today", "ifContains", "ifMatches", "ifEmpty", "mapValues",
+        "checkLength", "required", "textBefore", "textAfter", "hl7Escape", "x12Clean", "base64Encode", "base64Decode", "removeLeadingZeros"
     };
 
     public static readonly (string Op, string Label, string Help, string[] Args)[] Catalog =
@@ -43,6 +45,23 @@ public static class Steps
         ("ifEquals", "If value equals", "When the value equals X give Y, otherwise Z (blank keeps the value).", ["value", "then", "else"]),
         ("default", "Use default when empty", "", ["value"]),
         ("toBool", "Convert to true/false", "", []),
+        ("divide", "Divide by", "", ["by"]),
+        ("floor", "Round down", "", []), ("ceiling", "Round up", "", []),
+        ("formatNumber", "Format number", "Pattern such as 0.00, #,##0.00 or 000000.", ["format"]),
+        ("removeLeadingZeros", "Remove leading zeros", "00042 becomes 42.", []),
+        ("addDays", "Add days to a date", "Negative to go back. 'to' is the output format (default: same as the input).", ["days", "to"]),
+        ("today", "Today's date", "Ignores the value. Format, for example yyyyMMdd. Add days with 'days'.", ["format", "days"]),
+        ("ifContains", "If value contains", "When the value contains X give Y, otherwise Z (blank keeps the value).", ["text", "then", "else"]),
+        ("ifMatches", "If value matches a pattern", "Regular expression. Otherwise Z (blank keeps the value).", ["pattern", "then", "else"]),
+        ("ifEmpty", "If value is empty", "Then Y, otherwise Z (blank keeps the value).", ["then", "else"]),
+        ("mapValues", "Translate with a short list", "Pairs such as A=Active;I=Inactive. Unlisted values use 'default' (blank keeps the value).", ["pairs", "default"]),
+        ("checkLength", "Check the length", "Stops the message with an error when the text is shorter than min or longer than max.", ["min", "max"]),
+        ("required", "Required", "Stops the message with an error when the value is empty.", ["message"]),
+        ("textBefore", "Text before", "The part before the first occurrence of the text.", ["text"]),
+        ("textAfter", "Text after", "The part after the first occurrence of the text.", ["text"]),
+        ("hl7Escape", "Escape for HL7", @"| ^ ~ \ & become \F\ \S\ \R\ \E\ \T\.", []),
+        ("x12Clean", "Remove X12 delimiters", "Removes * ~ ^ : > and line breaks so the value cannot break the EDI file.", []),
+        ("base64Encode", "Encode as Base64", "", []), ("base64Decode", "Decode Base64", "", []),
     ];
 
     /// <summary>Returns a string, decimal, bool, or null.</summary>
@@ -119,8 +138,61 @@ public static class Steps
             case "default": return str.Length == 0 ? s.Arg("value") : str;
             case "toBool":
                 return str.Trim().ToLowerInvariant() switch { "true" or "1" or "y" or "yes" or "t" => true, "false" or "0" or "n" or "no" or "f" or "" => false, _ => str };
+            case "divide": { var by = Dec("by", 1); return TryNum(out var d1) && by != 0 ? d1 / by : str; }
+            case "floor": return TryNum(out var f1) ? Math.Floor(f1) : str;
+            case "ceiling": return TryNum(out var c1) ? Math.Ceiling(c1) : str;
+            case "formatNumber": return TryNum(out var fn) ? fn.ToString(s.Arg("format", "0.00"), CultureInfo.InvariantCulture) : str;
+            case "removeLeadingZeros": { var z = str.TrimStart('0'); return z.Length == 0 && str.Length > 0 ? "0" : z; }
+            case "addDays":
+                {
+                    if (str.Trim().Length == 0 || !TryDate(str.Trim(), s.Arg("from"), out var dt, out var fmt)) return str;
+                    return dt.AddDays(I("days", 0)).ToString(s.Arg("to", fmt), CultureInfo.InvariantCulture);
+                }
+            case "today": return ctx.Now.AddDays(I("days", 0)).ToString(s.Arg("format", "yyyyMMdd"), CultureInfo.InvariantCulture);
+            case "ifContains":
+                if (s.Arg("text").Length > 0 && str.Contains(s.Arg("text"), StringComparison.OrdinalIgnoreCase)) return s.Arg("then");
+                return s.Arg("else").Length > 0 ? s.Arg("else") : str;
+            case "ifMatches":
+                if (Regex.IsMatch(str, s.Arg("pattern"), RegexOptions.None, TimeSpan.FromSeconds(1))) return s.Arg("then");
+                return s.Arg("else").Length > 0 ? s.Arg("else") : str;
+            case "ifEmpty":
+                if (str.Trim().Length == 0) return s.Arg("then");
+                return s.Arg("else").Length > 0 ? s.Arg("else") : str;
+            case "mapValues":
+                foreach (var pair in s.Arg("pairs").Split(';', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var i = pair.IndexOf('=');
+                    if (i > 0 && string.Equals(pair[..i].Trim(), str.Trim(), StringComparison.OrdinalIgnoreCase)) return pair[(i + 1)..].Trim();
+                }
+                return s.Arg("default").Length > 0 ? s.Arg("default") : str;
+            case "checkLength":
+                {
+                    var min = I("min", 0); var max = I("max", int.MaxValue);
+                    if (str.Length < min || str.Length > max)
+                        throw new FormatException2($"The value \"{(str.Length > 40 ? str[..40] + "…" : str)}\" has {str.Length} characters; it must have {(max == int.MaxValue ? $"at least {min}" : $"{min} to {max}")}.");
+                    return str;
+                }
+            case "required":
+                if (str.Trim().Length == 0) throw new FormatException2(s.Arg("message") is { Length: > 0 } msg ? msg : "A required value is empty.");
+                return str;
+            case "textBefore": { var i = s.Arg("text").Length == 0 ? -1 : str.IndexOf(s.Arg("text"), StringComparison.Ordinal); return i < 0 ? str : str[..i]; }
+            case "textAfter": { var i = s.Arg("text").Length == 0 ? -1 : str.IndexOf(s.Arg("text"), StringComparison.Ordinal); return i < 0 ? "" : str[(i + s.Arg("text").Length)..]; }
+            case "hl7Escape":
+                return str.Replace("\\", "\\E\\").Replace("|", "\\F\\").Replace("^", "\\S\\").Replace("~", "\\R\\").Replace("&", "\\T\\");
+            case "x12Clean": return Regex.Replace(str, @"[*~^:>\r\n]", "");
+            case "base64Encode": return Convert.ToBase64String(Encoding.UTF8.GetBytes(str));
+            case "base64Decode":
+                try { return Encoding.UTF8.GetString(Convert.FromBase64String(str.Trim())); } catch (FormatException) { return str; }
             default: throw new InvalidOperationException($"Unknown step '{s.Op}'.");
         }
+    }
+
+    private static readonly string[] DateFormats = ["yyyyMMdd", "yyMMdd", "yyyyMMddHHmm", "yyyyMMddHHmmss", "yyyy-MM-dd", "yyyy-MM-ddTHH:mm:ss", "yyyy-MM-ddTHH:mm:ssZ", "MM/dd/yyyy", "M/d/yyyy", "dd.MM.yyyy"];
+    private static bool TryDate(string text, string from, out DateTime dt, out string format)
+    {
+        foreach (var f in from.Length > 0 ? [from] : DateFormats)
+            if (DateTime.TryParseExact(text, f, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out dt)) { format = f; return true; }
+        dt = default; format = ""; return false;
     }
 
     public static string Describe(Step s) => s.Op switch
@@ -146,6 +218,19 @@ public static class Steps
         "ifEquals" => $"if it equals \"{s.Arg("value")}\" use \"{s.Arg("then")}\"{(s.Arg("else").Length > 0 ? $", otherwise \"{s.Arg("else")}\"" : "")}",
         "default" => $"use \"{s.Arg("value")}\" when it is empty",
         "toBool" => "convert it to true/false",
+        "divide" => $"divide by {s.Arg("by")}", "floor" => "round down", "ceiling" => "round up",
+        "formatNumber" => $"format the number as {s.Arg("format", "0.00")}", "removeLeadingZeros" => "remove leading zeros",
+        "addDays" => $"add {s.Arg("days", "0")} days to the date",
+        "today" => $"use today's date ({s.Arg("format", "yyyyMMdd")}){(s.Arg("days").Length > 0 ? $" plus {s.Arg("days")} days" : "")}",
+        "ifContains" => $"if it contains \"{s.Arg("text")}\" use \"{s.Arg("then")}\"{(s.Arg("else").Length > 0 ? $", otherwise \"{s.Arg("else")}\"" : "")}",
+        "ifMatches" => $"if it matches /{s.Arg("pattern")}/ use \"{s.Arg("then")}\"{(s.Arg("else").Length > 0 ? $", otherwise \"{s.Arg("else")}\"" : "")}",
+        "ifEmpty" => $"if it is empty use \"{s.Arg("then")}\"{(s.Arg("else").Length > 0 ? $", otherwise \"{s.Arg("else")}\"" : "")}",
+        "mapValues" => $"translate {s.Arg("pairs")}",
+        "checkLength" => $"stop unless it has {s.Arg("min", "0")} to {s.Arg("max", "any")} characters",
+        "required" => "stop when it is empty",
+        "textBefore" => $"take the text before \"{s.Arg("text")}\"", "textAfter" => $"take the text after \"{s.Arg("text")}\"",
+        "hl7Escape" => "escape HL7 delimiters", "x12Clean" => "remove X12 delimiters",
+        "base64Encode" => "encode as Base64", "base64Decode" => "decode Base64",
         _ => s.Op
     };
 }

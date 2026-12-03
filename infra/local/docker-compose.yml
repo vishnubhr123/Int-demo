@@ -22,5 +22,25 @@ services:
     image: atmoz/sftp
     command: partner1:partner1pw:1001:100:upload
     ports: ["2222:22"]
+  # JMS broker for the JMS connectors (OpenWire on 61616, web console on 8161, admin/admin)
+  activemq:
+    image: apache/activemq-classic:5.18.6
+    ports: ["61616:61616", "8161:8161"]
+  # MySQL-compatible server (MariaDB) for the MySQL database connector
+  mysql:
+    image: mariadb:11.4
+    environment: { MARIADB_ROOT_PASSWORD: root_dev, MARIADB_DATABASE: supply, MARIADB_USER: nexbridge, MARIADB_PASSWORD: nexbridge_dev }
+    ports: ["3307:3306"]   # 3307 on the host, in case a local MySQL already uses 3306
+  # LDAP directory for LDAP sign-in (admin: cn=admin,dc=example,dc=org / admin_dev)
+  ldap:
+    image: osixia/openldap:1.5.0
+    environment: { LDAP_ORGANISATION: Example, LDAP_DOMAIN: example.org, LDAP_ADMIN_PASSWORD: admin_dev }
+    ports: ["389:389"]
+  # Oracle for the Oracle database connector (large image; start it with: docker compose --profile oracle up -d oracle)
+  oracle:
+    image: gvenzl/oracle-free:23-slim-faststart
+    profiles: ["oracle"]
+    environment: { ORACLE_PASSWORD: oracle_dev, APP_USER: nexbridge, APP_USER_PASSWORD: nexbridge_dev }
+    ports: ["1521:1521"]
 volumes:
   pgdata:

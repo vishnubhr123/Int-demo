@@ -18,8 +18,15 @@ public sealed class MessageArchiver(ArchiveRepo repo, EngineOptions options, ILo
 
     public async Task<int> RunAsync(Guid? tenantId = null, CancellationToken ct = default)
     {
-        if (!options.ArchiveBeforePrune) return await repo.ArchiveAndPruneAsync(options.RetentionDays, (_, _) => Task.CompletedTask, tenantId, 500, ct);
-        return await repo.ArchiveAndPruneAsync(options.RetentionDays, WriteBatchAsync, tenantId, 500, ct);
+        // each channel may override the server setting for archiving
+        var removed = await repo.ArchiveAndPruneAsync(options.RetentionDays, (batch, token) =>
+        {
+            var keep = batch.Where(m => m.ArchiveFlag ?? options.ArchiveBeforePrune).ToList();
+            return keep.Count == 0 ? Task.CompletedTask : WriteBatchAsync(keep, token);
+        }, tenantId, 500, ct);
+        var emptied = await repo.PruneContentAsync(tenantId, ct);
+        if (emptied > 0) log.LogInformation("Removed the content of {Count} message(s) past their channel's content retention", emptied);
+        return removed;
     }
 
     private async Task WriteBatchAsync(IReadOnlyList<ArchivedMessage> batch, CancellationToken ct)

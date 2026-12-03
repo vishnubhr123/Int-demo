@@ -188,6 +188,17 @@ public static class EngineEndpoints
             });
         });
 
+        // binary content (DICOM, images, PDF kept as Base64): what it is, DICOM tags and a picture of the image
+        mg.MapGet("/{id:guid}/view", async (Guid id, string? part, HttpContext http, MessageRepo repo, ChannelAccessRepo access) =>
+        {
+            var tid = http.TenantId();
+            var (m, content, _) = await repo.GetAsync(tid, id);
+            if (m is null || !(await access.DeniedAsync(http)).CanView(m.ChannelId)) return Results.NotFound();
+            var key = part is "transformed" or "ack" ? part : "raw";
+            var view = Engine.Runtime.Connectors.AttachmentViewer.Inspect(content.GetValueOrDefault(key));
+            return view is null ? Results.Ok(new { kind = "text" }) : Results.Ok(view);
+        });
+
         mg.MapPost("/{id:guid}/reprocess", async (Guid id, HttpContext http, MessageRepo repo, EngineManager engine, AuditRepo audit, ChannelAccessRepo access, CancellationToken ct) =>
         {
             var tid = http.TenantId();

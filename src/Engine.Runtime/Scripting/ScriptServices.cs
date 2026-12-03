@@ -39,14 +39,12 @@ public sealed class ScriptDbConnection(DbConnection conn, CancellationToken ct)
 {
     private DbCommand Command(string sql, object?[]? args)
     {
-        var cmd = conn.CreateCommand();
-        cmd.CommandText = sql;
-        cmd.CommandTimeout = 30;
+        var cmd = Db.Command(conn, sql, 30);
         if (args is { Length: > 0 })
         {
             // Mirth passes values for "?" placeholders as a list; turn them into numbered parameters
             var i = 0;
-            cmd.CommandText = Regex.Replace(sql, @"\?", _ => "@p" + (i++));
+            cmd.CommandText = Regex.Replace(cmd.CommandText, @"\?", _ => (conn is Oracle.ManagedDataAccess.Client.OracleConnection ? ":p" : "@p") + (i++));
             for (var k = 0; k < args.Length; k++)
             {
                 var p = cmd.CreateParameter(); p.ParameterName = "p" + k; p.Value = args[k] ?? DBNull.Value; cmd.Parameters.Add(p);

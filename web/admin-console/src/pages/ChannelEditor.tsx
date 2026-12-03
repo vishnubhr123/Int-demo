@@ -25,15 +25,14 @@ const FILTER_SNIPPETS: Record<string, string> = {
 }
 
 const DATA_TYPES: [string, string][] = [['raw', 'Text (raw)'], ['XML', 'XML'], ['HL7V2', 'HL7 v2'], ['EDI/X12', 'X12 EDI'], ['JSON', 'JSON'], ['DELIMITED', 'Delimited (CSV)']]
-const NO_TEST = new Set(['file', 'channel', 'script'])
+const NO_TEST = new Set(['channel', 'script'])
 interface TestResult { ok: boolean; message: string; milliseconds: number; steps: string[] }
 
 /** Tries the connection with the settings on screen. Saved passwords are filled in on the server. */
 function TestConnection({ value, role, channelId, name }: { value: Connector; role: 'source' | 'destination'; channelId?: string; name?: string }) {
   const [busy, setBusy] = useState(false)
   const [res, setRes] = useState<TestResult | null>(null)
-  const listener = role === 'source' && ['http', 'mllp', 'dicom', 'soap'].includes(value.type)
-  if (NO_TEST.has(value.type) || listener) return null
+  if (NO_TEST.has(value.type)) return null
   async function run() {
     setBusy(true); setRes(null)
     try { setRes(await api<TestResult>('/api/connectors/test', { body: { type: value.type, settings: value.settings, channelId, name, role } })) }
@@ -56,7 +55,7 @@ function TestConnection({ value, role, channelId, name }: { value: Connector; ro
 
 function ConnectorForm({ defs, role, value, onChange, channelId, name }: { defs: ConnectorDef[]; role: 'source' | 'destination'; value: Connector; onChange: (c: Connector) => void; channelId?: string; name?: string }) {
   const list = defs.filter(d => d.role === 'both' || d.role === role)
-  const def = defs.find(d => d.type === value.type)
+  const def = list.find(d => d.type === value.type) ?? defs.find(d => d.type === value.type)
   return (
     <div className="stack">
       <TestConnection value={value} role={role} channelId={channelId} name={name} />
@@ -273,7 +272,7 @@ export function ChannelEditor() {
   if (!loaded || !catalog.data) return error ? <div className="error">{error}</div> : <p className="muted">Loading…</p>
   const defs = catalog.data
   const canCs = me?.role === 'SuperAdmin'
-  const tabs: [Tab, string][] = [['general', 'General'], ['source', 'Source'], ['steps', 'Filter & transform'], ['destinations', 'Destinations'], ['lifecycle', 'Start, stop & after'], ['reliability', 'Retries'], ...(can('Admin') && !isNew ? [['access', 'Access'] as [Tab, string]] : [])]
+  const tabs: [Tab, string][] = [['general', 'General'], ['source', 'Source'], ['steps', 'Filter & transform'], ['destinations', 'Destinations'], ['lifecycle', 'Start, stop & after'], ['reliability', 'Retries & pruning'], ...(can('Admin') && !isNew ? [['access', 'Access'] as [Tab, string]] : [])]
 
   return (
     <>
@@ -369,6 +368,26 @@ export function ChannelEditor() {
             <p className="muted">If a destination is down, the message is kept and sent again, waiting longer each time (up to 15 minutes).</p>
             <Field label="Maximum retries"><input type="number" min={0} max={100} value={config.maxRetries} onChange={e => edit(c => ({ ...c, maxRetries: Number(e.target.value) }))} /></Field>
             <Field label="First wait (seconds)"><input type="number" min={1} max={3600} value={config.retryBackoffSeconds} onChange={e => edit(c => ({ ...c, retryBackoffSeconds: Number(e.target.value) }))} /></Field>
+            <h3>Data pruning</h3>
+            <p className="muted small">Finished messages (sent, filtered, processed or failed) are removed after a while to keep the database small. Messages still waiting to be delivered are never removed.</p>
+            <div className="grid2">
+              <Field label="Keep messages" help="Server setting = the default for all channels.">
+                <select data-testid="retention-mode" value={config.retentionDays == null ? "server" : config.retentionDays === 0 ? "forever" : "days"}
+                  onChange={e => edit(c => ({ ...c, retentionDays: e.target.value === "server" ? null : e.target.value === "forever" ? 0 : (c.retentionDays || 30) }))}>
+                  <option value="server">Server setting</option><option value="days">For a number of days</option><option value="forever">Forever (never remove)</option>
+                </select>
+              </Field>
+              {config.retentionDays != null && config.retentionDays > 0 &&
+                <Field label="Days to keep messages"><input data-testid="retention-days" type="number" min={1} max={3650} value={config.retentionDays} onChange={e => edit(c => ({ ...c, retentionDays: Math.max(1, Number(e.target.value)) }))} /></Field>}
+              <Field label="Remove message content after (days)" help="Only the status and delivery history stay. Empty = keep the content as long as the message. Useful for patient data.">
+                <input data-testid="content-days" type="number" min={0} max={3650} value={config.contentRetentionDays ?? ""} placeholder="keep" onChange={e => edit(c => ({ ...c, contentRetentionDays: e.target.value === "" || Number(e.target.value) === 0 ? null : Number(e.target.value) }))} />
+              </Field>
+              <Field label="Archive before removing">
+                <select value={config.archiveBeforePrune == null ? "server" : config.archiveBeforePrune ? "yes" : "no"} onChange={e => edit(c => ({ ...c, archiveBeforePrune: e.target.value === "server" ? null : e.target.value === "yes" }))}>
+                  <option value="server">Server setting</option><option value="yes">Yes, keep a compressed copy</option><option value="no">No</option>
+                </select>
+              </Field>
+            </div>
           </div>
         )}
       </fieldset>

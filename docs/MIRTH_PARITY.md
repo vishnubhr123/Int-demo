@@ -32,8 +32,8 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | JavaScript Writer | Done ("Script only" destination; script runs per message) |
 | JavaScript Reader | Done ("Script" source on a schedule; each returned value is a message) |
 | Web Service (SOAP) | Done (sender only) |
-| JMS | Not yet (Kafka instead) |
-| Document Writer (PDF) | Not yet |
+| JMS | Done: Listener and Sender over OpenWire (ActiveMQ Classic, Artemis, Amazon MQ); queues and topics, selectors, durable subscriptions; tested against ActiveMQ 5.18 |
+| Document Writer (PDF/RTF) | Done: text templates, A4/letter, page breaks; no HTML layout or images |
 | Kafka, Amazon S3, REST API polling | Done (beyond Mirth 4.6 core) |
 
 ## Data types
@@ -44,15 +44,17 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | EDI/X12 acknowledgments | Done |
 | JSON, XML, delimited text | Done |
 | Excel | Done (read) |
-| FHIR, CDA/HL7 v3 | Partly: FHIR destination and template; no CDA |
-| NCPDP, EDIFACT | Partly: EDIFACT done with CONTRL; no NCPDP |
+| FHIR, CDA/HL7 v3 | Done: FHIR destination and template; CDA read and written as XML in the urn:hl7-org:v3 namespace (no schema validation) |
+| NCPDP, EDIFACT | Done: EDIFACT with CONTRL; NCPDP Telecommunication D.0 requests and responses (field ids, not named fields) |
 | DICOM | Done (as binary payload) |
+| Fixed-width text | Done (not in Mirth core): layout name:width per field |
+| Databases | Done: PostgreSQL, SQL Server, MySQL/MariaDB, Oracle (tested against MariaDB 11.4 and Oracle Free 23) |
 
 ## Administration
 | Mirth | NexBridge |
 |---|---|
 | Users and roles | Done: four roles, lockout, forced password change |
-| LDAP / SSO (commercial) | Partly: OIDC with PKCE, group to role; no LDAP; state kept in memory (single node) |
+| LDAP / SSO (commercial) | Done: OIDC with PKCE, group to role; LDAP / Active Directory sign-in with group to role and first-login account creation (tested against OpenLDAP) |
 | Multi-tenant isolation | Done (not in Mirth): row-level security |
 | Alerts | Done: errors, missing data, stuck queue, stopped channel; email and webhook |
 | Scheduler | Done: cron with time zones |
@@ -104,9 +106,10 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | Users: first and last name, phone, organisation, description, last login | Done |
 | Web Service Listener (SOAP) | Done (`/ws/{channel}`, WSDL at `?wsdl`) |
 | Destination Set Filter step | Done (`destinationSet.remove` / `removeAllExcept`) |
-| JMS Sender / Listener | Not yet (needs a JMS broker such as ActiveMQ to build and test against) |
-| Document Writer (PDF/RTF) | Not yet (needs a PDF library with a licence that suits you) |
-| HL7 v3, DICOM data types, image and DICOM viewers | Not yet |
+| JMS Sender / Listener | Done (see Connectors) |
+| Document Writer (PDF/RTF) | Done (own minimal writer, no third-party licence) |
+| HL7 v3, DICOM data types, image and DICOM viewers | Done: CDA format; message viewer shows pictures, PDF, and DICOM tags with a picture of the first frame (uncompressed images only) |
 | External Script step | Not planned (runs files from the server disk; use the code library) |
 | Resources (custom Java libraries) | Not applicable |
-| Settings: per-channel data pruner, server/background colour per user | Not yet |
+| Settings: per-channel data pruner | Done: days to keep messages, days to keep content, archive on/off per channel |
+| Settings: background colour per user | Not yet |

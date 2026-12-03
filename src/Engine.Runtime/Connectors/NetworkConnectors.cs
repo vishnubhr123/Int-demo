@@ -348,54 +348,98 @@ public sealed class KafkaDestination : IDestinationConnector
 /// <summary>Opens a connection for the chosen database product. PostgreSQL and Microsoft SQL Server are supported.</summary>
 internal static class Db
 {
-    public static string Kind(ConnectorConfig cfg) => cfg.Get("dbType", "postgres").ToLowerInvariant() is "sqlserver" or "mssql" ? "sqlserver" : "postgres";
+    /// <summary>postgres, sqlserver, mysql (also MariaDB) or oracle.</summary>
+    public static string Kind(ConnectorConfig cfg) => cfg.Get("dbType", "postgres").ToLowerInvariant() switch
+    {
+        "sqlserver" or "mssql" => "sqlserver",
+        "mysql" or "mariadb" => "mysql",
+        "oracle" => "oracle",
+        _ => "postgres"
+    };
 
     public static async Task<DbConnection> OpenAsync(ConnectorConfig cfg, EngineOptions o, CancellationToken ct)
     {
         var cs = cfg.Require("connectionString");
         string[] hosts;
         DbConnection conn;
-        if (Kind(cfg) == "sqlserver")
+        switch (Kind(cfg))
         {
-            var b = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(cs);
-            // "tcp:server,1433" and "server\instance" both reduce to the host name
-            hosts = [b.DataSource.Replace("tcp:", "").Split(',')[0].Split('\\')[0]];
-            conn = new Microsoft.Data.SqlClient.SqlConnection(cs);
-        }
-        else
-        {
-            var b = new NpgsqlConnectionStringBuilder(cs);
-            hosts = (b.Host ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            conn = new NpgsqlConnection(cs);
+            case "sqlserver":
+            {
+                var b = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(cs);
+                // "tcp:server,1433" and "server\instance" both reduce to the host name
+                hosts = [b.DataSource.Replace("tcp:", "").Split(',')[0].Split('\\')[0]];
+                conn = new Microsoft.Data.SqlClient.SqlConnection(cs);
+                break;
+            }
+            case "mysql":
+            {
+                var b = new MySqlConnector.MySqlConnectionStringBuilder(cs);
+                hosts = b.Server.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                conn = new MySqlConnector.MySqlConnection(cs);
+                break;
+            }
+            case "oracle":
+            {
+                var b = new Oracle.ManagedDataAccess.Client.OracleConnectionStringBuilder(cs);
+                // Data Source is host[:port]/service or a full descriptor with HOST=...
+                var ds = b.DataSource ?? "";
+                var m = System.Text.RegularExpressions.Regex.Matches(ds, @"HOST\s*=\s*([^)\s]+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                hosts = m.Count > 0 ? m.Select(x => x.Groups[1].Value).ToArray() : [ds.TrimStart('/').Split('/')[0].Split(':')[0]];
+                conn = new Oracle.ManagedDataAccess.Client.OracleConnection(cs);
+                break;
+            }
+            default:
+            {
+                var b = new NpgsqlConnectionStringBuilder(cs);
+                hosts = (b.Host ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                conn = new NpgsqlConnection(cs);
+                break;
+            }
         }
         try
         {
-            foreach (var h in hosts) await NetworkGuard.EnsureAllowedAsync(h, o, ct);
+            foreach (var h in hosts.Where(h => h.Length > 0)) await NetworkGuard.EnsureAllowedAsync(h, o, ct);
             await conn.OpenAsync(ct);
             return conn;
         }
         catch { await conn.DisposeAsync(); throw; }
     }
 
+    /// <summary>A command for SQL written with @name parameters; Oracle gets :name, which is what it understands.</summary>
+    public static DbCommand Command(DbConnection conn, string sql, int timeoutSeconds = 60)
+    {
+        var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = timeoutSeconds;
+        if (conn is Oracle.ManagedDataAccess.Client.OracleConnection)
+        {
+            ((Oracle.ManagedDataAccess.Client.OracleCommand)cmd).BindByName = true;
+            sql = System.Text.RegularExpressions.Regex.Replace(sql, @"'(?:[^']|'')*'|@(\w+)", x => x.Groups[1].Success ? ":" + x.Groups[1].Value : x.Value);
+        }
+        cmd.CommandText = sql;
+        return cmd;
+    }
+
+    /// <summary>A query that only checks the connection works.</summary>
+    public static string PingSql(DbConnection conn) => conn is Oracle.ManagedDataAccess.Client.OracleConnection ? "select 1 from dual" : "select 1";
+
     public static void AddParam(DbCommand cmd, string name, object? value)
     {
         var p = cmd.CreateParameter();
         p.ParameterName = name;
-        p.Value = value ?? DBNull.Value;
+        // Oracle has no uuid type: ids are bound as text there
+        p.Value = value is Guid g && cmd is Oracle.ManagedDataAccess.Client.OracleCommand ? g.ToString() : value ?? DBNull.Value;
         cmd.Parameters.Add(p);
     }
-}
-
-public sealed class DbSource(ConnectorContext ctx) : PollingSource(ctx)
+}public sealed class DbSource(ConnectorContext ctx) : PollingSource(ctx)
 {
     protected override async Task PollAsync(MessageSink sink, CancellationToken ct)
     {
         var cfg = Ctx.Config;
         await using var conn = await Db.OpenAsync(cfg, Ctx.Options, ct);
         var rows = new List<Dictionary<string, object?>>();
-        await using (var cmd = conn.CreateCommand())
+        await using (var cmd = Db.Command(conn, cfg.Require("query")))
         {
-            cmd.CommandText = cfg.Require("query"); cmd.CommandTimeout = 60;
             await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct) && rows.Count < 500)
             {
@@ -409,8 +453,7 @@ public sealed class DbSource(ConnectorContext ctx) : PollingSource(ctx)
         {
             await sink(new InboundMessage(JsonSerializer.Serialize(row), new Dictionary<string, string> { ["source"] = "db" }), ct);
             if (string.IsNullOrWhiteSpace(update)) continue;
-            await using var up = conn.CreateCommand();
-            up.CommandText = update;
+            await using var up = Db.Command(conn, update);
             foreach (var (k, v) in row)
                 if (update.Contains("@" + k, StringComparison.OrdinalIgnoreCase)) Db.AddParam(up, k, v);
             await up.ExecuteNonQueryAsync(ct);
@@ -425,8 +468,7 @@ public sealed class DbDestination(ConnectorContext ctx) : IDestinationConnector
         var cfg = ctx.Config;
         var sql = cfg.Require("statement");
         await using var conn = await Db.OpenAsync(cfg, ctx.Options, ct);
-        await using var cmd = conn.CreateCommand();
-        cmd.CommandText = sql; cmd.CommandTimeout = 60;
+        await using var cmd = Db.Command(conn, sql);
         void Add(string name, object? v) { if (sql.Contains("@" + name, StringComparison.OrdinalIgnoreCase)) Db.AddParam(cmd, name, v); }
         Add("msg", m.Content);
         Add("messageId", m.MessageId);

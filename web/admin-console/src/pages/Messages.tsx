@@ -140,6 +140,7 @@ function MessageDrawer({ id, onClose, onChange }: { id: string; onClose: () => v
           {d.data.message.error && <div className="error">{d.data.message.error}</div>}
           {d.data.validation && <details open><summary>What is wrong with the file</summary><pre className="log">{d.data.validation}</pre></details>}
           {d.data.ack && <details><summary>Acknowledgment prepared for the sender</summary><pre className="log">{d.data.ack}</pre></details>}
+          <AttachmentPanel id={current} raw={d.data.raw} />
           <div className="grid2">
             <div><h4>Original</h4><pre className="log tall">{d.data.raw}</pre></div>
             <div><h4>After transformation</h4><pre className="log tall">{d.data.transformed ?? '(none)'}</pre></div>
@@ -158,5 +159,50 @@ function MessageDrawer({ id, onClose, onChange }: { id: string; onClose: () => v
         </div>
       )}
     </Drawer>
+  )
+}
+
+interface DicomTagView { tag: string; name: string; vr: string; value: string }
+interface AttachmentView { kind: 'text' | 'dicom' | 'image' | 'pdf'; mime?: string; previewPng?: string | null; tags?: DicomTagView[]; note?: string | null; width?: number | null; height?: number | null; frames?: number | null }
+
+/** Shows binary message content kept as Base64: pictures, PDF files, and DICOM tags with a picture of the image. */
+function AttachmentPanel({ id, raw }: { id: string; raw?: string | null }) {
+  const v = useAsync(() => api<AttachmentView>(`/api/messages/${id}/view?part=raw`), [id])
+  const [filter, setFilter] = useState('')
+  if (!v.data || v.data.kind === 'text') return null
+  const a = v.data
+  function download() {
+    const bin = atob((raw ?? '').replace(/\s/g, ''))
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    const url = URL.createObjectURL(new Blob([bytes], { type: a.mime ?? 'application/octet-stream' }))
+    if (a.kind === 'pdf') window.open(url, '_blank', 'noopener')
+    else { const l = document.createElement('a'); l.href = url; l.download = `${id}.${a.kind === 'dicom' ? 'dcm' : (a.mime ?? 'x/bin').split('/')[1]}`; l.click() }
+    setTimeout(() => URL.revokeObjectURL(url), 60000)
+  }
+  const tags = (a.tags ?? []).filter(t => !filter || `${t.tag} ${t.name} ${t.value}`.toLowerCase().includes(filter.toLowerCase()))
+  return (
+    <div className="card stack attachment" data-testid="attachment">
+      <div className="row between">
+        <h4 style={{ margin: 0 }}>{a.kind === 'dicom' ? 'DICOM image' : a.kind === 'pdf' ? 'PDF document' : 'Picture'}
+          {a.width ? <span className="muted small"> · {a.width} × {a.height}{a.frames && a.frames > 1 ? ` · ${a.frames} frames` : ''}</span> : null}</h4>
+        <button className="sm" onClick={download}>{a.kind === 'pdf' ? 'Open PDF' : 'Download file'}</button>
+      </div>
+      {a.note && <p className="small muted">{a.note}</p>}
+      {a.kind === 'image' && raw && <img className="attachment-img" alt="Message content" src={`data:${a.mime};base64,${raw.replace(/\s/g, '')}`} />}
+      {a.kind === 'dicom' && a.previewPng && <img className="attachment-img dicom" alt="DICOM image, first frame" src={`data:image/png;base64,${a.previewPng}`} />}
+      {a.kind === 'dicom' && (a.tags?.length ?? 0) > 0 && (
+        <details open>
+          <summary>Tags ({a.tags!.length})</summary>
+          <input className="sm" placeholder="Find a tag, name or value" value={filter} onChange={e => setFilter(e.target.value)} aria-label="Find a DICOM tag" style={{ margin: '6px 0', maxWidth: 320 }} />
+          <div className="table-scroll" style={{ maxHeight: 320 }}>
+            <table className="dense">
+              <thead><tr><th>Tag</th><th>Name</th><th>VR</th><th>Value</th></tr></thead>
+              <tbody>{tags.map(t => <tr key={t.tag + t.name}><td className="mono small">{t.tag}</td><td className="small">{t.name}</td><td className="small muted">{t.vr}</td><td className="small">{t.value}</td></tr>)}</tbody>
+            </table>
+          </div>
+        </details>
+      )}
+    </div>
   )
 }

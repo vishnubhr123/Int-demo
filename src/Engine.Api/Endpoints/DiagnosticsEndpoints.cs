@@ -31,7 +31,7 @@ public static class DiagnosticsEndpoints
                 }
             }
             if (cfg.Settings.Values.Any(v => v == "********")) return Results.BadRequest(new { error = "Enter the password or key again to test it. Saved secrets can only be tested from a saved channel." });
-            var result = await ConnectionTester.TestAsync(cfg, options, ct);
+            var result = await ConnectionTester.TestAsync(cfg, options, ct, http.TenantId(), req.Role == "source" ? "source" : "destination");
             return Results.Ok(result);
         }).RequireAuthorization(Policies.Editor).RequireRateLimiting("login");
 

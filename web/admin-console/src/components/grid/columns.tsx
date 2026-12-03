@@ -3,11 +3,11 @@ import { createPortal } from 'react-dom'
 import type { ColDef, ICellRendererParams } from 'ag-grid-community'
 import { Icon } from '../Icon'
 import { StatusTag, Tag, TONE } from '../Tag'
-import { SelectFilter, SelectFloatingFilter } from './filters'
+import { DateFilter, DateFloatingFilter, NumberFloatingFilter, SelectFilter, SelectFloatingFilter, TextFloatingFilter } from './filters'
 
 /** Column builders. They set the filter, alignment and cell look so every grid in the product behaves the same way. */
 
-const textFilter = { filter: 'agTextColumnFilter', filterParams: { filterOptions: ['contains'], maxNumConditions: 1, buttons: [], debounceMs: 300 } } as const
+const textFilter = { filter: 'agTextColumnFilter', filterParams: { filterOptions: ['contains'], maxNumConditions: 1, buttons: [], debounceMs: 300 }, floatingFilterComponent: TextFloatingFilter } as const
 
 export function textCol<T>(o: ColDef<T>): ColDef<T> {
   return { ...textFilter, flex: 1, minWidth: 120, ...o }
@@ -19,7 +19,8 @@ export function plainCol<T>(o: ColDef<T>): ColDef<T> {
 
 export function numCol<T>(o: ColDef<T>): ColDef<T> {
   return {
-    filter: 'agNumberColumnFilter', filterParams: { filterOptions: ['equals', 'greaterThan', 'lessThan'], maxNumConditions: 1, buttons: [], debounceMs: 300 },
+    filter: 'agNumberColumnFilter', filterParams: { filterOptions: ['equals', 'greaterThan', 'lessThan', 'greaterThanOrEqual', 'lessThanOrEqual'], maxNumConditions: 1, buttons: [], debounceMs: 300 },
+    floatingFilterComponent: NumberFloatingFilter,
     width: 110, cellClass: 'num', headerClass: 'num', ...o,
   }
 }
@@ -31,16 +32,9 @@ export function dateCol<T>(o: ColDef<T> & { remote?: boolean }): ColDef<T> {
   return {
     width: 190,
     valueFormatter: p => dateFmt(p.value as string | undefined),
-    filter: remote ? false : 'agDateColumnFilter',
-    filterParams: {
-      buttons: [], maxNumConditions: 1, filterOptions: ['equals', 'greaterThan', 'lessThan'],
-      comparator: (filterDate: Date, cell: string) => {
-        if (!cell) return -1
-        const d = new Date(cell.endsWith('Z') ? cell : cell + 'Z')
-        const day = new Date(d.getFullYear(), d.getMonth(), d.getDate())
-        return day < filterDate ? -1 : day > filterDate ? 1 : 0
-      },
-    },
+    // plain choices (today, last 7 days...) instead of a dd-mm-yyyy box
+    filter: remote ? false : DateFilter,
+    floatingFilterComponent: remote ? undefined : DateFloatingFilter,
     comparator: (a: string, b: string) => new Date(a ?? 0).getTime() - new Date(b ?? 0).getTime(),
     ...rest,
   }

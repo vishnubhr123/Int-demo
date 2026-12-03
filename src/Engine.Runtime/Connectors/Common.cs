@@ -103,6 +103,7 @@ public static class ConnectorFactory
         "s3" => new S3Source(c),
         "dicom" => new DicomSource(c),
         "channel" => new ChannelSource(c),
+        "jms" => new JmsSource(c),
         _ => throw new ArgumentException($"Unknown source connector type '{c.Config.Type}'.")
     };
 
@@ -122,9 +123,11 @@ public static class ConnectorFactory
         "fhir" => new FhirDestination(c),
         "s3" => new S3Destination(c),
         "dicom" => new DicomDestination(c),
+        "jms" => new JmsDestination(c),
+        "document" => new DocumentDestination(c),
         _ => throw new ArgumentException($"Unknown destination connector type '{c.Config.Type}'.")
     };
 
-    public static readonly string[] SourceTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "api", "s3", "dicom", "channel", "script", "soap"];
-    public static readonly string[] DestinationTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "channel", "smtp", "s3", "dicom", "soap", "fhir", "script"];
+    public static readonly string[] SourceTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "api", "s3", "dicom", "channel", "script", "soap", "jms"];
+    public static readonly string[] DestinationTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "channel", "smtp", "s3", "dicom", "soap", "fhir", "script", "jms", "document"];
 }

@@ -16,7 +16,7 @@ public sealed record ConnectionStatus(Guid TenantId, Guid ChannelId, string Chan
 public sealed class ConnectivityMonitor(ChannelRepo channels, EngineOptions options, ILogger<ConnectivityMonitor> log) : BackgroundService
 {
     private static readonly HashSet<string> Network = new(StringComparer.OrdinalIgnoreCase)
-        { "sftp", "ftp", "ftps", "http", "api", "soap", "fhir", "mllp", "kafka", "db", "postgres", "smtp", "email", "s3", "dicom" };
+        { "sftp", "ftp", "ftps", "http", "api", "soap", "fhir", "mllp", "kafka", "db", "postgres", "smtp", "email", "s3", "dicom", "jms" };
     private readonly ConcurrentDictionary<(Guid Channel, string Connector), ConnectionStatus> _status = new();
 
     public IReadOnlyList<ConnectionStatus> For(Guid tenantId) =>
@@ -49,7 +49,7 @@ public sealed class ConnectivityMonitor(ChannelRepo channels, EngineOptions opti
         var seen = work.Select(w => (w.Row.Id, w.Name)).ToHashSet();
         await Parallel.ForEachAsync(work, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (w, token) =>
         {
-            var r = await ConnectionTester.TestAsync(w.Cfg, options, token);
+            var r = await ConnectionTester.TestAsync(w.Cfg, options, token, w.Row.TenantId, w.Role);
             var key = (w.Row.Id, w.Name);
             _status.TryGetValue(key, out var prev);
             var fails = r.Ok ? 0 : (prev?.FailuresInARow ?? 0) + 1;

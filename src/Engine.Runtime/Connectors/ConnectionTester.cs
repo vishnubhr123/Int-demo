@@ -20,7 +20,7 @@ public sealed record ConnectionTestResult(bool Ok, string Message, long Millisec
 /// </summary>
 public static class ConnectionTester
 {
-    public static async Task<ConnectionTestResult> TestAsync(ConnectorConfig cfg, EngineOptions o, CancellationToken ct)
+    public static async Task<ConnectionTestResult> TestAsync(ConnectorConfig cfg, EngineOptions o, CancellationToken ct, Guid? tenantId = null, string role = "destination")
     {
         var steps = new List<string>();
         var sw = Stopwatch.StartNew();
@@ -28,7 +28,9 @@ public static class ConnectionTester
         cts.CancelAfter(TimeSpan.FromSeconds(20));
         try
         {
-            var msg = (cfg.Type ?? "").ToLowerInvariant() switch
+            var type = (cfg.Type ?? "").ToLowerInvariant();
+            var listener = role == "source" && type is "http" or "soap" or "mllp" or "dicom";
+            var msg = listener ? await Listener(type, cfg, steps, cts.Token) : type switch
             {
                 "sftp" => await Sftp(cfg, o, steps, cts.Token),
                 "ftp" or "ftps" => await Ftp(cfg, o, steps, cts.Token),
@@ -39,7 +41,8 @@ public static class ConnectionTester
                 "smtp" or "email" => await Smtp(cfg, o, steps, cts.Token),
                 "s3" => await S3(cfg, steps, cts.Token),
                 "dicom" => await Dicom(cfg, o, steps, cts.Token),
-                "file" => "Local folders are checked when the channel is deployed.",
+                "jms" => await JmsCheck(cfg, o, steps, cts.Token),
+                "file" or "document" => Folder(cfg, o, tenantId, steps),
                 "channel" or "script" => "Nothing to connect to.",
                 var t => throw new ArgumentException($"There is no connection test for '{t}'.")
             };
@@ -168,12 +171,72 @@ public static class ConnectionTester
     {
         await using var conn = await Db.OpenAsync(cfg, o, ct);
         steps.Add("Connected and signed in");
-        await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "select 1";
-        cmd.CommandTimeout = 10;
+        await using var cmd = Db.Command(conn, Db.PingSql(conn), 10);
         await cmd.ExecuteScalarAsync(ct);
         steps.Add("A test query ran");
         return $"Connected to the {Db.Kind(cfg)} database.";
+    }
+
+    /// <summary>Listeners wait for partners to connect. The test checks the port can be opened here (or is already open, for a deployed channel).</summary>
+    private static async Task<string> Listener(string type, ConnectorConfig cfg, List<string> steps, CancellationToken ct)
+    {
+        if (type is "http" or "soap")
+        {
+            steps.Add("Messages arrive on the NexBridge web address; no extra port is needed");
+            return type == "soap" ? "Partners call /ws/{channel id} on this server (WSDL at ?wsdl). Nothing else to open." : "Partners POST to /ingest/{channel id} on this server. Nothing else to open.";
+        }
+        var port = cfg.GetInt("port", type == "mllp" ? 6661 : 11112);
+        if (port is < 1 or > 65535) throw new ArgumentException("The port must be between 1 and 65535.");
+        var bind = System.Net.IPAddress.TryParse(cfg.Get("bindAddress", "0.0.0.0"), out var ip) ? ip : System.Net.IPAddress.Any;
+        try
+        {
+            var l = new TcpListener(bind, port);
+            l.Start(); l.Stop();
+            steps.Add($"Port {port} is free on this server");
+            return $"Port {port} can be opened. Partners connect to this server on port {port}.";
+        }
+        catch (SocketException s) when (s.SocketErrorCode == SocketError.AddressAlreadyInUse)
+        {
+            steps.Add($"Port {port} is already open");
+            // a deployed channel holds its own port; confirm something answers there
+            using var c = new TcpClient();
+            await c.ConnectAsync(System.Net.IPAddress.Loopback, port, ct);
+            steps.Add("A listener answers on it");
+            return $"Port {port} is already listening (a deployed channel or another program). If this channel is not deployed yet, pick another port.";
+        }
+    }
+
+    private static async Task<string> JmsCheck(ConnectorConfig cfg, EngineOptions o, List<string> steps, CancellationToken ct)
+    {
+        using var conn = await Jms.ConnectAsync(cfg, o, ct);
+        steps.Add("Connected and signed in to the broker");
+        using var session = await conn.CreateSessionAsync(Apache.NMS.AcknowledgementMode.AutoAcknowledge);
+        steps.Add("Session opened");
+        var name = cfg.Get("destinationName");
+        if (name.Length == 0) return "Connected to the broker.";
+        var dest = Jms.Destination(session, cfg);
+        // a producer resolves the queue or topic without sending anything
+        using var producer = await session.CreateProducerAsync(dest);
+        steps.Add($"{(dest is Apache.NMS.ITopic ? "Topic" : "Queue")} '{name}' is available");
+        return $"Connected to the broker and opened '{name}'.";
+    }
+
+    /// <summary>Local and mounted folders: the path must be inside the tenant's data root and the server must be able to write there.</summary>
+    private static string Folder(ConnectorConfig cfg, EngineOptions o, Guid? tenantId, List<string> steps)
+    {
+        var dir = cfg.Get("directory");
+        if (dir.Length == 0) dir = cfg.Get("inputDirectory");
+        if (dir.Length == 0) dir = cfg.Get("outputDirectory");
+        if (dir.Length == 0) throw new ArgumentException("Enter a folder.");
+        if (tenantId is not { } tenant) return "Local folders are checked when the channel is deployed.";
+        var full = PathGuard.Resolve(o, tenant, dir);
+        steps.Add("The folder is inside this tenant's data area");
+        Directory.CreateDirectory(full);
+        var probe = Path.Combine(full, ".nexbridge-test-" + Guid.NewGuid().ToString("N"));
+        File.WriteAllText(probe, "");
+        File.Delete(probe);
+        steps.Add("The server can create and delete files there");
+        return $"The folder '{dir}' is ready.";
     }
 
     private static async Task<string> Smtp(ConnectorConfig cfg, EngineOptions o, List<string> steps, CancellationToken ct)

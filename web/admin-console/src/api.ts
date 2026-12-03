@@ -31,6 +31,9 @@ export interface ChannelConfig {
   postprocessor?: Script | null
   maxRetries: number
   retryBackoffSeconds: number
+  retentionDays?: number | null
+  contentRetentionDays?: number | null
+  archiveBeforePrune?: boolean | null
 }
 export interface ChannelState { state: string; error?: string | null; deployedAt?: string | null; received: number; errors: number }
 export interface Channel {
@@ -104,7 +107,7 @@ export interface Condition { source: string; op: string; value: string }
 export interface FormatOptions {
   delimiter: string; sheet?: string; hasHeader: boolean; rowsPath: string; eachRowIsDocument: boolean; rootName: string; pretty: boolean
   setId: string; senderQualifier: string; senderId: string; receiverQualifier: string; receiverId: string
-  usage: string; version: string; groupVersion: string; newLines: boolean
+  usage: string; version: string; groupVersion: string; newLines: boolean; fixedLayout?: string
 }
 export interface MappingDef {
   sourceFormat: string; targetFormat: string; source: FormatOptions; target: FormatOptions
