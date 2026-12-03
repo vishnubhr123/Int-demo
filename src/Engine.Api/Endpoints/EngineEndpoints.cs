@@ -10,6 +10,8 @@ using Npgsql;
 namespace Engine.Api.Endpoints;
 
 public sealed record SaveChannelRequest(string Name, string? Description, ChannelConfig Config);
+public sealed record GenerateRequest(string? Kind, int? Count, string? Template, int? Seed);
+public sealed record ImportChannelRequest(string? Format, int? Version, string? Name, string? Description, ChannelConfig? Config);
 public sealed record BulkIds(List<Guid>? Ids);
 public sealed record AccessRequest(List<AccessEntry>? Entries);
 public sealed record CodeTemplateRequest(string Name, string? Description, string Code, bool Enabled);
@@ -105,6 +107,24 @@ public static class EngineEndpoints
             if (await Guard(http, access, id) is { } denied) return denied;
             var row = await repo.GetAsync(tid, id);
             if (row is null) return Results.NotFound();
+            // Mirth channel dependencies: the channels this one needs are started first
+            var all = await repo.ListAsync(tid);
+            var needed = new Dictionary<Guid, ChannelRow>();
+            void Collect(ChannelRow r) { foreach (var dep in r.ParseConfig().DependsOn) if (all.FirstOrDefault(c => c.Name.Equals(dep.Trim(), StringComparison.OrdinalIgnoreCase)) is { } d && needed.TryAdd(d.Id, d)) Collect(d); }
+            Collect(row);
+            var (order, problems) = Engine.Runtime.Engine.ChannelDependencies.Sort(needed.Values.Append(row).DistinctBy(c => c.Id).ToList());
+            if (problems.Count > 0) return Results.Json(new { error = "Cannot start: " + string.Join(" ", problems) }, statusCode: 422);
+            var startedFirst = new List<string>();
+            foreach (var dep in order.Where(c => c.Id != id && engine.StateOf(c.Id).State != "DEPLOYED"))
+            {
+                await repo.SetEnabledAsync(tid, dep.Id, true);
+                try { await engine.DeployAsync(dep); startedFirst.Add(dep.Name); }
+                catch (Exception ex)
+                {
+                    await repo.SetEnabledAsync(tid, dep.Id, false);
+                    return Results.Json(new { error = $"Cannot start: the channel it depends on, {dep.Name}, failed to start: {ex.Message}" }, statusCode: 422);
+                }
+            }
             await repo.SetEnabledAsync(tid, id, true);   // first, so the background reconciler never sees a running channel marked off
             try { await engine.DeployAsync(row); }
             catch (Exception ex)
@@ -112,8 +132,75 @@ public static class EngineEndpoints
                 await repo.SetEnabledAsync(tid, id, false);
                 return Results.Json(new { error = "Deploy failed: " + ex.Message }, statusCode: 422);
             }
-            await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.deployed", "channel", id.ToString(), null, http.Ip());
-            return Results.Ok(engine.StateOf(id));
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.deployed", "channel", id.ToString(), startedFirst.Count > 0 ? new { startedFirst } : null, http.Ip());
+            var st = engine.StateOf(id);
+            return Results.Ok(new { st.State, st.Error, st.DeployedAt, st.Received, st.Errors, startedFirst });
+        }).RequireAuthorization(Policies.Editor);
+
+        // Message generator: send made-up test messages through a running channel (after its source)
+        cg.MapPost("/{id:guid}/generate", async (Guid id, GenerateRequest req, HttpContext http, EngineManager engine, AuditRepo audit, ChannelAccessRepo access, CancellationToken ct) =>
+        {
+            var tid = http.TenantId();
+            if (await Guard(http, access, id) is { } denied) return denied;
+            var rt = engine.Get(id);
+            if (rt is null || rt.TenantId != tid) return Results.Conflict(new { error = "Start the channel first; generated messages go through it like real ones." });
+            var count = Math.Clamp(req.Count ?? 1, 1, 100);
+            List<string> msgs;
+            try { msgs = Engine.Runtime.Engine.MessageGenerator.Generate(req.Kind ?? "hl7-adt", count, req.Template, req.Seed ?? Random.Shared.Next()); }
+            catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+            var results = new List<object>();
+            for (var i = 0; i < msgs.Count; i++)
+            {
+                var r = await rt.ReceiveAsync(new InboundMessage(msgs[i], new Dictionary<string, string> { ["source"] = "generator", ["generated"] = (i + 1).ToString(), ["kind"] = req.Kind ?? "" }), ct);
+                results.Add(new { r.MessageId, r.Status, r.Error });
+            }
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.test_messages", "channel", id.ToString(), new { req.Kind, count }, http.Ip());
+            return Results.Ok(new { count, results, sample = msgs[0].Length > 4000 ? msgs[0][..4000] : msgs[0] });
+        }).RequireAuthorization(Policies.Editor).RequireRateLimiting("login");
+
+        // Mirth channel history: put an earlier revision back (it becomes a new revision; the running channel restarts with it)
+        cg.MapPost("/{id:guid}/revert/{revision:int}", async (Guid id, int revision, HttpContext http, ChannelRepo repo, AuditRepo audit, ChannelAccessRepo access) =>
+        {
+            var tid = http.TenantId();
+            if (await Guard(http, access, id) is { } denied) return denied;
+            var row = await repo.GetAsync(tid, id);
+            if (row is null) return Results.NotFound();
+            var v = (await repo.VersionsAsync(tid, id)).FirstOrDefault(x => x.Revision == revision);
+            if (v is null) return Results.NotFound(new { error = $"Revision {revision} was not found." });
+            var cfg = ChannelConfig.FromJson(v.Config);
+            if (cfg.AllScripts().Any(s => s.Enabled && IsCSharp(s.Language) && !string.IsNullOrWhiteSpace(s.Code)) && !http.IsSuper()) return Results.Json(new { error = CSharpNotAllowed }, statusCode: 403);
+            var saved = await repo.UpdateAsync(tid, id, row.Name, row.Description, cfg, http.Email());
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.reverted", "channel", id.ToString(), new { toRevision = revision, newRevision = saved?.Revision }, http.Ip());
+            return Results.Ok(new { revision = saved?.Revision });
+        }).RequireAuthorization(Policies.Editor);
+
+        // Mirth channel export / import: one channel as a file (passwords are not exported)
+        cg.MapGet("/{id:guid}/export", async (Guid id, HttpContext http, ChannelRepo repo, ChannelAccessRepo access, AuditRepo audit) =>
+        {
+            var tid = http.TenantId();
+            if (!(await access.DeniedAsync(http)).CanView(id)) return Results.NotFound();
+            var row = await repo.GetAsync(tid, id);
+            if (row is null) return Results.NotFound();
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.exported", "channel", id.ToString(), null, http.Ip());
+            var file = new { format = "nexbridge-channel", version = 1, exportedAt = DateTime.UtcNow, name = row.Name, description = row.Description, revision = row.Revision, config = SecretMasker.MaskCopy(row.ParseConfig()) };
+            return Results.File(System.Text.Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(file, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web) { WriteIndented = true })),
+                "application/json", $"{string.Concat(row.Name.Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' ? ch : '_'))}.channel.json");
+        });
+        cg.MapPost("/import", async (ImportChannelRequest req, HttpContext http, ChannelRepo repo, AuditRepo audit) =>
+        {
+            if (req.Format != "nexbridge-channel" || req.Config is null) return Results.BadRequest(new { error = "This is not a NexBridge channel file. For Mirth channels use Import from Mirth." });
+            var tid = http.TenantId();
+            var existing = (await repo.ListAsync(tid)).Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var name = (req.Name ?? "Imported channel").Trim();
+            if (name.Length > 90) name = name[..90];
+            for (var n = 2; existing.Contains(name); n++) name = $"{req.Name} ({n})";
+            // masked passwords cannot be imported; they must be entered again
+            var masked = req.Config.Source.Settings.Values.Concat(req.Config.Destinations.SelectMany(d => d.Settings.Values)).Count(v => v == "********");
+            foreach (var s in new[] { req.Config.Source }.Concat(req.Config.Destinations)) foreach (var k in s.Settings.Where(kv => kv.Value == "********").Select(kv => kv.Key).ToList()) s.Settings[k] = "";
+            if (Validate(new SaveChannelRequest(name, req.Description, req.Config), http, null) is { } bad) return bad;
+            var row = await repo.CreateAsync(tid, name, req.Description ?? "", req.Config, http.Email());
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.imported", "channel", row.Id.ToString(), new { name, passwordsToEnter = masked }, http.Ip());
+            return Results.Created($"/api/channels/{row.Id}", new { row.Id, name, passwordsToEnter = masked });
         }).RequireAuthorization(Policies.Editor);
 
         cg.MapPost("/{id:guid}/undeploy", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit, ChannelAccessRepo access) =>
@@ -134,12 +221,12 @@ public static class EngineEndpoints
         // ---- messages ----
         var mg = app.MapGroup("/api/messages").RequireAuthorization(Policies.Viewer);
 
-        mg.MapGet("", async (HttpContext http, MessageRepo repo, ChannelAccessRepo access, Guid? channelId, string? status, string? q, DateTime? from, DateTime? to, int? limit, int? offset, string? sort, bool? desc) =>
+        mg.MapGet("", async (HttpContext http, MessageRepo repo, ChannelAccessRepo access, Guid? channelId, string? status, string? q, DateTime? from, DateTime? to, int? limit, int? offset, string? sort, bool? desc, string? metaKey, string? metaValue) =>
         {
             var (items, total) = await repo.SearchAsync(http.TenantId(), new MessageQuery
             {
                 ChannelId = channelId, Status = status, Text = q, From = from?.ToUniversalTime(), To = to?.ToUniversalTime(),
-                Limit = limit ?? 50, Offset = offset ?? 0, Sort = sort, Desc = desc ?? true, ExcludeChannels = (await access.DeniedAsync(http)).View
+                Limit = limit ?? 50, Offset = offset ?? 0, Sort = sort, Desc = desc ?? true, ExcludeChannels = (await access.DeniedAsync(http)).View, MetaKey = metaKey, MetaValue = metaValue
             });
             return Results.Ok(new { total, items });
         });
@@ -314,6 +401,57 @@ public static class EngineEndpoints
             return res.Failed
                 ? Results.Json(new { messageId = res.MessageId, status = res.Status, error = res.Error }, statusCode: 422)
                 : Results.Json(new { messageId = res.MessageId, status = res.Status }, statusCode: 202);
+        }).AllowAnonymous().RequireRateLimiting("ingest");
+
+        // FHIR Listener: a small FHIR R4 REST endpoint per channel. POST /fhir/{channel}/{type} creates, PUT .../{type}/{id} updates,
+        // POST /fhir/{channel} takes a Bundle, GET /fhir/{channel}/metadata returns the CapabilityStatement. Errors are OperationOutcome.
+        static IResult Outcome(int status, string severity, string code, string text) => Results.Json(new
+        {
+            resourceType = "OperationOutcome",
+            issue = new[] { new { severity, code, diagnostics = text } }
+        }, contentType: "application/fhir+json", statusCode: status);
+        app.MapMethods("/fhir/{channelId:guid}/{**path}", ["GET", "POST", "PUT"], async (Guid channelId, string? path, HttpRequest req, EngineManager engine, EngineOptions opts, CancellationToken ct) =>
+        {
+            var rt = engine.Get(channelId);
+            if (rt?.Source is not HttpSource src || rt.Config.Source.Type != "fhir") return Outcome(404, "error", "not-found", "No FHIR listener at this address.");
+            var parts = (path ?? "").Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var types = rt.Config.Source.Get("resourceTypes").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (HttpMethods.IsGet(req.Method) && parts is ["metadata"])
+                return Results.Json(new
+                {
+                    resourceType = "CapabilityStatement", status = "active", date = DateTime.UtcNow.ToString("yyyy-MM-dd"), kind = "instance", fhirVersion = "4.0.1",
+                    format = new[] { "application/fhir+json" },
+                    rest = new[] { new { mode = "server", resource = (types.Length > 0 ? types : ["Patient", "Encounter", "Observation", "Bundle"]).Select(t => new { type = t, interaction = new[] { new { code = "create" }, new { code = "update" } } }) } }
+                }, contentType: "application/fhir+json");
+            if (!src.CheckKey(req.Headers["X-Api-Key"].FirstOrDefault() ?? (req.Headers.Authorization.FirstOrDefault() is { } a && a.StartsWith("Bearer ") ? a[7..] : null)))
+                return Outcome(401, "error", "security", "Send the API key in X-Api-Key or as a Bearer token.");
+            if (HttpMethods.IsGet(req.Method)) return Outcome(405, "error", "not-supported", "This listener accepts create (POST) and update (PUT).");
+            if (req.ContentLength > opts.MaxMessageBytes) return Outcome(413, "error", "too-costly", "The request is too large.");
+            using var sr = new StreamReader(req.Body, Encoding.UTF8);
+            var body = await sr.ReadToEndAsync(ct);
+            System.Text.Json.Nodes.JsonNode? res;
+            try { res = System.Text.Json.Nodes.JsonNode.Parse(body); } catch (System.Text.Json.JsonException ex) { return Outcome(400, "error", "invalid", "The body is not JSON: " + ex.Message); }
+            var rtype = res?["resourceType"]?.ToString() ?? "";
+            var urlType = parts.ElementAtOrDefault(0) ?? "Bundle";
+            if (rtype.Length == 0) return Outcome(400, "error", "required", "The resource has no resourceType.");
+            if (!rtype.Equals(urlType, StringComparison.Ordinal)) return Outcome(400, "error", "invalid", $"The address is for {urlType} but the body is a {rtype}.");
+            if (types.Length > 0 && !types.Contains(rtype)) return Outcome(422, "error", "not-supported", $"This listener does not accept {rtype}.");
+            var id = parts.ElementAtOrDefault(1);
+            if (HttpMethods.IsPut(req.Method) && string.IsNullOrEmpty(id)) return Outcome(400, "error", "required", "Update needs the resource id in the address.");
+            if (id is not null && res?["id"]?.ToString() is { Length: > 0 } bodyId && bodyId != id) return Outcome(400, "error", "invalid", "The id in the address and in the body differ.");
+            var map = new Dictionary<string, string>
+            {
+                ["source"] = "fhir", ["resourceType"] = rtype, ["interaction"] = HttpMethods.IsPut(req.Method) ? "update" : "create",
+                ["resourceId"] = id ?? res?["id"]?.ToString() ?? "", ["remoteAddress"] = req.HttpContext.Connection.RemoteIpAddress?.ToString() ?? ""
+            };
+            var r = await src.ReceiveAsync(new InboundMessage(body, map, req.Headers["X-Correlation-Id"].FirstOrDefault()), ct);
+            if (r.Failed) return Outcome(422, "error", "processing", r.Error ?? "The message could not be processed.");
+            var newId = id ?? r.MessageId.ToString("N");
+            var headers = req.HttpContext.Response.Headers;
+            headers.Location = $"{req.Scheme}://{req.Host}/fhir/{channelId}/{rtype}/{newId}/_history/1";
+            headers.ETag = "W/\"1\"";
+            if (res is System.Text.Json.Nodes.JsonObject o) { o["id"] = newId; o["meta"] = new System.Text.Json.Nodes.JsonObject { ["versionId"] = "1", ["lastUpdated"] = DateTime.UtcNow.ToString("o") }; }
+            return Results.Json(res, contentType: "application/fhir+json", statusCode: HttpMethods.IsPut(req.Method) ? 200 : 201);
         }).AllowAnonymous().RequireRateLimiting("ingest");
 
         // Web Service Listener (SOAP): POST a SOAP envelope, GET ?wsdl for the service description

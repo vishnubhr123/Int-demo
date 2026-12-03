@@ -6,7 +6,8 @@ using Npgsql;
 
 namespace Engine.Api.Endpoints;
 
-public sealed record LoginRequest(string Email, string Password);
+public sealed record LoginRequest(string Email, string Password, string? Code = null);
+public sealed record MfaCodeRequest(string? Code, string? Password);
 public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
 public sealed record CreateTenantRequest(string Name, string Slug, string AdminEmail, string AdminPassword);
 public sealed record SetEnabledRequest(bool Enabled);
@@ -27,7 +28,7 @@ public static class AuthAndAdminEndpoints
     {
         var auth = app.MapGroup("/api/auth");
 
-        auth.MapPost("/login", async (LoginRequest req, UserRepo users, TenantRepo tenants, AuditRepo audit, TokenService tokens, LdapService ldap, HttpContext http, CancellationToken ct) =>
+        auth.MapPost("/login", async (LoginRequest req, UserRepo users, TenantRepo tenants, AuditRepo audit, TokenService tokens, LdapService ldap, SecretProtector protector, MfaRepo mfa, HttpContext http, CancellationToken ct) =>
         {
             var invalid = Results.Json(new { error = "Invalid credentials, or the account is locked or disabled." }, statusCode: 401);
             if (string.IsNullOrWhiteSpace(req.Email) || string.IsNullOrEmpty(req.Password)) return invalid;
@@ -50,11 +51,62 @@ public static class AuthAndAdminEndpoints
             }
             var tenant = await tenants.GetAsync(user.TenantId);
             if (locked || !user.Enabled || tenant is null || !tenant.Enabled) return invalid;
+            // two-step sign-in: the password was right, now the authenticator code
+            if (user.TotpEnabled)
+            {
+                if (string.IsNullOrWhiteSpace(req.Code))
+                    return Results.Json(new { error = "Enter the 6-digit code from your authenticator app.", mfaRequired = true, code = "mfa_required" }, statusCode: 401);
+                var secret = protector.Unprotect(user.TotpSecret);
+                var step = secret is null ? null : Totp.Verify(secret, req.Code, DateTime.UtcNow);
+                if (step is null || !await mfa.UseStepAsync(user.Id, step.Value, ct))
+                {
+                    await users.RegisterFailureAsync(user.Id, MaxFailedAttempts, LockFor);
+                    await audit.WriteAsync(user.TenantId, user.Id, user.Email, "login.mfa_failed", "user", user.Id.ToString(), null, http.Ip());
+                    return Results.Json(new { error = "That code is not right or was already used. Wait for the next code.", mfaRequired = true, code = "mfa_required" }, statusCode: 401);
+                }
+            }
             await users.RegisterSuccessAsync(user.Id);
             await audit.WriteAsync(user.TenantId, user.Id, user.Email, via == "ldap" ? "login.ldap" : "login.success", "user", user.Id.ToString(), null, http.Ip());
             var (token, expires) = tokens.Create(user, tenant);
             return Results.Ok(new { token, expiresAt = expires, user = ToMe(user, tenant) });
         }).AllowAnonymous().RequireRateLimiting("login");
+
+        // ---- two-step sign-in (TOTP authenticator app) ----
+        auth.MapPost("/mfa/setup", async (HttpContext http, UserRepo users, SecretProtector protector, MfaRepo mfa, CancellationToken ct) =>
+        {
+            var tid = http.TenantId();
+            var u = await users.GetAsync(tid, http.UserId());
+            if (u is null) return Results.Unauthorized();
+            if (u.TotpEnabled) return Results.Conflict(new { error = "Two-step sign-in is already on. Switch it off first to use another phone." });
+            var secret = Totp.NewSecret();
+            await mfa.SetAsync(tid, u.Id, protector.Protect(secret), false, ct);
+            return Results.Ok(new { secret, uri = Totp.Uri("NexBridge", u.Email, secret) });
+        }).RequireAuthorization().RequireRateLimiting("login");
+        auth.MapPost("/mfa/enable", async (MfaCodeRequest req, HttpContext http, UserRepo users, SecretProtector protector, MfaRepo mfa, AuditRepo audit, CancellationToken ct) =>
+        {
+            var tid = http.TenantId();
+            var u = await users.GetAsync(tid, http.UserId());
+            if (u is null) return Results.Unauthorized();
+            var secret = protector.Unprotect(u.TotpSecret);
+            if (secret is null) return Results.BadRequest(new { error = "Start the setup first." });
+            if (Totp.Verify(secret, req.Code, DateTime.UtcNow) is not { } step) return Results.BadRequest(new { error = "That code is not right. Check the time on your phone and try the current code." });
+            await mfa.SetAsync(tid, u.Id, u.TotpSecret, true, ct);
+            await mfa.UseStepAsync(u.Id, step, ct);
+            await audit.WriteAsync(tid, u.Id, u.Email, "mfa.enabled", "user", u.Id.ToString(), null, http.Ip());
+            return Results.Ok(new { enabled = true });
+        }).RequireAuthorization().RequireRateLimiting("login");
+        auth.MapPost("/mfa/disable", async (MfaCodeRequest req, HttpContext http, UserRepo users, SecretProtector protector, MfaRepo mfa, AuditRepo audit, CancellationToken ct) =>
+        {
+            var tid = http.TenantId();
+            var u = await users.GetAsync(tid, http.UserId());
+            if (u is null) return Results.Unauthorized();
+            var secret = protector.Unprotect(u.TotpSecret);
+            if (!PasswordHasher.Verify(req.Password ?? "", u.PasswordHash) || secret is null || Totp.Verify(secret, req.Code, DateTime.UtcNow) is null)
+                return Results.BadRequest(new { error = "Enter your password and a current code to switch two-step sign-in off." });
+            await mfa.SetAsync(tid, u.Id, null, false, ct);
+            await audit.WriteAsync(tid, u.Id, u.Email, "mfa.disabled", "user", u.Id.ToString(), null, http.Ip());
+            return Results.Ok(new { enabled = false });
+        }).RequireAuthorization().RequireRateLimiting("login");
 
         // ---- single sign-on (OpenID Connect) ----
         auth.MapGet("/sso/config", (SsoService sso) => Results.Ok(new { enabled = sso.Enabled, label = sso.Label })).AllowAnonymous();
@@ -136,6 +188,18 @@ public static class AuthAndAdminEndpoints
         ug.MapGet("", async (HttpContext http, UserRepo users) =>
             Results.Ok((await users.ListAsync(http.TenantId())).Select(ToDto)));
 
+        // a user who lost their phone: an administrator switches two-step sign-in off; the user sets it up again
+        ug.MapPost("/{id:guid}/mfa/reset", async (Guid id, HttpContext http, UserRepo users, MfaRepo mfa, AuditRepo audit, CancellationToken ct) =>
+        {
+            var tid = http.TenantId();
+            var u = await users.GetAsync(tid, id);
+            if (u is null) return Results.NotFound();
+            if (u.Role == Roles.SuperAdmin && !http.IsSuper()) return Results.Json(new { error = "Only a platform admin can change a platform admin." }, statusCode: 403);
+            await mfa.SetAsync(tid, id, null, false, ct);
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "mfa.reset", "user", id.ToString(), new { u.Email }, http.Ip());
+            return Results.Ok();
+        });
+
         ug.MapPost("", async (CreateUserRequest req, HttpContext http, UserRepo users, AuditRepo audit) =>
         {
             if (!EmailRx.IsMatch(req.Email ?? "")) return Results.BadRequest(new { error = "A valid email is required." });
@@ -191,13 +255,14 @@ public static class AuthAndAdminEndpoints
     private static object ToMe(UserRow u, TenantRow t) => new
     {
         id = u.Id, email = u.Email, displayName = u.DisplayName, role = u.Role,
-        tenantId = t.Id, tenantName = t.Name, mustChangePassword = u.MustChangePassword
+        tenantId = t.Id, tenantName = t.Name, mustChangePassword = u.MustChangePassword, mfaEnabled = u.TotpEnabled
     };
 
     private static object ToDto(UserRow u) => new
     {
         id = u.Id, email = u.Email, displayName = u.DisplayName, role = u.Role, enabled = u.Enabled,
         mustChangePassword = u.MustChangePassword, lastLoginAt = u.LastLoginAt, lockedUntil = u.LockedUntil, createdAt = u.CreatedAt,
-        firstName = u.FirstName, lastName = u.LastName, phone = u.Phone, organization = u.Organization, description = u.Description
+        firstName = u.FirstName, lastName = u.LastName, phone = u.Phone, organization = u.Organization, description = u.Description,
+        mfaEnabled = u.TotpEnabled
     };
 }

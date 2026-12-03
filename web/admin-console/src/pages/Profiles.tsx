@@ -158,7 +158,7 @@ function ReviewBar({ pd, me, onApprove, onSendBack }: { pd: ProfileDetail; me: s
 }
 
 /** Small line diff (longest common subsequence) for the review. */
-function diffLines(a: string, b: string): { t: ' ' | '+' | '-'; s: string }[] {
+export function diffLines(a: string, b: string): { t: ' ' | '+' | '-'; s: string }[] {
   const x = a ? a.split('\n') : [], y = b.split('\n')
   if (x.length * y.length > 4_000_000) return y.map(s => ({ t: '+', s }))
   const m = Array.from({ length: x.length + 1 }, () => new Int32Array(y.length + 1))

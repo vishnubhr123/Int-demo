@@ -177,7 +177,10 @@ public sealed class EngineManager(
     {
         var wanted = await channels.ListEnabledAllTenantsAsync(ct);
         var ids = wanted.Select(w => w.Id).ToHashSet();
-        foreach (var row in wanted)
+        // dependencies first (Mirth channel dependencies); channels with a missing or circular dependency are not started
+        var (ordered, depProblems) = ChannelDependencies.Sort(wanted);
+        foreach (var p in depProblems) log.LogWarning("Channel dependency: {Problem}", p);
+        foreach (var row in ordered)
         {
             var running = _running.TryGetValue(row.Id, out var rt) ? rt : null;
             if (running is not null && running.Revision == row.Revision) continue;

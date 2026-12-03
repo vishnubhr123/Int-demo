@@ -10,6 +10,11 @@ public static class ConnectorCatalog
     private static readonly FieldDef Poll = new("pollSeconds", "Check every (seconds)", "number", false, "5", "0 = only when started by a schedule or the Run now button.");
     private static readonly FieldDef Cron = new("cron", "Or check at these times (schedule)", "text", false, null, "Example: 0 6 * * 1-5 = 06:00 on weekdays. Overrides the interval.");
     private static readonly FieldDef Tz = new("timezone", "Time zone for the schedule", "text", false, "UTC", "For example America/New_York.");
+    private static readonly FieldDef Batch = new("batchSplit", "One file holds many messages (batch)", "select", false, "none", "Split each file: lines, hl7 (one per MSH), x12 (one per ST..SE with its envelope), csv (one per row, header repeated), xml (one per element), json (one per array item).", ["none", "lines", "hl7", "x12", "csv", "xml", "json"]);
+    private static readonly FieldDef BatchEl = new("batchElement", "XML element that repeats (batch xml)", "text", false, null, "For example Order.");
+    private static readonly FieldDef ClientCert = new("clientCertificate", "Client certificate (mutual TLS)", "textarea", false, null, "Only when the partner asks for one: the PFX/PKCS#12 file as Base64 (certutil -encode file.pfx out.txt, or base64 file.pfx).");
+    private static readonly FieldDef ClientCertPw = new("clientCertificatePassword", "Client certificate password", "password");
+    private static readonly FieldDef TrustedCa = new("trustedCaCertificate", "Trust this CA certificate", "textarea", false, null, "For partners whose server certificate comes from a private CA: paste the CA certificate (PEM, -----BEGIN CERTIFICATE-----).");
     private static readonly FieldDef After = new("afterRead", "After reading", "select", false, "move", "move = keep a copy in a 'processed' folder.", ["move", "delete"]);
 
     public static readonly ConnectorDef[] All =
@@ -22,7 +27,7 @@ public static class ConnectorCatalog
             new("append", "Append to existing file", "bool", false, "false", "Destination only."),
             new("parallelism", "Files at the same time (source)", "number", false, "4", "How many files are processed together. Raise it for high volume."),
             new("keepOrder", "Keep arrival order (source)", "bool", false, "false", "Process one file at a time, oldest first."),
-            Poll, Cron, Tz, After, Mode
+            Poll, Cron, Tz, After, Mode, Batch, BatchEl
         ]),
         new("sftp", "SFTP", "both", "Poll or upload over SSH.",
         [
@@ -32,7 +37,7 @@ public static class ConnectorCatalog
             new("hostKeySha256", "Host key fingerprint (SHA256)", "text", false, null, "Recommended. Leave empty to trust any host key."),
             new("remoteDirectory", "Remote folder", "text", false, "/"), new("pattern", "File name pattern", "text", false, "*"),
             new("fileName", "Output file name", "text", false, "{{messageId}}.dat"),
-            Poll, Cron, Tz, After, Mode
+            Poll, Cron, Tz, After, Mode, Batch, BatchEl
         ]),
         new("ftp", "FTP / FTPS", "both", "Poll or upload over FTP, optionally with TLS.",
         [
@@ -42,7 +47,7 @@ public static class ConnectorCatalog
             new("acceptAnyCertificate", "Accept any TLS certificate", "bool", false, "false", "Only for testing."),
             new("remoteDirectory", "Remote folder", "text", false, "/"), new("pattern", "File name pattern", "text", false, "*"),
             new("fileName", "Output file name", "text", false, "{{messageId}}.dat"),
-            Poll, Cron, Tz, After, Mode
+            Poll, Cron, Tz, After, Mode, Batch, BatchEl
         ]),
         new("http", "HTTP / REST", "both", "Source: receive POSTs on /ingest/{channelId}. Destination: call a URL.",
         [
@@ -53,7 +58,7 @@ public static class ConnectorCatalog
             new("headers", "Extra headers", "textarea", false, null, "One per line: Name: value"),
             new("authType", "Authentication", "select", false, "none", null, ["none", "basic", "bearer"]),
             new("username", "Username", "text"), new("password", "Password", "password"), new("token", "Bearer token", "password"),
-            new("timeoutSeconds", "Timeout (seconds)", "number", false, "30")
+            new("timeoutSeconds", "Timeout (seconds)", "number", false, "30"), ClientCert, ClientCertPw, TrustedCa
         ]),
         new("mllp", "HL7 MLLP / TCP", "both", "HL7 v2 over TCP with automatic ACK.",
         [
@@ -87,7 +92,7 @@ public static class ConnectorCatalog
             new("username", "Username", "text"), new("password", "Password", "password"), new("token", "Bearer token", "password"),
             new("apiKeyHeader", "API key header name", "text", false, "X-Api-Key"), new("apiKey", "API key", "password"),
             new("headers", "Extra headers", "textarea", false, null, "One per line: Name: value"),
-            new("timeoutSeconds", "Timeout (seconds)", "number", false, "30"), Poll, Cron, Tz
+            new("timeoutSeconds", "Timeout (seconds)", "number", false, "30"), Poll, Cron, Tz, ClientCert, ClientCertPw, TrustedCa
         ]),
         new("s3", "Amazon S3", "both", "Poll a bucket or write objects. Leave keys empty on AWS to use the server role.",
         [
@@ -96,7 +101,7 @@ public static class ConnectorCatalog
             new("key", "Object key (destination)", "text", false, "{{date}}/{{messageId}}.dat"),
             new("accessKey", "Access key", "text"), new("secretKey", "Secret key", "password"),
             new("endpoint", "Custom endpoint (MinIO/LocalStack)", "text"), new("kmsKeyId", "KMS key id (encryption)", "text"),
-            Poll, Cron, Tz, After, Mode
+            Poll, Cron, Tz, After, Mode, Batch, BatchEl
         ]),
         new("smtp", "Email (SMTP)", "destination", "Sends the message as an email, optionally as an attachment.",
         [
@@ -114,7 +119,7 @@ public static class ConnectorCatalog
             new("soapVersion", "SOAP version", "select", false, "1.1", null, ["1.1", "1.2"]),
             new("authType", "Authentication", "select", false, "none", null, ["none", "basic", "bearer"]),
             new("username", "Username", "text"), new("password", "Password", "password"), new("token", "Bearer token", "password"),
-            new("headers", "Extra headers", "textarea", false, null, "One per line: Name: value"), new("timeoutSeconds", "Timeout (seconds)", "number", false, "60")
+            new("headers", "Extra headers", "textarea", false, null, "One per line: Name: value"), new("timeoutSeconds", "Timeout (seconds)", "number", false, "60"), ClientCert, ClientCertPw, TrustedCa
         ]),
         new("fhir", "FHIR server", "destination", "Sends FHIR resources (JSON) to a FHIR server: create, update by id, or a transaction Bundle. The server's error text is shown when it refuses.",
         [
@@ -123,7 +128,7 @@ public static class ConnectorCatalog
             new("authType", "Authentication", "select", false, "none", null, ["none", "basic", "bearer", "apikey"]),
             new("username", "Username", "text"), new("password", "Password", "password"), new("token", "Bearer token", "password"),
             new("apiKeyHeader", "API key header name", "text", false, "X-Api-Key"), new("apiKey", "API key", "password"),
-            new("headers", "Extra headers", "textarea", false, null, "One per line: Name: value"), new("timeoutSeconds", "Timeout (seconds)", "number", false, "60")
+            new("headers", "Extra headers", "textarea", false, null, "One per line: Name: value"), new("timeoutSeconds", "Timeout (seconds)", "number", false, "60"), ClientCert, ClientCertPw, TrustedCa
         ]),
         new("dicom", "DICOM (images)", "both", "Receive images (Storage SCP) or send them (C-STORE).",
         [
@@ -156,9 +161,34 @@ public static class ConnectorCatalog
             new("pageSize", "Page size (PDF)", "select", false, "A4", null, ["A4", "letter"]),
             new("fontSize", "Font size (PDF)", "number", false, "10")
         ]),
-        new("channel", "Channel Reader", "source", "Receives messages that other channels send to this one (by name, or with router.routeMessage).", []),
+        new("imap", "Email Reader (IMAP)", "source", "Reads a mailbox. Each e-mail becomes a message (its text), or each attachment does (as Base64 by default, for PDF or EDI files sent by mail). The mail is marked read, moved or deleted after its messages are stored.",
+        [
+            new("host", "Mail server *", "text", true), new("port", "Port", "number", false, "993"),
+            new("security", "Security", "select", false, "auto", null, ["auto", "ssl", "starttls", "none"]),
+            new("username", "User name *", "text", true), new("password", "Password", "password"),
+            new("folder", "Folder", "text", false, "INBOX"),
+            new("read", "What becomes a message", "select", false, "body", "body = the text of the mail; attachments = each attachment; both.", ["body", "attachments", "both"]),
+            new("attachmentPattern", "Attachment names", "text", false, "*", "For example *.pdf or *.edi."),
+            new("contentMode", "Attachment content", "select", false, "base64", "text = read attachments as text (EDI, CSV, XML).", ["base64", "text"]),
+            new("unreadOnly", "Only unread mail", "bool", false, "true"),
+            new("fromContains", "Only from (contains)", "text"), new("subjectContains", "Only subjects containing", "text"),
+            new("afterRead", "After reading", "select", false, "markRead", null, ["markRead", "move", "delete"]),
+            new("moveTo", "Move to folder", "text", false, "Processed"),
+            new("maxPerPoll", "Mails per check", "number", false, "50"),
+            Poll, Cron, Tz
+        ]),
+        new("fhir", "FHIR Listener", "source", "Receives FHIR R4 resources: POST /fhir/{channel id}/{type} creates, PUT /fhir/{channel id}/{type}/{id} updates, POST /fhir/{channel id}/Bundle takes a bundle, GET /fhir/{channel id}/metadata describes the server. Errors are returned as OperationOutcome.",
+        [
+            new("apiKey", "API key *", "password", true, null, "Callers send it in X-Api-Key or as a Bearer token."),
+            new("resourceTypes", "Accepted resource types", "text", false, "Patient,Encounter,Observation,Bundle", "Comma separated. Empty = any."),
+        ]),
+        new("channel", "Channel Reader", "source", "Receives messages that other channels send to this one with a Channel Writer or router.routeMessage. It has no settings; the sending channel's name and message id arrive in the source map (sourceChannel, sourceMessageId).", []),
         new("script", "Script only", "destination", "Delivers nothing. The destination script does the work, for example routing to other channels.", []),
-        new("channel", "Another channel", "destination", "Hands the message to another deployed channel of your tenant.",
-        [new("targetChannel", "Channel name", "text", true)])
+        new("channel", "Channel Writer", "destination", "Hands the message to another deployed channel of your tenant (its source must be a Channel Reader or any source). The delivery succeeds only when the other channel accepted the message.",
+        [
+            new("targetChannel", "Channel name *", "text", true, null, "The channel that receives the message."),
+            new("template", "Message to send", "textarea", false, null, "Empty = the message itself. {{content}} inserts it; other tokens such as {{messageId}} and {{map.key}} work too."),
+            new("passMaps", "Pass the channel map on", "bool", false, "true", "Values set with channelMap.put(...) arrive in the other channel's source map as map.<key>."),
+        ])
     ];
 }

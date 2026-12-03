@@ -36,6 +36,11 @@ services:
     image: osixia/openldap:1.5.0
     environment: { LDAP_ORGANISATION: Example, LDAP_DOMAIN: example.org, LDAP_ADMIN_PASSWORD: admin_dev }
     ports: ["389:389"]
+  # mail server for the Email Reader (IMAP 3143) and Email Sender (SMTP 3025); accepts any user, password = user name
+  mail:
+    image: greenmail/standalone:2.1.2
+    environment: { GREENMAIL_OPTS: "-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.auth.disabled=false -Dgreenmail.verbose" }
+    ports: ["3025:3025", "3143:3143"]
   # Oracle for the Oracle database connector (large image; start it with: docker compose --profile oracle up -d oracle)
   oracle:
     image: gvenzl/oracle-free:23-slim-faststart

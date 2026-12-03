@@ -113,3 +113,32 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | Resources (custom Java libraries) | Not applicable |
 | Settings: per-channel data pruner | Done: days to keep messages, days to keep content, archive on/off per channel |
 | Settings: background colour per user | Not yet |
+
+## Added in this round (all tested)
+
+| Mirth feature | NexBridge |
+|---|---|
+| Channel Reader / Channel Writer | Done. Channel Writer has Mirth's name, a message template, passes the channel map on (map.key), and refuses to write to its own channel. |
+| Wait for previous destination | Done. A destination can wait until the ones above it are delivered; if one fails for good, the ones behind it are not sent (marked with the reason). |
+| Channel dependencies | Done. Needed channels start first (also after a restart); missing or circular dependencies are refused. |
+| Channel History (commercial) | Done. Every saved revision, compared line by line with the current settings, and "Go back to this" (it becomes a new revision). |
+| Channel export / import | Done. One channel as a JSON file; passwords and keys are never exported and must be entered again. |
+| Multi-Factor Authentication (commercial) | Done. Authenticator-app codes (TOTP, RFC 6238). The secret is encrypted at rest, each code works once, and an administrator can reset it. |
+| Custom metadata columns | Done. Up to 20 values per channel (HL7 field, X12 element, JSON or XML path, pattern), shown and searchable on the Messages page. |
+| Batch processing | Done for file, SFTP, FTP and S3 sources (and HTTP): lines, HL7 (one per MSH), X12 (one per ST..SE with its envelope), CSV rows, XML elements, JSON array items. |
+| Email Reader | Done. IMAP source: the mail body or each attachment becomes a message; filters by sender and subject; mark read, move or delete afterwards. |
+| FHIR Listener (commercial FHIR connector) | Done. Create (POST), update (PUT), Bundle, CapabilityStatement at /metadata, OperationOutcome errors, allowed resource types. Search and read are not offered. |
+| SSL Manager (commercial) | Done per connector. A client certificate (PFX) for mutual TLS and a private CA to trust, on HTTP, SOAP, FHIR and REST API connectors. There is no central certificate store page. |
+| Message Generator (commercial) | Done. HL7 ADT/ORM, X12 850/810, JSON orders or your own template, sent through a running channel. |
+
+## Still not built
+
+| Mirth feature | Why or what instead |
+|---|---|
+| Respond from a destination (source waits for a destination's reply) | Deliveries are queued; the HTTP, SOAP and FHIR sources answer when the message is stored. |
+| Response transformers | Not built. |
+| Attachment handler (move large parts of a message aside) | Large messages already go to the blob store. |
+| ASTM E1381/E1394, serial ports | Not built (laboratory devices). |
+| Alert escalation, alert groups | Alerts go to webhooks (Teams) and e-mail. Escalation is not built. |
+| Central certificate store page | Certificates are set per connector. |
+| External Script step, custom Java libraries | Not planned: they run code from the server disk. Use the code library. |

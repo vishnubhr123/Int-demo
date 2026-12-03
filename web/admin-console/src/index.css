@@ -477,3 +477,5 @@ tr.unexplained td { background: #fff6e5; }
 .dest-card { border: 1px solid var(--lp-color-border); border-radius: 8px; padding: 12px; }
 
 @media (max-width: 700px) { .loglines td { white-space: normal; word-break: break-word; } .loglines td:first-child { white-space: nowrap; } .logpanel { min-width: 0; max-width: 100%; } }
+
+.meta-search { margin: 8px 0; gap: 6px; } .chip button.sm { padding: 0 6px !important; height: 20px !important; min-height: 0 !important; margin-left: 4px; }

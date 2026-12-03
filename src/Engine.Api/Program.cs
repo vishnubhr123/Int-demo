@@ -28,6 +28,8 @@ builder.Services.AddNexBridgeEngine(cfg);
 var dbOptions = new DbOptions { App = cfg.GetConnectionString("App")!, Owner = cfg.GetConnectionString("Owner")! };
 builder.Services.AddSingleton(jwt);
 builder.Services.AddSingleton<TokenService>();
+builder.Services.AddSingleton<SecretProtector>();
+builder.Services.AddSingleton<MfaRepo>();
 builder.Services.AddSingleton(cfg.GetSection("Sso").Get<SsoOptions>() ?? new SsoOptions());
 builder.Services.AddSingleton<SsoService>();
 builder.Services.AddSingleton(cfg.GetSection("Ldap").Get<LdapOptions>() ?? new LdapOptions());

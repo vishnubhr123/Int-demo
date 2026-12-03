@@ -9,7 +9,7 @@ import { Tabs } from '../components/Tabs'
 import { toast } from '../components/Toast'
 import { ErrorText, Field, Modal, PageHead, useAsync } from '../ui'
 
-interface User { id: string; email: string; displayName: string; role: string; enabled: boolean; lastLoginAt?: string; lockedUntil?: string ; firstName?: string; lastName?: string; phone?: string; organization?: string; description?: string }
+interface User { mfaEnabled?: boolean; id: string; email: string; displayName: string; role: string; enabled: boolean; lastLoginAt?: string; lockedUntil?: string ; firstName?: string; lastName?: string; phone?: string; organization?: string; description?: string }
 interface Tenant { id: string; name: string; slug: string; enabled: boolean; createdAt: string }
 interface Audit { id: number; userEmail: string; action: string; entityType: string; entityId: string; at: string; ip: string }
 
@@ -41,6 +41,7 @@ export function Users() {
     tagCol<User>({ colId: 'role', headerName: 'Role', field: 'role', options: roles, colors: { Viewer: '#6b7280', Editor: '#005390', TenantAdmin: '#23890b', SuperAdmin: '#b54708' } }),
     tagCol<User>({ colId: 'status', headerName: 'Status', valueGetter: p => (p.data ? userStatus(p.data) : ''), options: ['ACTIVE', 'LOCKED', 'DISABLED'] }),
     dateCol<User>({ colId: 'last', headerName: 'Last sign-in', field: 'lastLoginAt' }),
+    tagCol<User>({ colId: 'mfa', headerName: 'Two-step', valueGetter: p => (p.data?.mfaEnabled ? 'On' : 'Off'), options: ['On', 'Off'], colors: { On: '#23890b', Off: '#6b7280' } }),
   ], [roles.join('|')])  // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
@@ -55,6 +56,10 @@ export function Users() {
           ...roles.filter(r => r !== u.role && u.id !== me?.id).map(r => ({ label: `Make ${r}`, icon: 'users', onClick: (x: User) => update(x, { role: r }, `${x.email} is now ${r}.`) })),
           { label: u.enabled ? 'Disable' : 'Enable', icon: 'stop', hidden: u.id === me?.id, onClick: x => update(x, { enabled: !x.enabled }, x.enabled ? 'User disabled.' : 'User enabled.') },
           { label: 'Reset password', icon: 'key', onClick: x => setResetFor(x) },
+          { label: 'Reset two-step sign-in', icon: 'key', hidden: !u.mfaEnabled, onClick: async x => {
+            if (!confirm(`Switch off two-step sign-in for ${x.email}? They can then sign in with the password only and set it up again.`)) return
+            try { await api(`/api/users/${x.id}/mfa/reset`, { method: 'POST' }); toast.success('Two-step sign-in was reset.'); reload() } catch (e) { toast.error((e as Error).message) }
+          } },
           { label: 'Edit details', icon: 'users', onClick: x => setProfileFor(x) },
         ]}
         empty={{ title: 'No users' }} />

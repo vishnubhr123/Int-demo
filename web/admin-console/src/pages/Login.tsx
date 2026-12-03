@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, getPublicSettings, session, type PublicSettings } from '../api'
+import { ApiError, api, getPublicSettings, session, type PublicSettings } from '../api'
 import { useAuth } from '../auth'
 import { ErrorText, Field } from '../ui'
 
@@ -19,10 +19,17 @@ export function Login() {
     if (e) { setError(e); history.replaceState(null, '', location.pathname) }
   }, [])
 
+  const [needCode, setNeedCode] = useState(false)
+  const [code, setCode] = useState('')
   async function submit(e: FormEvent) {
     e.preventDefault()
     setBusy(true); setError(null)
-    try { await login(email, password) } catch (err) { setError((err as Error).message) } finally { setBusy(false) }
+    try { await login(email, password, needCode ? code : undefined) }
+    catch (err) {
+      // two-step sign-in: the password was right, ask for the authenticator code
+      if (err instanceof ApiError && err.code === 'mfa_required') { if (needCode) setError(err.message); setNeedCode(true); setCode('') }
+      else setError((err as Error).message)
+    } finally { setBusy(false) }
   }
 
   return (
@@ -32,7 +39,10 @@ export function Login() {
         {pub?.environmentName && <span className="env-chip" style={{ background: pub.environmentColor }}>{pub.environmentName}</span>}
         <p className="muted">Integration platform</p>
         <Field label="Email"><input type="email" autoFocus required value={email} onChange={e => setEmail(e.target.value)} autoComplete="username" /></Field>
-        <Field label="Password"><input type="password" required value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" /></Field>
+        <Field label="Password"><input type="password" required value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" readOnly={needCode} /></Field>
+        {needCode && <Field label="Code from your authenticator app" help="Six digits. A new code appears every 30 seconds.">
+          <input value={code} onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" autoFocus aria-label="Authenticator code" required pattern="\d{6}" />
+        </Field>}
         {pub?.loginNotice && <div className="login-notice" data-testid="login-notice">{pub.loginNotice}</div>}
         {pub?.requireConsent && <label className="check"><input type="checkbox" checked={agreed} onChange={e => setAgreed(e.target.checked)} /> I have read and agree</label>}
         <ErrorText error={error} />

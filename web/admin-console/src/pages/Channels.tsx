@@ -66,6 +66,16 @@ export function Channels() {
     <>
       <PageHead title="Channels">
         {can('Admin') && <button onClick={async () => { if (!confirm('Restart every running channel?')) return; try { const r = await api<{ restarted: number }>('/api/channels/redeploy-all', { body: {} }); toast.success(`${r.restarted} channel(s) restarted.`) } catch (e) { toast.error((e as Error).message) } }}><Icon name="refresh" size={16} /> Redeploy all</button>}
+        {can('Editor') && <label className="btn" data-testid="import-channel"><Icon name="import" size={16} /> Import channel
+          <input type="file" accept=".json,application/json" hidden onChange={async e => {
+            const f = e.target.files?.[0]; e.target.value = ''
+            if (!f) return
+            try {
+              const r = await api<{ id: string; name: string; passwordsToEnter: number }>('/api/channels/import', { body: JSON.parse(await f.text()) })
+              toast.success(`Imported as "${r.name}" (stopped).${r.passwordsToEnter ? ` Enter ${r.passwordsToEnter} password(s) or key(s) again; they are not exported.` : ''}`)
+              nav(`/channels/${r.id}`)
+            } catch (x) { toast.error(x instanceof SyntaxError ? 'This is not a channel file.' : (x as Error).message) }
+          }} /></label>}
         {can('Editor') && <Link className="btn primary" to="/channels/new"><Icon name="plus" size={16} /> New channel</Link>}
       </PageHead>
       <ErrorText error={error} />

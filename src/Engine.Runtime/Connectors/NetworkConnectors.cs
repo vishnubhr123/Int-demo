@@ -59,6 +59,7 @@ public sealed class HttpDestination : IDestinationConnector
                 catch { socket.Dispose(); throw; }
             }
         };
+        Tls.Apply(handler, ctx.Config);
         _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(ctx.Config.GetInt("timeoutSeconds", 30)) };
     }
 
@@ -486,7 +487,7 @@ public sealed class SoapDestination : IDestinationConnector
 {
     private readonly ConnectorContext _ctx;
     private readonly HttpClient _http;
-    public SoapDestination(ConnectorContext ctx) { _ctx = ctx; _http = SafeHttp.Create(ctx.Options, ctx.Config.GetInt("timeoutSeconds", 60)); }
+    public SoapDestination(ConnectorContext ctx) { _ctx = ctx; _http = SafeHttp.Create(ctx.Options, ctx.Config.GetInt("timeoutSeconds", 60), ctx.Config); }
 
     public async Task SendAsync(OutboundMessage m, CancellationToken ct)
     {
@@ -519,11 +520,16 @@ public sealed class ChannelDestination(ConnectorContext ctx) : IDestinationConne
     public async Task SendAsync(OutboundMessage m, CancellationToken ct)
     {
         var target = ctx.Config.Require("targetChannel");
+        if (target.Equals(ctx.ChannelName, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("A Channel Writer cannot send to its own channel.");
         var map = new Dictionary<string, string>
         {
-            ["source"] = "channel", ["sourceChannel"] = ctx.ChannelName, ["sourceMessageId"] = m.MessageId.ToString()
+            ["source"] = "channel", ["sourceChannel"] = ctx.ChannelName, ["sourceChannelId"] = ctx.ChannelId.ToString(), ["sourceMessageId"] = m.MessageId.ToString()
         };
-        var res = await ctx.Router.SubmitAsync(ctx.TenantId, target, new InboundMessage(m.Content, map, m.MessageId.ToString()), ct);
+        // Mirth passes the channel map on; here it arrives as map.<key> in the receiving channel's source map
+        if (ctx.Config.GetBool("passMaps", true)) foreach (var (k, v) in m.ChannelMap) map["map." + k] = v;
+        var tpl = ctx.Config.Get("template");
+        var content = string.IsNullOrWhiteSpace(tpl) ? m.Content : Templates.Render(tpl.Replace("{{content}}", m.Content), m, ctx.ChannelName);
+        var res = await ctx.Router.SubmitAsync(ctx.TenantId, target, new InboundMessage(content, map, m.MessageId.ToString()), ct);
         if (res.Failed) throw new InvalidOperationException($"Target channel '{target}' failed: {res.Error}");
     }
 

@@ -32,6 +32,9 @@ public sealed class UserRow
     public string Phone { get; set; } = "";
     public string Organization { get; set; } = "";
     public string Description { get; set; } = "";
+    /// <summary>Two-step sign-in: the encrypted authenticator secret, and whether it is switched on.</summary>
+    public string? TotpSecret { get; set; }
+    public bool TotpEnabled { get; set; }
 }
 
 public sealed class ChannelRow
@@ -75,6 +78,8 @@ public sealed class MessageRow
     public string SourceMap { get; set; } = "{}";
     public string? Error { get; set; }
     public Guid? OriginalMessageId { get; set; }
+    /// <summary>Custom metadata columns of the channel (JSON object).</summary>
+    public string Metadata { get; set; } = "{}";
 }
 
 public sealed class DestinationRow
@@ -130,6 +135,8 @@ public sealed class MessageQuery
     public bool Desc { get; set; } = true;
     /// <summary>Channels the current user may not see.</summary>
     public Guid[]? ExcludeChannels { get; set; }
+    public string? MetaKey { get; set; }
+    public string? MetaValue { get; set; }
 }
 
 public sealed class TenantRepo(Db db)
@@ -368,14 +375,16 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
         }
         if (transformed is not null) Content("transformed", transformed);
         if (extraContent is not null) foreach (var (kind, content) in extraContent) Content(kind, content);
+        var seq = 0;
         foreach (var d in dests)
         {
-            var cmd = new NpgsqlBatchCommand("insert into message_destinations(tenant_id, message_id, destination_name, status, payload, map) values ($1, $2, $3, $4, $5, $6::jsonb)");
+            var cmd = new NpgsqlBatchCommand("insert into message_destinations(tenant_id, message_id, destination_name, status, payload, map, seq) values ($1, $2, $3, $4, $5, $6::jsonb, $7)");
             cmd.Parameters.AddWithValue(tenantId); cmd.Parameters.AddWithValue(messageId);
             cmd.Parameters.Add(new NpgsqlParameter { Value = d.Name, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
             cmd.Parameters.Add(new NpgsqlParameter { Value = d.Status, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
             cmd.Parameters.Add(new NpgsqlParameter { Value = d.Payload, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
             cmd.Parameters.Add(new NpgsqlParameter { Value = d.MapJson, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+            cmd.Parameters.Add(new NpgsqlParameter { Value = seq++, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer });
             batch.BatchCommands.Add(cmd);
         }
         var upd = new NpgsqlBatchCommand("update messages set status=$1, error=$2, processed_at=now() where id=$3");
@@ -394,6 +403,12 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
         if (q.ExcludeChannels is { Length: > 0 } ex) { where.Add("not (m.channel_id = any(@ex))"); p.Add("ex", ex); }
         if (!string.IsNullOrWhiteSpace(q.Status)) { where.Add("m.status=@st"); p.Add("st", q.Status.ToUpperInvariant()); }
         if (q.From is { } f) { where.Add("m.received_at>=@f"); p.Add("f", f); }
+        if (!string.IsNullOrWhiteSpace(q.MetaKey) && !string.IsNullOrWhiteSpace(q.MetaValue))
+        {
+            // custom metadata column search (Mirth: custom metadata columns in the message browser)
+            where.Add("m.metadata->>@mk ilike @mv");
+            p.Add("mk", q.MetaKey.Trim()); p.Add("mv", "%" + q.MetaValue.Trim().Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%");
+        }
         if (q.To is { } t) { where.Add("m.received_at<=@t"); p.Add("t", t); }
         if (!string.IsNullOrWhiteSpace(q.Text))
         {
@@ -409,7 +424,7 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
         var items = (await c.QueryAsync<MessageRow>(
             $"""
             select m.id, m.channel_id, ch.name as channel_name, m.received_at, m.processed_at, m.status, m.correlation_id,
-                   m.source_map::text as source_map, m.error, m.original_message_id
+                   m.source_map::text as source_map, m.error, m.original_message_id, m.metadata::text as metadata
             from messages m join channels ch on ch.id=m.channel_id
             where {w} order by {OrderBy(q)} limit @limit offset @offset
             """, p)).ToList();
@@ -438,7 +453,7 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
         var m = await c.QuerySingleOrDefaultAsync<MessageRow>(
             """
             select m.id, m.channel_id, ch.name as channel_name, m.received_at, m.processed_at, m.status, m.correlation_id,
-                   m.source_map::text as source_map, m.error, m.original_message_id
+                   m.source_map::text as source_map, m.error, m.original_message_id, m.metadata::text as metadata
             from messages m join channels ch on ch.id=m.channel_id where m.id=@id
             """, new { id });
         if (m is null) return (null, new(), new());
@@ -509,23 +524,38 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
         var messageIds = sent.Select(d => d.MessageId).Distinct().ToArray();
         await using var tx = await c.BeginTransactionAsync(ct);
         await c.ExecuteAsync("update message_destinations set status='SENT', sent_at=now(), attempts=attempts+1, locked_until=null, last_error=null where id = any(@ids)", new { ids }, tx);
+        await c.ExecuteAsync(ReleaseWaiting, new { messageIds }, tx);
         await c.ExecuteAsync(
             """
             update messages m set processed_at = now(), status = case
                 when m.error is not null then 'ERROR'
                 when exists (select 1 from message_destinations where message_id=m.id and status='ERROR') then 'ERROR'
-                when exists (select 1 from message_destinations where message_id=m.id and status in ('QUEUED','RETRY','SENDING')) then 'QUEUED'
+                when exists (select 1 from message_destinations where message_id=m.id and status in ('QUEUED','RETRY','SENDING','WAITING')) then 'QUEUED'
                 when exists (select 1 from message_destinations where message_id=m.id and status='SENT') then 'SENT'
                 else 'FILTERED' end
             where m.id = any(@messageIds)
             """, new { messageIds }, tx);
         await tx.CommitAsync(ct);
     }
+    /// <summary>"Wait for previous destination": a waiting delivery is queued once every delivery before it is sent or filtered.</summary>
+    private const string ReleaseWaiting = """
+        update message_destinations w set status='QUEUED', next_attempt_at=now()
+        where w.message_id = any(@messageIds) and w.status='WAITING'
+          and not exists (select 1 from message_destinations p where p.message_id=w.message_id and p.seq < w.seq and p.status not in ('SENT','FILTERED'))
+        """;
+
+    public async Task SetMetadataAsync(Guid tenantId, Guid messageId, string json, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        await c.ExecuteAsync("update messages set metadata=@json::jsonb where id=@messageId", new { messageId, json });
+    }
+
     public async Task MarkSentAsync(DueDestination d, CancellationToken ct = default)
     {
         await using var c = await db.OpenSystemAsync(ct);
         await c.ExecuteAsync(
             "update message_destinations set status='SENT', sent_at=now(), attempts=attempts+1, locked_until=null, last_error=null where id=@id", new { d.Id });
+        await c.ExecuteAsync(ReleaseWaiting, new { messageIds = new[] { d.MessageId } });
         await RecomputeAsync(c, d.MessageId);
     }
 
@@ -537,6 +567,13 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
             update message_destinations set status=@status, attempts=attempts+1, last_error=@error, next_attempt_at=@next, locked_until=null
             where id=@id
             """, new { d.Id, status = final ? DestStatus.Error : DestStatus.Retry, error = error.Length > 2000 ? error[..2000] : error, next = nextAttempt });
+        if (final)
+            // a chain stops at a destination that failed for good: the ones waiting behind it are not sent
+            await c.ExecuteAsync(
+                """
+                update message_destinations w set status='ERROR', last_error = 'Not sent: ' || @name || ' (an earlier destination) failed.'
+                where w.message_id=@mid and w.status='WAITING' and w.seq > (select seq from message_destinations where id=@id)
+                """, new { mid = d.MessageId, d.Id, name = d.DestinationName });
         await RecomputeAsync(c, d.MessageId);
     }
 
@@ -545,7 +582,7 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
         update messages m set processed_at = now(), status = case
             when m.error is not null then 'ERROR'
             when exists (select 1 from message_destinations where message_id=m.id and status='ERROR') then 'ERROR'
-            when exists (select 1 from message_destinations where message_id=m.id and status in ('QUEUED','RETRY','SENDING')) then 'QUEUED'
+            when exists (select 1 from message_destinations where message_id=m.id and status in ('QUEUED','RETRY','SENDING','WAITING')) then 'QUEUED'
             when exists (select 1 from message_destinations where message_id=m.id and status='SENT') then 'SENT'
             else 'FILTERED' end
         where m.id=@messageId

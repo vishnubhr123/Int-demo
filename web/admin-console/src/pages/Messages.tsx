@@ -12,7 +12,7 @@ import { Tabs } from '../components/Tabs'
 import { toast } from '../components/Toast'
 import { ErrorText, PageHead, fmt, useAsync } from '../ui'
 
-interface Msg { id: string; channelId: string; channelName: string; receivedAt: string; status: string; correlationId?: string; error?: string; originalMessageId?: string }
+interface Msg { id: string; channelId: string; channelName: string; receivedAt: string; status: string; correlationId?: string; error?: string; originalMessageId?: string; metadata?: string }
 interface Detail {
   message: Msg
   raw?: string
@@ -36,6 +36,9 @@ export function Messages() {
   const [selected, setSelected] = useState<string[]>([])
   const [reload, setReload] = useState(0)
   const [err, setErr] = useState<string | null>(null)
+  const [metaKey, setMetaKey] = useState('')
+  const [metaValue, setMetaValue] = useState('')
+  const [metaSearch, setMetaSearch] = useState('')
   const channels = useAsync(() => api<Channel[]>('/api/channels'), [])
   const channelId = params.get('channelId') ?? ''
   const counts = useAsync(() => api<Counts>(`/api/messages/counts${channelId ? `?channelId=${channelId}` : ''}`), [channelId, reload], 8000)
@@ -48,6 +51,7 @@ export function Messages() {
     selectCol<Msg>({ colId: 'channel', headerName: 'Channel', field: 'channelName', options: channelNames }),
     tagCol<Msg>({ colId: 'status', headerName: 'Status', field: 'status', options: STATUSES, filter: tab === 'all' ? undefined : false }),
     dateCol<Msg>({ colId: 'received', headerName: 'Received', field: 'receivedAt', remote: true }),
+    plainCol<Msg>({ colId: 'metadata', headerName: 'Metadata', sortable: false, minWidth: 160, valueGetter: p => { try { return Object.entries(JSON.parse(p.data?.metadata || '{}') as Record<string, string>).map(([k, v]) => `${k}: ${v}`).join(' · ') } catch { return '' } } }),
     plainCol<Msg>({ colId: 'error', headerName: 'Error', field: 'error', sortable: false, cellStyle: { color: '#b42318' }, minWidth: 200 }),
   ], [channelNames.join('|'), tab])  // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -59,6 +63,7 @@ export function Messages() {
     const st = TAB_STATUS[tab] ?? q.filters.status
     if (st) qs.set('status', st)
     if (q.filters.reference) qs.set('q', q.filters.reference)
+    if (metaKey.trim() && metaValue.trim()) { qs.set('metaKey', metaKey.trim()); qs.set('metaValue', metaValue.trim()) }
     const r = await api<{ total: number; items: Msg[] }>(`/api/messages?${qs}`)
     return { rows: r.items, total: r.total }
   }
@@ -86,6 +91,12 @@ export function Messages() {
         <button onClick={() => setReload(x => x + 1)}><Icon name="refresh" size={15} /> Refresh</button>
         <button onClick={exportPage}><Icon name="download" size={15} /> Export CSV</button>
       </PageHead>
+      <form className="meta-search row" onSubmit={e => { e.preventDefault(); setMetaSearch(`${metaKey}=${metaValue}`) }} data-testid="meta-search">
+        <span className="small muted">Find by a metadata column</span>
+        <input value={metaKey} onChange={e => setMetaKey(e.target.value)} placeholder="column, e.g. mrn" aria-label="Metadata column" style={{ width: 160 }} />
+        <input value={metaValue} onChange={e => setMetaValue(e.target.value)} placeholder="value" aria-label="Metadata value" style={{ width: 180 }} />
+        <button className="sm">Find</button>{metaSearch && metaSearch !== '=' && <button type="button" className="sm" onClick={() => { setMetaKey(''); setMetaValue(''); setMetaSearch('') }}>Clear</button>}
+      </form>
       <Tabs active={tab} onChange={k => { setTab(k); setSelected([]) }} filtersOn={filters} onToggleFilters={() => setFilters(f => !f)}
         tabs={[{ key: 'all', label: 'All Messages', count: counts.data?.all ?? null }, { key: 'attention', label: 'Needs Attention', count: c.ERROR ?? 0 }, { key: 'held', label: 'Held', count: c.HELD ?? 0 },
           { key: 'queued', label: 'Queued', count: (c.QUEUED ?? 0) + (c.RECEIVED ?? 0) }, { key: 'sent', label: 'Sent', count: c.SENT ?? 0 }, { key: 'filtered', label: 'Filtered', count: c.FILTERED ?? 0 }]} />
@@ -95,7 +106,7 @@ export function Messages() {
           <ErrorText error={err} />
         </div>
       )}
-      <LpGrid<Msg> columns={cols} fetchRows={fetchRows} queryKey={`${tab}|${channelId}|${reload}`} pollMs={8000} rowId={r => r.id}
+      <LpGrid<Msg> columns={cols} fetchRows={fetchRows} queryKey={`${tab}|${channelId}|${reload}|${metaSearch}`} pollMs={8000} rowId={r => r.id}
         showFilters={filters} selectable onSelectionChange={setSelected} onRowClick={r => setOpen(r.id)} storageKey="messages" onError={setErr}
         rowActions={() => [
           { label: 'Open details', icon: 'messages', onClick: x => setOpen(x.id) },

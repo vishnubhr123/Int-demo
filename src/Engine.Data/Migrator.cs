@@ -385,6 +385,12 @@ public static class Migrator
         create index if not exists ix_documents_tx on documents (tenant_id, transaction_id);
         create index if not exists ix_documents_customer on documents (tenant_id, customer_code, created_at desc);
         create index if not exists ix_documents_message on documents (message_id);
+        alter table messages add column if not exists metadata jsonb not null default '{}'::jsonb;
+        create index if not exists ix_messages_metadata on messages using gin (metadata jsonb_path_ops);
+        alter table message_destinations add column if not exists seq int not null default 0;
+        alter table users add column if not exists totp_secret text null;
+        alter table users add column if not exists totp_enabled boolean not null default false;
+        alter table users add column if not exists totp_last_step bigint null;
         create table if not exists flows (
             id uuid primary key default gen_random_uuid(),
             tenant_id uuid not null references tenants(id),

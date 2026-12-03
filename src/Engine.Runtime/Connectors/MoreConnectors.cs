@@ -23,7 +23,7 @@ namespace Engine.Runtime.Connectors;
 internal static class SafeHttp
 {
     /// <summary>HttpClient that re-checks the target address at connect time (blocks metadata/private ranges, defeats DNS rebinding).</summary>
-    public static HttpClient Create(EngineOptions o, int timeoutSeconds)
+    public static HttpClient Create(EngineOptions o, int timeoutSeconds, ConnectorConfig? cfg = null)
     {
         var handler = new SocketsHttpHandler
         {
@@ -44,6 +44,7 @@ internal static class SafeHttp
                 catch { socket.Dispose(); throw; }
             }
         };
+        Tls.Apply(handler, cfg);
         return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(timeoutSeconds) };
     }
 
@@ -76,7 +77,7 @@ public sealed class ApiSource : PollingSource
     private readonly HashSet<string> _seen = new();
     private readonly Queue<string> _seenOrder = new();
 
-    public ApiSource(ConnectorContext ctx) : base(ctx) => _http = SafeHttp.Create(ctx.Options, ctx.Config.GetInt("timeoutSeconds", 30));
+    public ApiSource(ConnectorContext ctx) : base(ctx) => _http = SafeHttp.Create(ctx.Options, ctx.Config.GetInt("timeoutSeconds", 30), ctx.Config);
 
     protected override async Task PollAsync(MessageSink sink, CancellationToken ct)
     {
@@ -324,7 +325,7 @@ public sealed class FhirDestination : IDestinationConnector
 {
     private readonly ConnectorContext _ctx;
     private readonly HttpClient _http;
-    public FhirDestination(ConnectorContext ctx) { _ctx = ctx; _http = SafeHttp.Create(ctx.Options, ctx.Config.GetInt("timeoutSeconds", 60)); }
+    public FhirDestination(ConnectorContext ctx) { _ctx = ctx; _http = SafeHttp.Create(ctx.Options, ctx.Config.GetInt("timeoutSeconds", 60), ctx.Config); }
 
     public async Task SendAsync(OutboundMessage m, CancellationToken ct)
     {

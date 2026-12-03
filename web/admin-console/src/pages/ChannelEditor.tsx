@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ApiError, api, emptyConfig, type Channel, type ChannelConfig, type Connector, type ConnectorDef, type InvoiceRuleInfo, type InvoiceRuleRef, type MappingRef, type MappingSummary, type Script } from '../api'
+import { ApiError, api, authHeaders, emptyConfig, type MetadataColumn, type Channel, type ChannelConfig, type Connector, type ConnectorDef, type InvoiceRuleInfo, type InvoiceRuleRef, type MappingRef, type MappingSummary, type Script } from '../api'
 import { useAuth } from '../auth'
 import { toast } from '../components/Toast'
-import { Badge, ErrorText, Field, Modal, useAsync } from '../ui'
+import { Badge, ErrorText, Field, Modal, fmt, useAsync } from '../ui'
+import { diffLines } from './Profiles'
 
 const SNIPPETS: Record<string, string> = {
   'Keep as is': 'return msg;',
@@ -227,7 +228,7 @@ function MappingPicker({ label, value, list, onChange }: { label: string; value?
   )
 }
 
-type Tab = 'general' | 'source' | 'steps' | 'destinations' | 'lifecycle' | 'reliability' | 'access'
+type Tab = 'general' | 'source' | 'steps' | 'destinations' | 'lifecycle' | 'reliability' | 'metadata' | 'access' | 'history'
 
 interface UserLite { id: string; email: string; displayName: string; role: string }
 
@@ -286,6 +287,7 @@ export function ChannelEditor() {
   const [notice, setNotice] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(isNew)
   const [dirty, setDirty] = useState(false)
+  const [generating, setGenerating] = useState(false)
 
   useEffect(() => {
     if (isNew) return
@@ -314,7 +316,20 @@ export function ChannelEditor() {
     setError(null)
     try {
       const what = state?.state === 'DEPLOYED' ? 'undeploy' : 'deploy'
-      setState(await api(`/api/channels/${id}/${what}`, { method: 'POST' }))
+      const r = await api<Channel['state'] & { startedFirst?: string[] }>(`/api/channels/${id}/${what}`, { method: 'POST' })
+      setState(r)
+      if (r.startedFirst?.length) setNotice(`Started first, because this channel depends on them: ${r.startedFirst.join(', ')}.`)
+    } catch (e) { setError((e as Error).message) }
+  }
+
+  async function exportChannel() {
+    try {
+      const res = await fetch(`/api/channels/${id}/export`, { headers: authHeaders() })
+      if (!res.ok) throw new Error('Export failed.')
+      const url = URL.createObjectURL(await res.blob())
+      const a = document.createElement('a'); a.href = url; a.download = `${name.replace(/[^A-Za-z0-9_-]/g, '_')}.channel.json`; a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 30000)
+      setNotice('Exported. Passwords and keys are not in the file; enter them again after importing.')
     } catch (e) { setError((e as Error).message) }
   }
 
@@ -326,7 +341,7 @@ export function ChannelEditor() {
   if (!loaded || !catalog.data) return error ? <div className="error">{error}</div> : <p className="muted">Loading…</p>
   const defs = catalog.data
   const canCs = me?.role === 'SuperAdmin'
-  const tabs: [Tab, string][] = [['general', 'General'], ['source', 'Source'], ['steps', 'Filter & transform'], ['destinations', 'Destinations'], ['lifecycle', 'Start, stop & after'], ['reliability', 'Retries & pruning'], ...(can('Admin') && !isNew ? [['access', 'Access'] as [Tab, string]] : [])]
+  const tabs: [Tab, string][] = [['general', 'General'], ['source', 'Source'], ['steps', 'Filter & transform'], ['destinations', 'Destinations'], ['lifecycle', 'Start, stop & after'], ['reliability', 'Retries & pruning'], ['metadata', 'Metadata'], ...(!isNew ? [['history', 'History'] as [Tab, string]] : []), ...(can('Admin') && !isNew ? [['access', 'Access'] as [Tab, string]] : [])]
 
   return (
     <>
@@ -334,6 +349,8 @@ export function ChannelEditor() {
         <h2>{isNew ? 'New channel' : name} {state && <Badge status={state.state} />}</h2>
         <div className="row">
           {!isNew && editable && state?.state === 'DEPLOYED' && <button onClick={async () => { try { await api(`/api/channels/${id}/run-now`, { method: 'POST', body: {} }); setNotice('Checking for new data now.') } catch (e) { setError((e as Error).message) } }}>Check for data now</button>}
+          {!isNew && editable && state?.state === 'DEPLOYED' && <button onClick={() => setGenerating(true)}>Send test messages</button>}
+          {!isNew && <button onClick={exportChannel}>Export</button>}
           {!isNew && editable && <button onClick={toggle}>{state?.state === 'DEPLOYED' ? 'Stop' : 'Start'}</button>}
           {editable && <button className="primary" onClick={save} disabled={!name.trim() || (!isNew && !dirty && !name)}>Save{dirty ? ' *' : ''}</button>}
           {!isNew && can('Admin') && <button className="danger" onClick={remove}>Delete</button>}
@@ -348,9 +365,11 @@ export function ChannelEditor() {
           <div className="stack card">
             <Field label="Channel name *"><input value={name} onChange={e => { setName(e.target.value); setDirty(true) }} maxLength={100} /></Field>
             <Field label="Description"><textarea rows={3} value={description} onChange={e => { setDescription(e.target.value); setDirty(true) }} /></Field>
-            {!isNew && <p className="small muted">Revision {revision}. Every save keeps a copy of the previous settings.</p>}
+            <DependsOnField value={config.dependsOn ?? []} self={name} onChange={v => edit(c => ({ ...c, dependsOn: v }))} />
+            {!isNew && <p className="small muted">Revision {revision}. Every save keeps a copy of the previous settings (History tab).</p>}
           </div>
         )}
+        {tab === 'metadata' && <MetadataColumns value={config.metadata ?? []} onChange={v => edit(c => ({ ...c, metadata: v }))} />}
         {tab === 'source' && (
           <div className="card"><h3>Where does the data come from?</h3>
             <ConnectorForm defs={defs} role="source" value={config.source} channelId={isNew ? undefined : id} onChange={s => edit(c => ({ ...c, source: s }))} />
@@ -397,6 +416,7 @@ export function ChannelEditor() {
                   </div>
                   <ConnectorForm defs={defs} role="destination" value={d} channelId={isNew ? undefined : id} name={d.name} onChange={upd} />
                   {config.x12?.enabled && config.x12.ackKind !== 'none' && <label className="check"><input type="checkbox" checked={!!d.sendsAck} onChange={e => upd({ ...d, sendsAck: e.target.checked })} /> Sends the acknowledgment (997/999) instead of the message</label>}
+                  {i > 0 && <label className="check" data-testid="wait-previous"><input type="checkbox" checked={!!d.waitForPrevious} onChange={e => upd({ ...d, waitForPrevious: e.target.checked })} /> Wait for the destinations above to be delivered first <span className="small muted">(if one of them fails for good, this one is not sent)</span></label>}
                   {!d.sendsAck && <MappingPicker label="Convert with a mapping before sending (optional)" value={d.mapping} list={mappings.data ?? []} onChange={m => upd({ ...d, mapping: m })} />}
                   <ScriptEditor title="Destination filter" help="Optional. Return false to skip this destination." kind="filter" snippets={FILTER_SNIPPETS} canCs={canCs}
                     value={d.filter} onChange={s => upd({ ...d, filter: s })} />
@@ -448,6 +468,117 @@ export function ChannelEditor() {
         )}
       </fieldset>
       {tab === 'access' && !isNew && <AccessPanel channelId={id!} />}
+      {tab === 'history' && !isNew && <ChannelHistory channelId={id!} current={config} canEdit={editable && !dirty} onReverted={() => location.reload()} />}
+      {generating && <GenerateModal channelId={id!} onClose={() => setGenerating(false)} />}
     </>
+  )
+}
+
+/** Mirth channel dependencies: channels that must run before this one starts (they are started first). */
+function DependsOnField({ value, self, onChange }: { value: string[]; self: string; onChange: (v: string[]) => void }) {
+  const list = useAsync(() => api<Channel[]>('/api/channels'), [])
+  const others = (list.data ?? []).filter(c => c.name !== self)
+  const [pick, setPick] = useState('')
+  return (
+    <Field label="Depends on" help="These channels are started first when this one starts, and in that order after a server restart. Typical use: a Channel Reader that this channel writes to.">
+      <div className="stack" data-testid="depends-on">
+        <div className="row">{value.length === 0 ? <span className="small muted">No dependencies.</span> : value.map(n => <span key={n} className="chip">{n} <button className="sm" aria-label={`Remove ${n}`} onClick={() => onChange(value.filter(x => x !== n))}>×</button></span>)}</div>
+        <div className="row">
+          <select value={pick} onChange={e => setPick(e.target.value)} aria-label="Channel to depend on"><option value="">Add a channel…</option>{others.filter(c => !value.includes(c.name)).map(c => <option key={c.id} value={c.name}>{c.name}</option>)}</select>
+          <button className="sm" disabled={!pick} onClick={() => { onChange([...value, pick]); setPick('') }}>Add</button>
+        </div>
+      </div>
+    </Field>
+  )
+}
+
+const META_KINDS: [MetadataColumn['kind'], string, string][] = [
+  ['hl7', 'HL7 field', 'PID.3.1 or MSH.10'], ['x12', 'X12 element', 'BIG02'], ['json', 'JSON path', 'order.lines[0].sku'], ['xml', 'XML path', 'Order/Header/Id or Order/@id'], ['regex', 'Pattern', 'PO-(\\d+) (first group)'],
+]
+
+/** Mirth custom metadata columns: values taken from each message, shown and searchable on the Messages page. */
+function MetadataColumns({ value, onChange }: { value: MetadataColumn[]; onChange: (v: MetadataColumn[]) => void }) {
+  const set = (i: number, p: Partial<MetadataColumn>) => onChange(value.map((x, j) => (j === i ? { ...x, ...p } : x)))
+  return (
+    <div className="card stack" data-testid="metadata-columns">
+      <p className="muted small">Take a value out of every message, for example the patient MRN or the PO number. It shows on the Messages page and you can search for it there.</p>
+      {value.length > 0 && <div className="table-scroll"><table className="dense">
+        <thead><tr><th>Name</th><th>From</th><th>How</th><th>Path</th><th></th></tr></thead>
+        <tbody>{value.map((m, i) => (
+          <tr key={i}>
+            <td><input value={m.name} onChange={e => set(i, { name: e.target.value.replace(/[^A-Za-z0-9_]/g, '') })} aria-label="Column name" style={{ width: 130 }} /></td>
+            <td><select value={m.from} onChange={e => set(i, { from: e.target.value as MetadataColumn['from'] })}><option value="raw">message as received</option><option value="transformed">after the transformer</option></select></td>
+            <td><select value={m.kind} onChange={e => set(i, { kind: e.target.value as MetadataColumn['kind'] })} aria-label="Kind">{META_KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></td>
+            <td><input value={m.path} onChange={e => set(i, { path: e.target.value })} placeholder={META_KINDS.find(k => k[0] === m.kind)?.[2]} aria-label="Path" /></td>
+            <td><button className="sm danger" onClick={() => onChange(value.filter((_, j) => j !== i))}>Remove</button></td>
+          </tr>))}</tbody>
+      </table></div>}
+      <div className="row"><button className="sm" disabled={value.length >= 20} onClick={() => onChange([...value, { name: `field${value.length + 1}`, from: 'raw', kind: 'hl7', path: 'PID.3.1' }])}>Add a column</button></div>
+    </div>
+  )
+}
+
+interface ChannelVersion { revision: number; changedBy: string; changedAt: string; config: ChannelConfig }
+
+/** Mirth channel history: every saved revision, what changed, and going back to one. */
+function ChannelHistory({ channelId, current, canEdit, onReverted }: { channelId: string; current: ChannelConfig; canEdit: boolean; onReverted: () => void }) {
+  const v = useAsync(() => api<ChannelVersion[]>(`/api/channels/${channelId}/versions`), [channelId])
+  const [open, setOpen] = useState<number | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const chosen = v.data?.find(x => x.revision === open)
+  const changes = chosen ? diffLines(JSON.stringify(chosen.config, null, 2), JSON.stringify(current, null, 2)) : []
+  async function revert(rev: number) {
+    if (!confirm(`Go back to revision ${rev}? It becomes a new revision; a running channel restarts with it.`)) return
+    try { await api(`/api/channels/${channelId}/revert/${rev}`, { method: 'POST' }); toast.success(`Revision ${rev} is back.`); onReverted() } catch (e) { setError((e as Error).message) }
+  }
+  return (
+    <div className="card stack" data-testid="channel-history">
+      <ErrorText error={error ?? v.error} />
+      {!canEdit && <p className="small muted">Save or discard your changes before going back to a revision.</p>}
+      <table className="dense">
+        <thead><tr><th>Revision</th><th>Saved by</th><th>When</th><th></th></tr></thead>
+        <tbody>{(v.data ?? []).map((x, i) => (
+          <tr key={x.revision}><td>{x.revision}{i === 0 ? ' (current)' : ''}</td><td>{x.changedBy}</td><td>{fmt(x.changedAt)}</td>
+            <td className="row">{i > 0 && <button className="sm" onClick={() => setOpen(open === x.revision ? null : x.revision)}>{open === x.revision ? 'Hide changes' : 'Compare with now'}</button>}
+              {i > 0 && canEdit && <button className="sm" onClick={() => revert(x.revision)}>Go back to this</button>}</td></tr>))}</tbody>
+      </table>
+      {chosen && <div><p className="small muted">Lines with - are in revision {chosen.revision} only; lines with + are in the current settings. Passwords show as ********.</p>
+        <pre className="log diff tall">{changes.filter((c, i, a) => c.t !== ' ' || a[i - 1]?.t !== ' ' || a[i + 1]?.t !== ' ').map((c, i) => <div key={i} className={c.t === '+' ? 'add' : c.t === '-' ? 'del' : ''}>{c.t} {c.s}</div>)}</pre>
+        {changes.every(c => c.t === ' ') && <p className="small">No differences.</p>}</div>}
+    </div>
+  )
+}
+
+/** Message generator: made-up test messages sent through the running channel. */
+function GenerateModal({ channelId, onClose }: { channelId: string; onClose: () => void }) {
+  const [kind, setKind] = useState('hl7-adt')
+  const [count, setCount] = useState(5)
+  const [template, setTemplate] = useState('PO-{{n}},{{first}} {{last}},{{amount}}')
+  const [res, setRes] = useState<{ count: number; results: { messageId: string; status: string; error?: string | null }[]; sample: string } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  async function run() {
+    setBusy(true); setError(null)
+    try { setRes(await api(`/api/channels/${channelId}/generate`, { body: { kind, count, template: kind === 'template' ? template : undefined } })) } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
+  }
+  return (
+    <Modal title="Send test messages" onClose={onClose} wide>
+      <div className="stack" data-testid="generate">
+        <p className="small muted">Made-up messages with fake names, items and amounts go through this channel like real ones (filter, transformer, destinations). Use it on test channels.</p>
+        <div className="grid2">
+          <Field label="Kind"><select value={kind} onChange={e => setKind(e.target.value)} aria-label="Message kind">
+            <option value="hl7-adt">HL7 ADT^A01 (admission)</option><option value="hl7-orm">HL7 ORM^O01 (order)</option><option value="x12-850">X12 850 purchase order</option>
+            <option value="x12-810">X12 810 invoice</option><option value="json-order">JSON order</option><option value="template">My own template</option></select></Field>
+          <Field label="How many (1-100)"><input type="number" min={1} max={100} value={count} onChange={e => setCount(Number(e.target.value))} /></Field>
+        </div>
+        {kind === 'template' && <Field label="Template" help="Tokens: {{n}} {{id}} {{digits:6}} {{first}} {{last}} {{date}} {{datetime}} {{amount}} {{pick:a|b|c}}"><textarea className="code" rows={4} value={template} onChange={e => setTemplate(e.target.value)} /></Field>}
+        <ErrorText error={error} />
+        <div className="row"><button className="primary" disabled={busy} onClick={run}>{busy ? 'Sending…' : 'Send'}</button><button onClick={onClose}>Close</button></div>
+        {res && <div className="stack">
+          <div className="verdict ok"><strong>{res.count} sent.</strong> <span>{Object.entries(res.results.reduce<Record<string, number>>((a, r) => ({ ...a, [r.status]: (a[r.status] ?? 0) + 1 }), {})).map(([s, n]) => `${n} ${s.toLowerCase()}`).join(', ')}</span></div>
+          <details><summary>First message</summary><pre className="log">{res.sample}</pre></details>
+        </div>}
+      </div>
+    </Modal>
   )
 }

@@ -1,6 +1,7 @@
 export type Role = 'SuperAdmin' | 'TenantAdmin' | 'Editor' | 'Viewer'
 
 export interface Me {
+  mfaEnabled?: boolean
   id: string
   email: string
   displayName: string
@@ -15,14 +16,17 @@ export interface MappingRef { mappingId: string; enabled: boolean }
 export interface X12Options { enabled: boolean; ackKind: string; rejectInvalid: boolean }
 export interface Connector {
   type: string; settings: Record<string, string>; name?: string; enabled?: boolean
-  filter?: Script | null; transformer?: Script | null; mapping?: MappingRef | null; sendsAck?: boolean
+  filter?: Script | null; transformer?: Script | null; mapping?: MappingRef | null; sendsAck?: boolean; waitForPrevious?: boolean
 }
 export interface InvoiceRuleRef { enabled: boolean; rule: string; customerId: number; vendorName: string; allowedVariance: number; decimalPoints?: number | null; whenNotBalanced: 'error' | 'flag' }
 export interface InvoiceRuleInfo { key: string; id: number; title: string; family: string; whatItDoes: string; whenToUse: string; common: boolean }
+export interface MetadataColumn { name: string; from: 'raw' | 'transformed'; kind: 'hl7' | 'x12' | 'json' | 'xml' | 'regex'; path: string }
 export interface ChannelConfig {
   source: Connector
   invoiceRule?: InvoiceRuleRef | null
   profile?: { profileId: string; enabled: boolean } | null
+  dependsOn?: string[]
+  metadata?: MetadataColumn[]
   preprocessor?: Script | null
   filter?: Script | null
   transformer?: Script | null
@@ -72,6 +76,13 @@ export const hooks = {
   set passwordChange(fn: () => void) { onPasswordChange = fn },
 }
 
+/** Headers for calls that cannot use api() (file downloads). */
+export function authHeaders(): Record<string, string> {
+  const h: Record<string, string> = {}
+  if (session.token) h['Authorization'] = `Bearer ${session.token}`
+  if (session.tenant) h['X-Tenant-Id'] = session.tenant
+  return h
+}
 export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   const headers: Record<string, string> = {}
   if (init.body !== undefined) headers['Content-Type'] = 'application/json'

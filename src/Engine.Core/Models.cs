@@ -28,6 +28,8 @@ public static class MessageStatus
 
 public static class DestStatus
 {
+    /// <summary>Waits for the destinations before it (Wait for previous destination).</summary>
+    public const string Waiting = "WAITING";
     public const string Queued = "QUEUED";
     public const string Sending = "SENDING";
     public const string Retry = "RETRY";
@@ -127,6 +129,18 @@ public sealed class DestinationConfig : ConnectorConfig
     public bool SendsAck { get; set; }
     /// <summary>Routing by configuration (vendor profile channels): only documents whose field matches one of the values go here.</summary>
     public RouteRule? Route { get; set; }
+    /// <summary>Mirth "Wait for previous destination": sent only after every destination above it was delivered (or filtered).</summary>
+    public bool WaitForPrevious { get; set; }
+}
+/// <summary>Mirth custom metadata column: a value taken from each message, shown and searchable in the message list.</summary>
+public sealed class MetadataColumn
+{
+    public string Name { get; set; } = "";
+    /// <summary>raw (as received) or transformed.</summary>
+    public string From { get; set; } = "raw";
+    /// <summary>hl7 (PID.3.1), x12 (BIG02), json (a.b[0].c), xml (Order/Id or @attr), regex (first group).</summary>
+    public string Kind { get; set; } = "regex";
+    public string Path { get; set; } = "";
 }
 public sealed class RouteRule
 {
@@ -145,6 +159,10 @@ public sealed class ChannelConfig
     public MappingRef? Mapping { get; set; }
     public InvoiceRuleRef? InvoiceRule { get; set; }
     public ProfileRef? Profile { get; set; }
+    /// <summary>Mirth channel dependencies: channels (by name) that must be running before this one starts.</summary>
+    public List<string> DependsOn { get; set; } = [];
+    /// <summary>Mirth custom metadata columns.</summary>
+    public List<MetadataColumn> Metadata { get; set; } = [];
     public X12Options? X12 { get; set; }
     public List<DestinationConfig> Destinations { get; set; } = new();
     /// <summary>Script that produces messages when the source type is "script" (Mirth JavaScript Reader).</summary>
@@ -186,6 +204,17 @@ public sealed class ChannelConfig
             if (ir.AllowedVariance is < 0 or > 100) errors.Add("Allowed tax difference must be between 0 and 100.");
             if (ir.DecimalPoints is < 0 or > 6) errors.Add("Decimal places must be between 0 and 6.");
         }
+        var metaNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var m in Metadata)
+        {
+            if (!System.Text.RegularExpressions.Regex.IsMatch(m.Name ?? "", @"^[A-Za-z][A-Za-z0-9_]{0,39}$")) errors.Add($"Metadata column '{m.Name}': use letters, digits and _ (max 40), starting with a letter.");
+            else if (!metaNames.Add(m.Name)) errors.Add($"Metadata column '{m.Name}' appears twice.");
+            if (m.Kind is not ("hl7" or "x12" or "json" or "xml" or "regex")) errors.Add($"Metadata column '{m.Name}': choose hl7, x12, json, xml or regex.");
+            if (string.IsNullOrWhiteSpace(m.Path)) errors.Add($"Metadata column '{m.Name}' needs a path.");
+            if (m.Kind == "regex") { try { _ = new System.Text.RegularExpressions.Regex(m.Path ?? ""); } catch (ArgumentException) { errors.Add($"Metadata column '{m.Name}': the pattern is not valid."); } }
+        }
+        if (Metadata.Count > 20) errors.Add("At most 20 metadata columns.");
+        if (DependsOn.Any(string.IsNullOrWhiteSpace)) errors.Add("A dependency needs a channel name.");
         if (RetentionDays is < 0 or > 3650) errors.Add("Keep messages for 0 (forever) to 3650 days.");
         if (ContentRetentionDays is < 0 or > 3650) errors.Add("Keep message content for 0 to 3650 days.");
         if (ContentRetentionDays > 0 && RetentionDays > 0 && ContentRetentionDays > RetentionDays) errors.Add("Message content cannot be kept longer than the message itself.");
@@ -218,7 +247,7 @@ public sealed class ChannelConfig
 public static class SecretMasker
 {
     public const string Mask = "********";
-    private static readonly string[] SecretKeys = ["password", "privatekey", "apikey", "connectionstring", "token", "secret", "passphrase"];
+    private static readonly string[] SecretKeys = ["password", "privatekey", "apikey", "connectionstring", "token", "secret", "passphrase", "clientcertificate"];
 
     public static bool IsSecret(string key)
         => SecretKeys.Any(s => key.Contains(s, StringComparison.OrdinalIgnoreCase));

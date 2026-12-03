@@ -29,7 +29,7 @@ public static class ConnectionTester
         try
         {
             var type = (cfg.Type ?? "").ToLowerInvariant();
-            var listener = role == "source" && type is "http" or "soap" or "mllp" or "dicom";
+            var listener = role == "source" && type is "http" or "soap" or "fhir" or "mllp" or "dicom";
             var msg = listener ? await Listener(type, cfg, steps, cts.Token) : type switch
             {
                 "sftp" => await Sftp(cfg, o, steps, cts.Token),
@@ -42,6 +42,7 @@ public static class ConnectionTester
                 "s3" => await S3(cfg, steps, cts.Token),
                 "dicom" => await Dicom(cfg, o, steps, cts.Token),
                 "jms" => await JmsCheck(cfg, o, steps, cts.Token),
+                "imap" => await Imap(cfg, o, steps, cts.Token),
                 "file" or "document" => Folder(cfg, o, tenantId, steps),
                 "channel" or "script" => "Nothing to connect to.",
                 var t => throw new ArgumentException($"There is no connection test for '{t}'.")
@@ -134,7 +135,8 @@ public static class ConnectionTester
         if (url.Length == 0) url = cfg.Get("baseUrl");
         if (!Uri.TryCreate(url.Replace("{{", "").Replace("}}", ""), UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
             throw new ArgumentException("Enter a full web address that starts with http:// or https://.");
-        using var http = SafeHttp.Create(o, 15);
+        foreach (var line in Tls.Describe(cfg)) steps.Add(line);
+        using var http = SafeHttp.Create(o, 15, cfg);
         using var req = new HttpRequestMessage(HttpMethod.Head, new Uri(uri.GetLeftPart(UriPartial.Path)));
         if (cfg.Get("token").Length > 0) req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + cfg.Get("token"));
         else if (cfg.Get("username").Length > 0) req.Headers.TryAddWithoutValidation("Authorization", "Basic " + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(cfg.Get("username") + ":" + cfg.Get("password"))));
@@ -180,6 +182,11 @@ public static class ConnectionTester
     /// <summary>Listeners wait for partners to connect. The test checks the port can be opened here (or is already open, for a deployed channel).</summary>
     private static async Task<string> Listener(string type, ConnectorConfig cfg, List<string> steps, CancellationToken ct)
     {
+        if (type is "fhir")
+        {
+            steps.Add("Resources arrive on the NexBridge web address; no extra port is needed");
+            return "Partners send FHIR resources to /fhir/{channel id}/{type}; the CapabilityStatement is at /fhir/{channel id}/metadata.";
+        }
         if (type is "http" or "soap")
         {
             steps.Add("Messages arrive on the NexBridge web address; no extra port is needed");
@@ -204,6 +211,17 @@ public static class ConnectionTester
             steps.Add("A listener answers on it");
             return $"Port {port} is already listening (a deployed channel or another program). If this channel is not deployed yet, pick another port.";
         }
+    }
+
+    private static async Task<string> Imap(ConnectorConfig cfg, EngineOptions o, List<string> steps, CancellationToken ct)
+    {
+        using var client = await EmailSource.ConnectAsync(cfg, o, ct);
+        steps.Add("Connected and signed in");
+        var folder = await client.GetFolderAsync(cfg.Get("folder", "INBOX"), ct);
+        await folder.OpenAsync(MailKit.FolderAccess.ReadOnly, ct);
+        steps.Add($"Opened {folder.FullName}: {folder.Count} mail(s), {folder.Unread} unread");
+        await client.DisconnectAsync(true, ct);
+        return $"Signed in and opened {folder.FullName} ({folder.Count} mails).";
     }
 
     private static async Task<string> JmsCheck(ConnectorConfig cfg, EngineOptions o, List<string> steps, CancellationToken ct)

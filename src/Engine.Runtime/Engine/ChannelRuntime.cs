@@ -136,7 +136,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
             Source = Config.Source.Type == "script"
                 ? new ScriptSource(_sourceCtx, async token => await _scripts.ReadAsync(Config.SourceScript!, await NewContextAsync("", token), token))
                 : ConnectorFactory.CreateSource(_sourceCtx);
-            await Source.StartAsync(ReceiveAsync, ct);
+            await Source.StartAsync(BatchSinkAsync, ct);
             SourceRunning = true;
         }
         finally { _sourceLock.Release(); }
@@ -192,6 +192,34 @@ public sealed class ChannelRuntime : IAsyncDisposable
     }
 
     public Task<SinkResult> ReceiveAsync(InboundMessage m, CancellationToken ct) => ReceiveAsync(m, null, ct);
+
+    /// <summary>Mirth batch processing: when the source is set to split, every part of the file becomes its own message.</summary>
+    private async Task<SinkResult> BatchSinkAsync(InboundMessage m, CancellationToken ct)
+    {
+        var mode = Config.Source.Get("batchSplit", "none");
+        if (mode is "" or "none") return await ReceiveAsync(m, ct);
+        List<string> parts;
+        try { parts = BatchSplitter.Split(mode, m.Content, Config.Source.Get("batchElement")); }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or System.Xml.XmlException) { parts = [m.Content]; }
+        if (parts.Count <= 1) return await ReceiveAsync(m, ct);
+        SinkResult? last = null, firstError = null;
+        for (var i = 0; i < parts.Count; i++)
+        {
+            var map = new Dictionary<string, string>(m.SourceMap) { ["batchIndex"] = (i + 1).ToString(), ["batchCount"] = parts.Count.ToString() };
+            var r = await ReceiveAsync(new InboundMessage(parts[i], map, m.CorrelationId, m.DedupKey is null ? null : $"{m.DedupKey}#{i + 1}"), ct);
+            last = r;
+            if (r.Status == MessageStatus.Error && firstError is null) firstError = r;
+        }
+        Log("Source", "Batch", $"{parts.Count} messages from one {mode} file");
+        return firstError ?? last!;
+    }
+
+    private async Task SaveMetadataAsync(Guid id, string raw, string? transformed, CancellationToken ct)
+    {
+        if (Config.Metadata.Count == 0) return;
+        var meta = MetadataExtractor.Extract(Config.Metadata, raw, transformed);
+        if (meta.Count > 0) await _messages.SetMetadataAsync(TenantId, id, System.Text.Json.JsonSerializer.Serialize(meta), ct);
+    }
 
     public async Task<SinkResult> ReceiveAsync(InboundMessage m, Guid? originalId, CancellationToken ct)
     {
@@ -270,6 +298,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
                 if (held)
                 {
                     await _messages.CompleteAsync(TenantId, id, json, MessageStatus.Held, reason, AckOnly(ackText), ct, extra);
+                    await SaveMetadataAsync(id, m.Content, json, ct);
                     if (_documents is not null && rows.Count > 0) await _documents.AddAsync(TenantId, rows, ct);
                     return new SinkResult(id, MessageStatus.Held, reason);
                 }
@@ -312,12 +341,15 @@ public sealed class ChannelRuntime : IAsyncDisposable
                 }
                 if (d.Mapping is { Enabled: true } dm) dctx.Msg = await RunMappingAsync(dm, dctx.Msg, ct);
                 var payload = d.Transformer is { } dt ? await _scripts.TransformAsync(dt, dctx, ct) : dctx.Msg;
-                dests.Add(new NewDestination(d.Name, DestStatus.Queued, payload, MapToJson(dctx.ChannelMap)));
+                // Mirth "Wait for previous destination": queued only after the deliveries above it are done
+                var waits = d.WaitForPrevious && dests.Any(x => x.Status is DestStatus.Queued or DestStatus.Waiting);
+                dests.Add(new NewDestination(d.Name, waits ? DestStatus.Waiting : DestStatus.Queued, payload, MapToJson(dctx.ChannelMap)));
             }
 
-            var status = dests.Any(x => x.Status == DestStatus.Queued) ? MessageStatus.Queued
+            var status = dests.Any(x => x.Status is DestStatus.Queued or DestStatus.Waiting) ? MessageStatus.Queued
                 : dests.Count == 0 ? MessageStatus.Processed : MessageStatus.Filtered;
             await _messages.CompleteAsync(TenantId, id, transformed, status, null, dests, ct, extra);
+            await SaveMetadataAsync(id, m.Content, transformed, ct);
             if (docRows is { Count: > 0 } && _documents is not null) await _documents.AddAsync(TenantId, docRows, ct);
             if (Config.Postprocessor is { Enabled: true } post)
             {
@@ -337,6 +369,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
             Interlocked.Increment(ref _errors);
             _log.LogWarning("Channel {Channel} message {Id} failed: {Error}", Name, id, ex.Message);
             await _messages.CompleteAsync(TenantId, id, null, MessageStatus.Error, ex.Message, AckOnly(ackText), CancellationToken.None, extra);
+            try { await SaveMetadataAsync(id, m.Content, null, CancellationToken.None); } catch (Exception mex) { _log.LogDebug(mex, "metadata"); }
             return new SinkResult(id, MessageStatus.Error, ex.Message);
         }
     }

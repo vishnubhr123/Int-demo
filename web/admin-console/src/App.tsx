@@ -4,7 +4,7 @@ import { api, getPublicSettings, session, type PublicSettings } from './api'
 import { AuthProvider, useAuth } from './auth'
 import { Icon } from './components/Icon'
 import { ChangePassword, Login } from './pages/Login'
-import { ToastContainer } from './components/Toast'
+import { ToastContainer, toast } from './components/Toast'
 import { ErrorText, Field, Modal, useAsync } from './ui'
 
 const AuditLog = lazy(() => import('./pages/Admin').then(m => ({ default: m.AuditLog })))
@@ -36,6 +36,44 @@ const Schedules = lazy(() => import('./pages/Operations').then(m => ({ default: 
 
 function Item({ to, icon, label, end }: { to: string; icon: string; label: string; end?: boolean }) {
   return <NavLink to={to} end={end} title={label}><Icon name={icon} /><span className="nav-label">{label}</span></NavLink>
+}
+
+/** Two-step sign-in with an authenticator app (Microsoft Authenticator, Google Authenticator, 1Password and others). */
+function TwoStep({ onClose }: { onClose: () => void }) {
+  const { me, refresh } = useAuth()
+  const [setup, setSetup] = useState<{ secret: string; uri: string } | null>(null)
+  const [code, setCode] = useState('')
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const on = !!me?.mfaEnabled
+  async function start() { setError(null); try { setSetup(await api('/api/auth/mfa/setup', { method: 'POST' })) } catch (e) { setError((e as Error).message) } }
+  async function enable() { setError(null); try { await api('/api/auth/mfa/enable', { body: { code } }); toast.success('Two-step sign-in is on.'); await refresh(); onClose() } catch (e) { setError((e as Error).message) } }
+  async function disable() { setError(null); try { await api('/api/auth/mfa/disable', { body: { code, password } }); toast.success('Two-step sign-in is off.'); await refresh(); onClose() } catch (e) { setError((e as Error).message) } }
+  return (
+    <Modal title="Two-step sign-in" onClose={onClose}>
+      <div className="stack" data-testid="two-step">
+        <ErrorText error={error} />
+        {on ? <>
+          <p>Two-step sign-in is <b>on</b>. Each sign-in asks for a code from your authenticator app.</p>
+          <p className="small muted">To switch it off, enter your password and a current code. If you lost your phone, ask an administrator to reset it on the Users page.</p>
+          <Field label="Password"><input type="password" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" /></Field>
+          <Field label="Current code"><input value={code} onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" aria-label="Authenticator code" /></Field>
+          <div className="row"><button className="danger" disabled={code.length !== 6 || !password} onClick={disable}>Switch off</button><button onClick={onClose}>Close</button></div>
+        </> : !setup ? <>
+          <p>Protect your account with a second step: after your password, enter a 6-digit code from an authenticator app on your phone.</p>
+          <div className="row"><button className="primary" onClick={start}>Set it up</button><button onClick={onClose}>Not now</button></div>
+        </> : <>
+          <ol className="small" style={{ paddingLeft: 18 }}>
+            <li>Open your authenticator app and add an account. On a phone you can <a href={setup.uri}>open this link</a>; otherwise choose &quot;enter a setup key&quot;.</li>
+            <li>Account name: <b>{me?.email}</b>. Key (time based): <code className="mono" data-testid="totp-secret" style={{ wordBreak: 'break-all' }}>{setup.secret.replace(/(.{4})/g, '$1 ').trim()}</code></li>
+            <li>Type the 6-digit code the app shows.</li>
+          </ol>
+          <Field label="Code"><input value={code} onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" aria-label="Authenticator code" autoFocus /></Field>
+          <div className="row"><button className="primary" disabled={code.length !== 6} onClick={enable}>Switch on</button><button onClick={onClose}>Cancel</button></div>
+        </>}
+      </div>
+    </Modal>
+  )
 }
 
 function ChangeOwnPassword({ onClose }: { onClose: () => void }) {
@@ -78,6 +116,7 @@ function Shell() {
   const [collapsed, setCollapsed] = useState(localStorage.getItem('nb.collapsed') === '1')
   const [menu, setMenu] = useState(false)
   const [pw, setPw] = useState(false)
+  const [twoStep, setTwoStep] = useState(false)
   const [drawer, setDrawer] = useState(false)
   const [pub, setPub] = useState<PublicSettings | null>(null)
   useEffect(() => { getPublicSettings().then(p => { setPub(p); if (p.environmentName) document.title = `[${p.environmentName}] NexBridge` }) }, [])
@@ -146,6 +185,7 @@ function Shell() {
               <div className="um-head"><strong>{me?.displayName || me?.email}</strong><span>{me?.role} · {me?.tenantName}</span></div>
               <TenantSwitcher />
               <button onClick={() => { setMenu(false); setPw(true) }}><Icon name="key" size={16} /> Change password</button>
+              <button onClick={() => { setMenu(false); setTwoStep(true) }}><Icon name="key" size={16} /> Two-step sign-in{me?.mfaEnabled ? ' (on)' : ''}</button>
               <button onClick={() => { session.token = null; logout() }}><Icon name="logout" size={16} /> Sign out</button>
             </div>
           )}
@@ -188,6 +228,7 @@ function Shell() {
         </Routes>
       </main>
       {pw && <ChangeOwnPassword onClose={() => setPw(false)} />}
+      {twoStep && <TwoStep onClose={() => setTwoStep(false)} />}
       <ToastContainer />
     </div>
   )
