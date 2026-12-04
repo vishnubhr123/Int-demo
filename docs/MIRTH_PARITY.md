@@ -145,6 +145,12 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | Certificate store (SSL Manager) | Done. Certificates page: client certificates (PFX with private key) and CA certificates (PEM), checked on upload, with expiry warnings and the channels that use each. Connectors choose one by name; replacing it restarts those channels. Content and passwords are never sent back to the browser. |
 | FHIR Listener: read and search | Done. Read, version read (`_history/{v}`), history, delete, search with paging (`_count`, next link): `_id`, `_lastUpdated`, identifier, name, family, given, gender, birthdate, status, code, subject/patient, encounter, date, telecom, address-city, address-postalcode, category, `:exact`, comma for OR, and any dotted path (for example `?code.text=glucose`). Not supported: chained parameters, `_include`, `_has`, sorting, and the date prefixes other than on `_lastUpdated`. |
 
+## Java and Mirth objects in scripts (added after a dry run of 375 production channel exports)
+
+NexBridge imitates these in Mirth-style scripts and code templates: `java.net.URL` with `HttpURLConnection` (and `OutputStreamWriter`, `DataOutputStream`, `BufferedReader`), `java.text.SimpleDateFormat`, `java.util.Base64`, `new java.lang.String(...).getBytes()`, Java-style `.length()`, `ResponseFactory` and `Status`, `SerializerFactory.getSerializer(type).toXML / fromXML`, E4X `Namespace` / `QName`, `RawMessage`, and MySQL/MariaDB and Oracle JDBC addresses in `DatabaseConnectionFactory`. HTTP calls go through the same network guard as connectors.
+
+Still not imitated (a script that uses them is imported switched off with the reason): `java.io.File` and file streams, `java.lang.Runtime.exec` (on purpose), Apache POI (Excel), `HTTPUtil`, `SMTPConnectionFactory`, `AttachmentUtil`. A single condition nested deeper than 256 levels does not parse; rewrite it as a list lookup.
+
 ## Still not built
 
 | Mirth feature | Why or what instead |

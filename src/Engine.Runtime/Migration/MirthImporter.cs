@@ -385,10 +385,23 @@ public static class MirthImporter
             target?.Settings.TryAdd("dbType", "sqlserver");
             return $"Server={ms.Groups["host"].Value}{(ms.Groups["port"].Success ? "," + ms.Groups["port"].Value : "")};Database={ms.Groups["db"].Value};User Id={user};Password={pass};Encrypt=True;TrustServerCertificate=False";
         }
+        var my = Regex.Match(url, @"^jdbc:(mysql|mariadb)://(?<host>[^:/,]+)(:(?<port>\d+))?/(?<db>[^?;]+)", RegexOptions.IgnoreCase);
+        if (my.Success)
+        {
+            target?.Settings.TryAdd("dbType", "mysql");
+            return $"Server={my.Groups["host"].Value};Port={(my.Groups["port"].Success ? my.Groups["port"].Value : "3306")};Database={my.Groups["db"].Value};User ID={user};Password={pass}";
+        }
+        // jdbc:oracle:thin:@host:1521:SID, @host:1521/SERVICE or @//host:1521/SERVICE
+        var ora = Regex.Match(url, @"^jdbc:oracle:thin:@(//)?(?<host>[^:/]+)(:(?<port>\d+))?[:/](?<svc>[^?]+)$", RegexOptions.IgnoreCase);
+        if (ora.Success)
+        {
+            target?.Settings.TryAdd("dbType", "oracle");
+            return $"User Id={user};Password={pass};Data Source={ora.Groups["host"].Value}:{(ora.Groups["port"].Success ? ora.Groups["port"].Value : "1521")}/{ora.Groups["svc"].Value}";
+        }
         var m = Regex.Match(url, @"^jdbc:postgresql://(?<host>[^:/]+)(:(?<port>\d+))?/(?<db>[^?]+)");
         if (!m.Success)
         {
-            r.Unsupported.Add($"Database URL \"{url}\" is not PostgreSQL or SQL Server. Only those two are supported at the moment.");
+            r.Unsupported.Add($"Database URL \"{url}\" is not PostgreSQL, SQL Server, MySQL/MariaDB or Oracle.");
             return "";
         }
         return $"Host={m.Groups["host"].Value};Port={(m.Groups["port"].Success ? m.Groups["port"].Value : "5432")};Database={m.Groups["db"].Value};Username={user};Password={pass}";
@@ -446,9 +459,17 @@ public static class MirthImporter
         };
     }
 
+    /// <summary>
+    /// Mirth Mapper / Message Builder: the mapping and the default value are both JavaScript expressions. An empty mapping
+    /// is the empty string; a mapping that throws gives the empty string (as Mirth's generated try/catch does); then the default applies.
+    /// </summary>
     private static string DefaultWrap(string expr, string defaultValue)
-        => defaultValue.Length == 0 ? expr
-            : $"(function(){{ var v = {expr}; return (v === undefined || v === null || String(v) === '') ? {Lit(defaultValue)} : v; }})()";
+    {
+        var e = string.IsNullOrWhiteSpace(expr) ? "''" : expr.Trim().TrimEnd(';');
+        var d = defaultValue.Trim().TrimEnd(';');
+        return d.Length == 0 && !string.IsNullOrWhiteSpace(expr) ? e
+            : $"(function(){{ var v; try {{ v = {e}; }} catch (__e) {{ v = ''; }} return (v === undefined || v === null || String(v) === '') ? {(d.Length == 0 ? "''" : d)} : v; }})()";
+    }
 
     private static string MapRef(string scope) => scope.ToUpperInvariant() switch
     {

@@ -110,7 +110,9 @@ public class MirthDialectTests
         var (k2, ms) = Jdbc.ToConnectionString("", "jdbc:sqlserver://sql1:1433;databaseName=Supply;encrypt=false", "sa", "x");
         Assert.Equal("sqlserver", k2);
         Assert.Contains("sql1,1433", ms); Assert.Contains("Supply", ms);
-        Assert.Throws<InvalidOperationException>(() => Jdbc.ToConnectionString("", "jdbc:mysql://h/db", "u", "p"));
+        // MySQL/MariaDB and Oracle are supported since the interface inventory needed them; other products are refused
+        Assert.Equal("mysql", Jdbc.ToConnectionString("", "jdbc:mysql://h/db", "u", "p").Kind);
+        Assert.Throws<InvalidOperationException>(() => Jdbc.ToConnectionString("", "jdbc:db2://h:50000/db", "u", "p"));
     }
 
     [Fact]

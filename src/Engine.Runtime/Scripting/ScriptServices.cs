@@ -8,7 +8,7 @@ namespace Engine.Runtime.Scripting;
 /// <summary>
 /// Database access for scripts, shaped like Mirth's DatabaseConnectionFactory:
 /// createDatabaseConnection(driver, jdbcUrl, user, password), executeCachedQuery, executeUpdate, close.
-/// PostgreSQL and SQL Server only. Every target goes through the same network guard as connectors.
+/// PostgreSQL, SQL Server, MySQL/MariaDB and Oracle. Every target goes through the same network guard as connectors.
 /// </summary>
 public sealed class ScriptDb(EngineOptions options, CancellationToken ct) : IDisposable
 {
@@ -134,7 +134,29 @@ public static class Jdbc
             if (db.Length > 0) b.InitialCatalog = db;
             return ("sqlserver", b.ConnectionString);
         }
-        throw new InvalidOperationException($"Database address '{Regex.Replace(url, @"password=[^;&]*", "password=***", RegexOptions.IgnoreCase)}' is not supported. Use a PostgreSQL or SQL Server JDBC address.");
+        // jdbc:mysql://host:3306/db?useSSL=false&... and jdbc:mariadb://... (MySQL Connector/J options are mostly ignored; SSL is kept when asked for)
+        var my = Regex.Match(url, @"^jdbc:(mysql|mariadb)://(?<host>[^:/?,]+)(:(?<port>\d+))?(/(?<db>[^?;]*))?(\?(?<q>.*))?$", RegexOptions.IgnoreCase);
+        if (my.Success)
+        {
+            var b = new MySqlConnector.MySqlConnectionStringBuilder { Server = my.Groups["host"].Value, UserID = user, Password = password, ConnectionTimeout = 15, AllowZeroDateTime = true, ConvertZeroDateTime = true };
+            if (my.Groups["port"].Success) b.Port = uint.Parse(my.Groups["port"].Value);
+            if (my.Groups["db"].Value.Length > 0) b.Database = my.Groups["db"].Value;
+            foreach (var part in my.Groups["q"].Value.Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var kv = part.Split('=', 2);
+                if (kv.Length != 2) continue;
+                var k = kv[0].Trim().ToLowerInvariant(); var v = Uri.UnescapeDataString(kv[1].Trim());
+                if (k is "usessl" && v.Equals("false", StringComparison.OrdinalIgnoreCase)) b.SslMode = MySqlConnector.MySqlSslMode.None;
+                if (k is "usessl" && v.Equals("true", StringComparison.OrdinalIgnoreCase)) b.SslMode = MySqlConnector.MySqlSslMode.Required;
+                if (k is "allowpublickeyretrieval" && v.Equals("true", StringComparison.OrdinalIgnoreCase)) b.AllowPublicKeyRetrieval = true;
+                if (k is "characterencoding" or "charset") b.CharacterSet = v.Equals("UTF-8", StringComparison.OrdinalIgnoreCase) ? "utf8mb4" : v;
+            }
+            return ("mysql", b.ConnectionString);
+        }
+        var ora = Regex.Match(url, @"^jdbc:oracle:thin:@(//)?(?<host>[^:/]+)(:(?<port>\d+))?[:/](?<svc>[^?]+)$", RegexOptions.IgnoreCase);
+        if (ora.Success)
+            return ("oracle", $"User Id={user};Password={password};Data Source={ora.Groups["host"].Value}:{(ora.Groups["port"].Success ? ora.Groups["port"].Value : "1521")}/{ora.Groups["svc"].Value};Connection Timeout=15");
+        throw new InvalidOperationException($"Database address '{Regex.Replace(url, @"password=[^;&]*", "password=***", RegexOptions.IgnoreCase)}' is not supported. Use a PostgreSQL, SQL Server, MySQL/MariaDB or Oracle JDBC address.");
     }
 }
 

@@ -33,7 +33,7 @@ public static class MirthPrelude
             var methods={
               toString:function(){ return str(items); }, valueOf:function(){ return str(items); },
               toXMLString:function(){ return items.map(xml).join('\n'); },
-              length:function(){ return items.length; },
+              length:function(){ return items.length; }, __len:function(){ return items.length; },
               name:function(){ return items.length?items[0].n:null; }, localName:function(){ return items.length?items[0].n:null; },
               children:function(){ return L(flatKids(items,null)); },
               elements:function(n){ return L(flatKids(items,n===undefined?null:String(n))); },
@@ -143,6 +143,54 @@ public static class MirthPrelude
           this.getConnectionManager = function(){ return { shutdown: function(){} }; }; this.close = function(){}; }
         var HttpClients = { createDefault: function(){ return new DefaultHttpClient(); }, custom: function(){ return { build: function(){ return new DefaultHttpClient(); } }; } }, HttpClientBuilder = { create: function(){ return HttpClients.custom(); } };
         var EntityUtils = { toString: function(e){ return e ? String(e.__text) : null; }, consume: function(){} };
+        // java.net.URL + HttpURLConnection, as Mirth code templates use them; the call goes through the same guarded HTTP service
+        function __URLConn(u){ var h = [], body = null, method = 'GET', out = false, res = null, self = this;
+          this.setDoOutput = function(b){ out = !!b; }; this.setDoInput = function(){}; this.setUseCaches = function(){}; this.setConnectTimeout = function(){}; this.setReadTimeout = function(){}; this.setInstanceFollowRedirects = function(){}; this.setAllowUserInteraction = function(){};
+          this.setRequestMethod = function(m){ method = String(m).toUpperCase(); };
+          this.setRequestProperty = function(n, v){ n = String(n); for (var i = h.length - 1; i >= 0; i--) if (h[i][0].toLowerCase() === n.toLowerCase()) h.splice(i, 1); h.push([n, String(v)]); };
+          this.addRequestProperty = function(n, v){ h.push([String(n), String(v)]); };
+          this.getRequestProperty = function(n){ var x = h.filter(function(p){ return p[0].toLowerCase() === String(n).toLowerCase(); })[0]; return x ? x[1] : null; };
+          this.getOutputStream = function(){ out = true; return { __append: function(t){ body = (body === null ? '' : body) + t; }, write: function(t){ body = (body === null ? '' : body) + String(t); }, flush: function(){}, close: function(){} }; };
+          function send(){ if (res) return res; var m = (method === 'GET' && out && body !== null) ? 'POST' : method; var ct = self.getRequestProperty('Content-Type'); res = __http.Send(m, String(u), JSON.stringify(h), body, ct); return res; }
+          this.connect = function(){ send(); }; this.disconnect = function(){};
+          this.getResponseCode = function(){ return send().Status; }; this.getResponseMessage = function(){ return send().Reason; };
+          this.getInputStream = function(){ var r = send(); if (r.Status >= 400) throw new Error('Server returned HTTP response code: ' + r.Status + ' for URL: ' + u); return { __text: String(r.Body), close: function(){} }; };
+          this.getErrorStream = function(){ var r = send(); return r.Status >= 400 ? { __text: String(r.Body), close: function(){} } : null; };
+          this.getHeaderField = function(n){ var hs = JSON.parse(send().HeadersJson); var x = hs.filter(function(p){ return p[0].toLowerCase() === String(n).toLowerCase(); })[0]; return x ? x[1] : null; };
+          this.getContentType = function(){ return self.getHeaderField('Content-Type'); }; this.getURL = function(){ return { toString: function(){ return String(u); } }; };
+        }
+        java.net = { URL: function(u){ var s = String(u); this.openConnection = function(){ return new __URLConn(s); }; this.toString = function(){ return s; }; this.getHost = function(){ var m = /^[a-z]+:\/\/([^\/:?#]+)/i.exec(s); return m ? m[1] : ''; }; this.getPath = function(){ var m = /^[a-z]+:\/\/[^\/?#]+([^?#]*)/i.exec(s); return m ? m[1] : ''; }; this.getProtocol = function(){ return s.split(':')[0]; }; },
+                     URLEncoder: { encode: function(s){ return encodeURIComponent(String(s)).replace(/%20/g, '+'); } }, URLDecoder: { decode: function(s){ return decodeURIComponent(String(s).replace(/\+/g, ' ')); } } };
+        java.io.OutputStreamWriter = function(stream){ this.write = function(t){ stream.__append ? stream.__append(String(t)) : stream.write(String(t)); }; this.append = this.write; this.flush = function(){}; this.close = function(){}; };
+        java.io.BufferedWriter = java.io.OutputStreamWriter; java.io.DataOutputStream = function(stream){ this.writeBytes = function(t){ stream.__append(String(t)); }; this.write = this.writeBytes; this.flush = function(){}; this.close = function(){}; };
+        // java.text.SimpleDateFormat with the Java date patterns DateUtil already understands
+        java.text = { SimpleDateFormat: function(p){ var pat = String(p); this.format = function(d){ var ms = (d && typeof d.getTime === 'function') ? d.getTime() : Number(d); return __util.FormatDate(pat, ms); }; this.parse = function(t){ return new Date(__util.ParseDate(pat, String(t))); }; this.toPattern = function(){ return pat; }; this.setTimeZone = function(){}; this.setLenient = function(){}; } };
+        java.net.HttpURLConnection = __URLConn; __URLConn.HTTP_OK = 200; __URLConn.HTTP_CREATED = 201; __URLConn.HTTP_ACCEPTED = 202; __URLConn.HTTP_NO_CONTENT = 204; __URLConn.HTTP_BAD_REQUEST = 400; __URLConn.HTTP_UNAUTHORIZED = 401; __URLConn.HTTP_NOT_FOUND = 404; __URLConn.HTTP_INTERNAL_ERROR = 500;
+        java.net.HttpsURLConnection = __URLConn;
+        // Java strings and bytes: new java.lang.String(x), s.getBytes('UTF-8'), Base64 (text in, text out; NexBridge scripts work on text)
+        var __bytes = function(t){ return { __bytes: t, length: t.length, toString: function(){ return t; } }; };
+        java.lang.String = function(s){ var v = (s !== null && s !== undefined && s.__bytes !== undefined) ? s.__bytes : String(s === undefined ? '' : s); return new.target ? new String(v) : v; };
+        if (!String.prototype.getBytes) Object.defineProperty(String.prototype, 'getBytes', { value: function(){ return __bytes(String(this)); }, enumerable: false, configurable: true, writable: true });
+        java.util.Base64 = { getEncoder: function(){ return { encodeToString: function(b){ return __util.Base64Encode(b && b.__bytes !== undefined ? b.__bytes : String(b)); }, encode: function(b){ return __bytes(__util.Base64Encode(b && b.__bytes !== undefined ? b.__bytes : String(b))); } }; },
+                             getDecoder: function(){ return { decode: function(s){ return __bytes(__util.Base64Decode(s && s.__bytes !== undefined ? s.__bytes : String(s))); } }; } };
+        java.util.Base64.getMimeEncoder = java.util.Base64.getEncoder; java.util.Base64.getMimeDecoder = java.util.Base64.getDecoder;
+        var URL = java.net.URL, OutputStreamWriter = java.io.OutputStreamWriter, SimpleDateFormat = java.text.SimpleDateFormat;
+        // E4X Namespace / QName objects (addNamespace accepts them; NexBridge XML keeps names as written)
+        function Namespace(p, u){ if (arguments.length < 2) { u = p; p = ''; } this.prefix = p === undefined ? '' : String(p); this.uri = u === undefined ? '' : String(u); this.toString = function(){ return this.uri; }; }
+        function QName(ns, local){ if (arguments.length < 2) { local = ns; ns = null; } this.localName = String(local); this.uri = ns && ns.uri !== undefined ? ns.uri : (ns === null || ns === undefined ? '' : String(ns)); this.toString = function(){ return this.localName; }; }
+        // Mirth RawMessage for router.routeMessage(channel, new RawMessage(text, destinationIds, sourceMap)); the text is routed
+        function RawMessage(text, ids, map){ var t = (text !== null && typeof text === 'object' && typeof text.toXMLString === 'function') ? text.toXMLString() : String(text);
+          this.getRawData = function(){ return t; }; this.getDestinationMetaDataIds = function(){ return ids || null; }; this.getSourceMap = function(){ return map || null; }; this.toString = function(){ return t; }; }
+        // Mirth SerializerFactory: getSerializer('HL7V2').toXML(text) gives the XML form, fromXML(xml) gives the message text back
+        var SerializerFactory = { getSerializer: function(type){ var t = String(type === undefined || type === null ? 'XML' : type);
+            return { toXML: function(s){ return __util.ToXmlString(String(s), t); }, fromXML: function(x){ var s = (x !== null && typeof x === 'object' && typeof x.toXMLString === 'function') ? x.toXMLString() : String(x); return __util.FromXmlString(s, t); } }; } };
+        SerializerFactory.getHL7Serializer = function(){ return SerializerFactory.getSerializer('HL7V2'); };
+        // Mirth ResponseFactory and Status (what a destination or source reports back)
+        var Status = { SENT: 'SENT', ERROR: 'ERROR', QUEUED: 'QUEUED', FILTERED: 'FILTERED', PENDING: 'PENDING', RECEIVED: 'RECEIVED', TRANSFORMED: 'TRANSFORMED' };
+        var ResponseFactory = (function(){ function R(st, m, e){ return { getStatus: function(){ return st; }, getMessage: function(){ return m === undefined || m === null ? '' : String(m); }, getError: function(){ return e || ''; }, getStatusMessage: function(){ return e || ''; }, setMessage: function(x){ m = x; }, toString: function(){ return m === undefined || m === null ? '' : String(m); } }; }
+          return { getSentResponse: function(m){ return R('SENT', m); }, getErrorResponse: function(m){ return R('ERROR', m, m); }, getQueuedResponse: function(m){ return R('QUEUED', m); }, getFilteredResponse: function(m){ return R('FILTERED', m); }, getResponse: function(st, m){ return R(String(st), m); } }; })();
+        // Java strings have length(); scripts rewritten from s.length() call this, which works for strings, arrays, lists and XML lists
+        if (!Object.prototype.__len) Object.defineProperty(Object.prototype, '__len', { value: function(){ return typeof this.length === 'function' ? this.length() : (this.length !== undefined ? this.length : (typeof this.size === 'function' ? this.size() : 0)); }, enumerable: false, configurable: true, writable: true });
         var Packages = { java: java, org: { apache: { http: { client: { methods: { HttpGet: HttpGet, HttpPost: HttpPost, HttpPut: HttpPut, HttpDelete: HttpDelete }, entity: {} }, impl: { client: { DefaultHttpClient: DefaultHttpClient, HttpClients: HttpClients } }, util: { EntityUtils: EntityUtils }, entity: { StringEntity: StringEntity, ContentType: ContentType }, message: {} } } } };
         var __mapOf = function(o){ return { get:function(k){ return o.hasOwnProperty(k)?o[k]:null; }, put:function(k,v){ o[k]=v; }, containsKey:function(k){ return o.hasOwnProperty(k); }, remove:function(k){ delete o[k]; } }; };
         var connectorMap = __mapOf({}); var responseMap = __mapOf({});
@@ -189,6 +237,8 @@ public static class MirthPrelude
         var s = Regex.Replace(TranslateLiterals(code), @"default\s+xml\s+namespace\s*=\s*[^;\n]*;?", "");
         s = Regex.Replace(s, @"\.@([A-Za-z_][\w\-]*)", "['@$1']");
         s = Regex.Replace(s, @"\.\.([A-Za-z_][\w\-]*)", ".descendants('$1')");
+        // Java/E4X length() (on strings, XML lists, StringBuilder) becomes a call that works on any of them
+        s = Regex.Replace(s, @"\.length\s*\(\s*\)", ".__len()");
         s = RewriteForEach(s);
         return s;
     }
@@ -238,6 +288,24 @@ public static class MirthPrelude
             }
             if (ch == '/' && i + 1 < s.Length && s[i + 1] == '/') { var j = s.IndexOf('\n', i); if (j < 0) j = s.Length; sb.Append(s, i, j - i); i = j; continue; }
             if (ch == '/' && i + 1 < s.Length && s[i + 1] == '*') { var j = s.IndexOf("*/", i + 2, StringComparison.Ordinal); j = j < 0 ? s.Length : j + 2; sb.Append(s, i, j - i); i = j; continue; }
+            // a regular expression literal (/[^'"]/g): copied as it is, so quotes inside it do not start a string
+            if (ch == '/' && (lastSig is '(' or ',' or '=' or ':' or '[' or '!' or '&' or '|' or '?' or '{' or '}' or ';' or '\0' or '+' or '-' or '*' or '%' or '<' or '>' or '~' or '^' || lastWord is "return" or "typeof" or "case" or "in"))
+            {
+                var j = i + 1; var inClass = false; var ok = false;
+                for (; j < s.Length && s[j] != '\n'; j++)
+                {
+                    if (s[j] == '\\') { j++; continue; }
+                    if (s[j] == '[') inClass = true;
+                    else if (s[j] == ']') inClass = false;
+                    else if (s[j] == '/' && !inClass) { ok = true; break; }
+                }
+                if (ok)
+                {
+                    j++;
+                    while (j < s.Length && char.IsLetter(s[j])) j++;   // flags
+                    sb.Append(s, i, j - i); i = j; lastSig = ')'; lastWord = ""; continue;
+                }
+            }
             if (ch == '<' && i + 1 < s.Length && char.IsLetter(s[i + 1]) && (lastSig is '=' or '(' or ',' or ':' or '[' or '\0' || lastWord == "return"))
             {
                 var pos = i;
@@ -355,10 +423,15 @@ public static class MirthPrelude
         var list = new List<string>();
         void Add(string pattern, string why) { if (Regex.IsMatch(code, pattern)) list.Add(why); }
         // Java classes NexBridge imitates (HttpClient, java.util lists and maps, BufferedReader) are not blockers
-        var java = Regex.Replace(code, @"importPackage\(\s*Packages\.(org\.apache\.http[\w.]*|java\.(util|io|lang))\s*\)|\b(Packages\.)?java\.(util\.(ArrayList|LinkedList|Vector|HashMap|LinkedHashMap|TreeMap|Hashtable|Date)|io\.(BufferedReader|InputStreamReader|StringReader)|lang\.(String|StringBuilder|Integer|Double|System))\b|\bPackages\.org\.apache\.http\.[\w.]+", "");
-        if (Regex.IsMatch(java, @"\bPackages\.|\bnew\s+java\.|\bjava\.(lang|io|util|sql|net)\.|\bJavaImporter\b|\bnew\s+Packages|\bimportPackage\(\s*(Packages\.)?(java|javax|org|com|net)\.")) list.Add("Java classes");
+        var java = Regex.Replace(code, @"importPackage\(\s*Packages\.(org\.apache\.http[\w.]*|java\.(util|io|lang|net|text))\s*\)|\b(Packages\.)?java\.(util\.(ArrayList|LinkedList|Vector|HashMap|LinkedHashMap|TreeMap|Hashtable|Date)|io\.(BufferedReader|InputStreamReader|StringReader|OutputStreamWriter|BufferedWriter|DataOutputStream)|lang\.(String|StringBuilder|Integer|Double|System)|net\.(URL|HttpURLConnection|HttpsURLConnection|URLEncoder|URLDecoder)|text\.SimpleDateFormat|util\.Base64)\b|\b(Packages\.)?org\.apache\.http\.[\w.]+", "");
+        // also Java classes written without the Packages. prefix (new org.apache.poi..., com.foo.Bar.method())
+        java = Regex.Replace(java, @"'(?:[^'\\\n]|\\.)*'|""(?:[^""\\\n]|\\.)*""", "''");   // a driver name in quotes is not Java code
+        java = Regex.Replace(java, @"/\*[\s\S]*?\*/|//[^\n]*", "");                     // nor is a class named in a comment
+        if (Regex.IsMatch(java, @"\bPackages\.|\bnew\s+java\.|\bjava\.(lang|io|util|sql|net|text|nio|security)\.|\bJavaImporter\b|\bnew\s+Packages|\bimportPackage\(\s*(Packages\.)?(java|javax|org|com|net)\.|\b(new\s+)?(javax|org|com)\.[a-z]\w*\.[a-z][\w.]*\.[A-Z]\w*")) list.Add("Java classes");
         Add(@"\.getConnection\(\)|\bDriverManager\b|\bprepareStatement\(", "direct JDBC connections (use executeCachedQuery or executeUpdate)");
-        Add(@"\bHTTPUtil\b|\bSMTPConnectionFactory\b|\bAttachmentUtil\b|\bSerializerFactory\b|\bObjectUtil\b|\bXmlUtil\b", "Mirth utility classes (HTTPUtil, e-mail, attachments)");
+        Add(@"\bHTTPUtil\b|\bSMTPConnectionFactory\b|\bAttachmentUtil\b|\bObjectUtil\b|\bXmlUtil\b", "Mirth utility classes (HTTPUtil, e-mail, attachments)");
+        // SerializerFactory is provided for getSerializer(...).toXML / fromXML; other serializer methods are not
+        Add(@"\bSerializerFactory\s*\.\s*(?!getSerializer\b|getHL7Serializer\b)\w+", "SerializerFactory methods other than getSerializer");
         Add(@"\bnew\s+(String|Date|Array|Object)\s*\(\s*\)\.getClass|\bgetClass\(\)", "Java reflection");
         Add(@"\bsource(Map)?\.get\(\s*['""]fileName", "");     // supported later through sourceMap
         list.RemoveAll(string.IsNullOrEmpty);

@@ -60,6 +60,9 @@ public sealed class ScriptUtil
     public string ConvertDate(string inPattern, string outPattern, string text)
         => DateTime.ParseExact(text, DotNetPattern(inPattern), Inv).ToString(DotNetPattern(outPattern), Inv);
     public string XmlToTree(string xml) => MessageXml.ToTreeJson(xml, "xml");
+    /// <summary>Mirth SerializerFactory: a message (HL7 v2, X12, delimited...) as Mirth-style XML, and back.</summary>
+    public string ToXmlString(string text, string type) => MessageXml.ToXml(text, type).ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
+    public string FromXmlString(string xml, string type) => MessageXml.FromXml(System.Xml.Linq.XElement.Parse(xml), type);
 }
 
 public sealed class ScriptContext
