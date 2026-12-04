@@ -106,6 +106,8 @@ public static class ConnectorFactory
         "jms" => new JmsSource(c),
         "imap" => new EmailSource(c),
         "fhir" => new HttpSource(c),
+        "astm" => new AstmSource(c),
+        "serial" => new SerialSource(c),
         _ => throw new ArgumentException($"Unknown source connector type '{c.Config.Type}'.")
     };
 
@@ -127,9 +129,11 @@ public static class ConnectorFactory
         "dicom" => new DicomDestination(c),
         "jms" => new JmsDestination(c),
         "document" => new DocumentDestination(c),
+        "astm" => new AstmDestination(c),
+        "serial" => new SerialDestination(c),
         _ => throw new ArgumentException($"Unknown destination connector type '{c.Config.Type}'.")
     };
 
-    public static readonly string[] SourceTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "api", "s3", "dicom", "channel", "script", "soap", "jms", "imap", "fhir"];
-    public static readonly string[] DestinationTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "channel", "smtp", "s3", "dicom", "soap", "fhir", "script", "jms", "document"];
+    public static readonly string[] SourceTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "api", "s3", "dicom", "channel", "script", "soap", "jms", "imap", "fhir", "astm", "serial"];
+    public static readonly string[] DestinationTypes = ["file", "sftp", "ftp", "http", "mllp", "kafka", "db", "channel", "smtp", "s3", "dicom", "soap", "fhir", "script", "jms", "document", "astm", "serial"];
 }

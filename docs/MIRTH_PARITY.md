@@ -11,7 +11,7 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | Message browser, search, reprocess, bulk reprocess | Done | Server-side paging and sort |
 | Channel dependencies, groups, tags | Done | Groups and tags on the Channels page; "Depends on" starts the needed channels first and refuses circles |
 | Message pruning and archiving | Done | Pruning by age; messages are archived first to a gzip file or S3 (S3 untested live) |
-| Attachments | Partly | Binary content as base64; no large-object store |
+| Attachments | Done | Attachment handler (see below); binary content as Base64 |
 | Code template libraries | Done | "Code library", shared JavaScript functions |
 | Global, channel and source maps | Done | `globalMap`, `channelMap`, `sourceMap` (`$g`, `$c`, `$s`) |
 | Channel history and rollback | Done | Every save keeps a version |
@@ -112,7 +112,7 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | External Script step | Not planned (runs files from the server disk; use the code library) |
 | Resources (custom Java libraries) | Not applicable |
 | Settings: per-channel data pruner | Done: days to keep messages, days to keep content, archive on/off per channel |
-| Settings: background colour per user | Not yet |
+| Settings: background colour per user | Done ("My colour" in the account menu: a stripe on every page, only for that person) |
 
 ## Added in this round (all tested)
 
@@ -127,18 +127,26 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | Custom metadata columns | Done. Up to 20 values per channel (HL7 field, X12 element, JSON or XML path, pattern), shown and searchable on the Messages page. |
 | Batch processing | Done for file, SFTP, FTP and S3 sources (and HTTP): lines, HL7 (one per MSH), X12 (one per ST..SE with its envelope), CSV rows, XML elements, JSON array items. |
 | Email Reader | Done. IMAP source: the mail body or each attachment becomes a message; filters by sender and subject; mark read, move or delete afterwards. |
-| FHIR Listener (commercial FHIR connector) | Done. Create (POST), update (PUT), Bundle, CapabilityStatement at /metadata, OperationOutcome errors, allowed resource types. Search and read are not offered. |
-| SSL Manager (commercial) | Done per connector. A client certificate (PFX) for mutual TLS and a private CA to trust, on HTTP, SOAP, FHIR and REST API connectors. There is no central certificate store page. |
+| FHIR Listener (commercial FHIR connector) | Done. Create (POST), update (PUT), Bundle, CapabilityStatement at /metadata, OperationOutcome errors, allowed resource types. Since the next round also read, version read, history, delete and search (see below). |
+| SSL Manager (commercial) | Done per connector. A client certificate (PFX) for mutual TLS and a private CA to trust, on HTTP, SOAP, FHIR and REST API connectors. Since the next round also a central certificate store (see below). |
 | Message Generator (commercial) | Done. HL7 ADT/ORM, X12 850/810, JSON orders or your own template, sent through a running channel. |
+
+## Added in the round after (all tested)
+
+| Mirth feature | NexBridge |
+|---|---|
+| Respond from a destination | Done. HTTP, SOAP and MLLP sources can reply with what one destination's system answered (setting "Reply to the caller with"). The caller waits up to the set time (default 30 s); after that it is told so and the delivery still goes ahead. A Channel Writer gets the other channel's reply the same way. |
+| Response transformers | Done for HTTP, SOAP, MLLP, FHIR and Channel Writer destinations. msg is the answer; the result is stored with the delivery (shown on the message) and is what the caller gets. An error in it fails the delivery so it retries. |
+| Attachment handler | Done. HL7 (OBX of type ED/RP), a pattern, or the whole message. Large parts are stored apart, the message keeps `${ATTACH:id}`, destinations get them back unless switched off per destination, and the message page can open or download them. |
+| ASTM E1381 / E1394 | Done over TCP: listener (instruments send results) and sender. ENQ/ACK handshake, frame numbers, checksums, NAK and resend, frames split at 240 characters. Tested against our own implementation of the protocol, not a real analyser. |
+| Serial ports (RS-232) | Built (source and destination; framing ASTM, MLLP, line or end character). Off unless the server sets Engine:AllowSerialPorts=true, because it opens ports of the machine itself. Not tested: the test machine has no serial device. |
+| Alert groups | Done. Named lists of e-mail addresses and a Teams/webhook address, used by many alert rules. |
+| Alert escalation | Done. An alert that nobody acknowledges within the set minutes goes to the escalation groups, once. Acknowledge (with a note) on the Recent Alerts tab. |
+| Certificate store (SSL Manager) | Done. Certificates page: client certificates (PFX with private key) and CA certificates (PEM), checked on upload, with expiry warnings and the channels that use each. Connectors choose one by name; replacing it restarts those channels. Content and passwords are never sent back to the browser. |
+| FHIR Listener: read and search | Done. Read, version read (`_history/{v}`), history, delete, search with paging (`_count`, next link): `_id`, `_lastUpdated`, identifier, name, family, given, gender, birthdate, status, code, subject/patient, encounter, date, telecom, address-city, address-postalcode, category, `:exact`, comma for OR, and any dotted path (for example `?code.text=glucose`). Not supported: chained parameters, `_include`, `_has`, sorting, and the date prefixes other than on `_lastUpdated`. |
 
 ## Still not built
 
 | Mirth feature | Why or what instead |
 |---|---|
-| Respond from a destination (source waits for a destination's reply) | Deliveries are queued; the HTTP, SOAP and FHIR sources answer when the message is stored. |
-| Response transformers | Not built. |
-| Attachment handler (move large parts of a message aside) | Large messages already go to the blob store. |
-| ASTM E1381/E1394, serial ports | Not built (laboratory devices). |
-| Alert escalation, alert groups | Alerts go to webhooks (Teams) and e-mail. Escalation is not built. |
-| Central certificate store page | Certificates are set per connector. |
 | External Script step, custom Java libraries | Not planned: they run code from the server disk. Use the code library. |

@@ -15,6 +15,8 @@ public sealed class EngineOptions
     /// <summary>When false, HTTP/SFTP/MLLP targets in private or loopback ranges are blocked.</summary>
     public bool AllowPrivateNetworkTargets { get; set; }
     public bool AllowCSharpScripts { get; set; } = true;
+    /// <summary>Serial (RS-232) connectors open ports of the machine itself, so they are off unless the server is set up for devices.</summary>
+    public bool AllowSerialPorts { get; set; }
     /// <summary>Set false on nodes that should serve the API only.</summary>
     public bool RunEngine { get; set; } = true;
     public int ScriptTimeoutSeconds { get; set; } = 10;
@@ -51,6 +53,10 @@ public sealed record InboundMessage(string Content, IReadOnlyDictionary<string, 
 public sealed record SinkResult(Guid MessageId, string Status, string? Error)
 {
     public bool Failed => Status == MessageStatus.Error;
+    /// <summary>"Respond from" a destination: what that destination answered (after its response transformer). Null = use the source's own reply.</summary>
+    public string? Response { get; init; }
+    /// <summary>The destination the source responds with failed or did not answer in time.</summary>
+    public bool ResponseFailed { get; init; }
 }
 
 public delegate Task<SinkResult> MessageSink(InboundMessage message, CancellationToken ct);
@@ -87,6 +93,12 @@ public interface IDestinationConnector : IAsyncDisposable
 {
     /// <summary>Throw on failure; the dispatcher retries with back-off.</summary>
     Task SendAsync(OutboundMessage message, CancellationToken ct);
+}
+
+/// <summary>A destination whose system answers (HTTP body, SOAP reply, HL7 ACK). The answer is stored, can be transformed, and a source can reply with it.</summary>
+public interface IResponseDestination : IDestinationConnector
+{
+    Task<string?> SendForResponseAsync(OutboundMessage message, CancellationToken ct);
 }
 
 /// <summary>Replaces {{name}} tokens in file names, URLs, topics and SQL-free templates.</summary>

@@ -258,12 +258,15 @@ public static class EngineEndpoints
             return Results.Ok(new { done, skipped });
         }).RequireAuthorization(Policies.Editor);
 
-        mg.MapGet("/{id:guid}", async (Guid id, HttpContext http, MessageRepo repo, AuditRepo audit, ChannelAccessRepo access) =>
+        mg.MapGet("/{id:guid}", async (Guid id, HttpContext http, MessageRepo repo, AuditRepo audit, ChannelAccessRepo access, AttachmentRepo attachments) =>
         {
             var tid = http.TenantId();
             var (m, content, dests) = await repo.GetAsync(tid, id);
             if (m is null || !(await access.DeniedAsync(http)).CanView(m.ChannelId)) return Results.NotFound();
             await audit.WriteAsync(tid, http.UserId(), http.Email(), "message.viewed", "message", id.ToString(), null, http.Ip());
+            // attachments of this message, and of the original when it was reprocessed (its content still has the original's tokens)
+            var att = await attachments.ListAsync(tid, id);
+            if (att.Count == 0 && m.OriginalMessageId is { } orig) att = await attachments.ListAsync(tid, orig);
             return Results.Ok(new
             {
                 message = m,
@@ -271,7 +274,8 @@ public static class EngineEndpoints
                 transformed = content.GetValueOrDefault("transformed"),
                 ack = content.GetValueOrDefault("ack"),
                 validation = content.GetValueOrDefault("validation"),
-                destinations = dests
+                destinations = dests,
+                attachments = att
             });
         });
 
@@ -398,61 +402,19 @@ public static class EngineEndpoints
                 ["source"] = "http", ["contentType"] = req.ContentType ?? "", ["remoteAddress"] = req.HttpContext.Connection.RemoteIpAddress?.ToString() ?? ""
             };
             var res = await src.ReceiveAsync(new InboundMessage(Encoding.UTF8.GetString(ms.ToArray()), map, req.Headers["X-Correlation-Id"].FirstOrDefault()), ct);
+            // "Respond from" a destination: the caller gets what that destination's system answered
+            if (res.Response is not null || res.ResponseFailed)
+            {
+                req.HttpContext.Response.Headers["X-Message-Id"] = res.MessageId.ToString();
+                var type = rt.Config.Source.Get("responseContentType", "text/plain");
+                return Results.Text(res.Response ?? "", type, Encoding.UTF8, res.ResponseFailed || res.Failed ? 502 : 200);
+            }
             return res.Failed
                 ? Results.Json(new { messageId = res.MessageId, status = res.Status, error = res.Error }, statusCode: 422)
                 : Results.Json(new { messageId = res.MessageId, status = res.Status }, statusCode: 202);
         }).AllowAnonymous().RequireRateLimiting("ingest");
 
-        // FHIR Listener: a small FHIR R4 REST endpoint per channel. POST /fhir/{channel}/{type} creates, PUT .../{type}/{id} updates,
-        // POST /fhir/{channel} takes a Bundle, GET /fhir/{channel}/metadata returns the CapabilityStatement. Errors are OperationOutcome.
-        static IResult Outcome(int status, string severity, string code, string text) => Results.Json(new
-        {
-            resourceType = "OperationOutcome",
-            issue = new[] { new { severity, code, diagnostics = text } }
-        }, contentType: "application/fhir+json", statusCode: status);
-        app.MapMethods("/fhir/{channelId:guid}/{**path}", ["GET", "POST", "PUT"], async (Guid channelId, string? path, HttpRequest req, EngineManager engine, EngineOptions opts, CancellationToken ct) =>
-        {
-            var rt = engine.Get(channelId);
-            if (rt?.Source is not HttpSource src || rt.Config.Source.Type != "fhir") return Outcome(404, "error", "not-found", "No FHIR listener at this address.");
-            var parts = (path ?? "").Split('/', StringSplitOptions.RemoveEmptyEntries);
-            var types = rt.Config.Source.Get("resourceTypes").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (HttpMethods.IsGet(req.Method) && parts is ["metadata"])
-                return Results.Json(new
-                {
-                    resourceType = "CapabilityStatement", status = "active", date = DateTime.UtcNow.ToString("yyyy-MM-dd"), kind = "instance", fhirVersion = "4.0.1",
-                    format = new[] { "application/fhir+json" },
-                    rest = new[] { new { mode = "server", resource = (types.Length > 0 ? types : ["Patient", "Encounter", "Observation", "Bundle"]).Select(t => new { type = t, interaction = new[] { new { code = "create" }, new { code = "update" } } }) } }
-                }, contentType: "application/fhir+json");
-            if (!src.CheckKey(req.Headers["X-Api-Key"].FirstOrDefault() ?? (req.Headers.Authorization.FirstOrDefault() is { } a && a.StartsWith("Bearer ") ? a[7..] : null)))
-                return Outcome(401, "error", "security", "Send the API key in X-Api-Key or as a Bearer token.");
-            if (HttpMethods.IsGet(req.Method)) return Outcome(405, "error", "not-supported", "This listener accepts create (POST) and update (PUT).");
-            if (req.ContentLength > opts.MaxMessageBytes) return Outcome(413, "error", "too-costly", "The request is too large.");
-            using var sr = new StreamReader(req.Body, Encoding.UTF8);
-            var body = await sr.ReadToEndAsync(ct);
-            System.Text.Json.Nodes.JsonNode? res;
-            try { res = System.Text.Json.Nodes.JsonNode.Parse(body); } catch (System.Text.Json.JsonException ex) { return Outcome(400, "error", "invalid", "The body is not JSON: " + ex.Message); }
-            var rtype = res?["resourceType"]?.ToString() ?? "";
-            var urlType = parts.ElementAtOrDefault(0) ?? "Bundle";
-            if (rtype.Length == 0) return Outcome(400, "error", "required", "The resource has no resourceType.");
-            if (!rtype.Equals(urlType, StringComparison.Ordinal)) return Outcome(400, "error", "invalid", $"The address is for {urlType} but the body is a {rtype}.");
-            if (types.Length > 0 && !types.Contains(rtype)) return Outcome(422, "error", "not-supported", $"This listener does not accept {rtype}.");
-            var id = parts.ElementAtOrDefault(1);
-            if (HttpMethods.IsPut(req.Method) && string.IsNullOrEmpty(id)) return Outcome(400, "error", "required", "Update needs the resource id in the address.");
-            if (id is not null && res?["id"]?.ToString() is { Length: > 0 } bodyId && bodyId != id) return Outcome(400, "error", "invalid", "The id in the address and in the body differ.");
-            var map = new Dictionary<string, string>
-            {
-                ["source"] = "fhir", ["resourceType"] = rtype, ["interaction"] = HttpMethods.IsPut(req.Method) ? "update" : "create",
-                ["resourceId"] = id ?? res?["id"]?.ToString() ?? "", ["remoteAddress"] = req.HttpContext.Connection.RemoteIpAddress?.ToString() ?? ""
-            };
-            var r = await src.ReceiveAsync(new InboundMessage(body, map, req.Headers["X-Correlation-Id"].FirstOrDefault()), ct);
-            if (r.Failed) return Outcome(422, "error", "processing", r.Error ?? "The message could not be processed.");
-            var newId = id ?? r.MessageId.ToString("N");
-            var headers = req.HttpContext.Response.Headers;
-            headers.Location = $"{req.Scheme}://{req.Host}/fhir/{channelId}/{rtype}/{newId}/_history/1";
-            headers.ETag = "W/\"1\"";
-            if (res is System.Text.Json.Nodes.JsonObject o) { o["id"] = newId; o["meta"] = new System.Text.Json.Nodes.JsonObject { ["versionId"] = "1", ["lastUpdated"] = DateTime.UtcNow.ToString("o") }; }
-            return Results.Json(res, contentType: "application/fhir+json", statusCode: HttpMethods.IsPut(req.Method) ? 200 : 201);
-        }).AllowAnonymous().RequireRateLimiting("ingest");
+        FhirEndpoints.Map(app);
 
         // Web Service Listener (SOAP): POST a SOAP envelope, GET ?wsdl for the service description
         app.MapMethods("/ws/{channelId:guid}", ["GET", "POST"], async (Guid channelId, HttpRequest req, EngineManager engine, EngineOptions opts, CancellationToken ct) =>
@@ -477,6 +439,8 @@ public static class EngineEndpoints
             catch (System.Xml.XmlException ex) { return Results.Text(Soap.Fault("Client", "The request is not a SOAP envelope: " + ex.Message), "text/xml", statusCode: 400); }
             var map = new Dictionary<string, string> { ["source"] = "soap", ["soapAction"] = req.Headers["SOAPAction"].FirstOrDefault()?.Trim('"') ?? "", ["remoteAddress"] = req.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "" };
             var res = await src.ReceiveAsync(new InboundMessage(body, map), ct);
+            if (res.ResponseFailed) return Results.Text(Soap.Fault("Server", res.Response ?? "The destination did not answer."), "text/xml", statusCode: 500);
+            if (res.Response is not null) return Results.Text(Soap.Wrap(res.Response), "text/xml");
             return res.Failed
                 ? Results.Text(Soap.Fault("Server", res.Error ?? "The message could not be processed."), "text/xml", statusCode: 500)
                 : Results.Text(Soap.Response(res.MessageId, res.Status), "text/xml");

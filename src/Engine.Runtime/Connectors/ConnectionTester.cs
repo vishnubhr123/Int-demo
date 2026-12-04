@@ -29,13 +29,15 @@ public static class ConnectionTester
         try
         {
             var type = (cfg.Type ?? "").ToLowerInvariant();
-            var listener = role == "source" && type is "http" or "soap" or "fhir" or "mllp" or "dicom";
+            var listener = role == "source" && type is "http" or "soap" or "fhir" or "mllp" or "dicom" or "astm";
             var msg = listener ? await Listener(type, cfg, steps, cts.Token) : type switch
             {
                 "sftp" => await Sftp(cfg, o, steps, cts.Token),
                 "ftp" or "ftps" => await Ftp(cfg, o, steps, cts.Token),
                 "http" or "api" or "soap" or "fhir" => await Http(cfg, o, steps, cts.Token),
                 "mllp" => await Tcp(cfg.Require("host"), cfg.GetInt("port", 2575), o, steps, cts.Token),
+                "astm" => await Tcp(cfg.Require("host"), cfg.GetInt("port", 5000), o, steps, cts.Token),
+                "serial" => SerialCheck(cfg, o, steps),
                 "kafka" => await Kafka(cfg, o, steps, cts.Token),
                 "db" or "postgres" => await Database(cfg, o, steps, cts.Token),
                 "smtp" or "email" => await Smtp(cfg, o, steps, cts.Token),
@@ -192,7 +194,7 @@ public static class ConnectionTester
             steps.Add("Messages arrive on the NexBridge web address; no extra port is needed");
             return type == "soap" ? "Partners call /ws/{channel id} on this server (WSDL at ?wsdl). Nothing else to open." : "Partners POST to /ingest/{channel id} on this server. Nothing else to open.";
         }
-        var port = cfg.GetInt("port", type == "mllp" ? 6661 : 11112);
+        var port = cfg.GetInt("port", type == "mllp" ? 6661 : type == "astm" ? 5000 : 11112);
         if (port is < 1 or > 65535) throw new ArgumentException("The port must be between 1 and 65535.");
         var bind = System.Net.IPAddress.TryParse(cfg.Get("bindAddress", "0.0.0.0"), out var ip) ? ip : System.Net.IPAddress.Any;
         try
@@ -240,6 +242,18 @@ public static class ConnectionTester
     }
 
     /// <summary>Local and mounted folders: the path must be inside the tenant's data root and the server must be able to write there.</summary>
+    private static string SerialCheck(ConnectorConfig cfg, EngineOptions o, List<string> steps)
+    {
+        if (!o.AllowSerialPorts) throw new InvalidOperationException("Serial ports are switched off on this server (Engine:AllowSerialPorts).");
+        var name = cfg.Require("portName");
+        var ports = System.IO.Ports.SerialPort.GetPortNames();
+        steps.Add(ports.Length == 0 ? "This server has no serial ports" : "Serial ports on this server: " + string.Join(", ", ports));
+        if (!ports.Contains(name, StringComparer.OrdinalIgnoreCase)) throw new InvalidOperationException($"There is no port {name} on this server.");
+        using var p = Serial.Open(cfg, o);
+        steps.Add($"{name} opened at {p.BaudRate} baud");
+        return $"Port {name} can be opened.";
+    }
+
     private static string Folder(ConnectorConfig cfg, EngineOptions o, Guid? tenantId, List<string> steps)
     {
         var dir = cfg.Get("directory");

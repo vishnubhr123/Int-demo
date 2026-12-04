@@ -33,6 +33,28 @@ const Configuration = lazy(() => import('./pages/Configuration').then(m => ({ de
 const Settings = lazy(() => import('./pages/Settings').then(m => ({ default: m.Settings })))
 const Backup = lazy(() => import('./pages/Backup').then(m => ({ default: m.Backup })))
 const Schedules = lazy(() => import('./pages/Operations').then(m => ({ default: m.Schedules })))
+const Certificates = lazy(() => import('./pages/Certificates').then(m => ({ default: m.Certificates })))
+
+const COLORS: [string, string][] = [['', 'None'], ['#1f6feb', 'Blue'], ['#0f7b4f', 'Green'], ['#b45309', 'Amber'], ['#b91c1c', 'Red'], ['#7c3aed', 'Purple'], ['#0e7490', 'Teal']]
+
+/** Per-user colour (Mirth: background colour per user), for example to see at once which server or role you are working in. */
+function UserColor({ value, onClose, onSaved }: { value: string; onClose: () => void; onSaved: (c: string) => void }) {
+  const [c, setC] = useState(value)
+  const [error, setError] = useState<string | null>(null)
+  async function save() { try { const r = await api<{ color: string }>('/api/me/color', { method: 'PUT', body: { color: c } }); onSaved(r.color); onClose() } catch (e) { setError((e as Error).message) } }
+  return (
+    <Modal title="My colour" onClose={onClose}>
+      <div className="stack" data-testid="user-color">
+        <p className="small muted">Shown as a stripe at the top of every page and on the menu header, only for you. Handy when you work in several servers or tenants.</p>
+        <div className="row wrap">{COLORS.map(([v, l]) => <button key={l} type="button" className={c === v ? 'primary' : ''} onClick={() => setC(v)} aria-label={l}>
+          <span style={{ display: 'inline-block', width: 14, height: 14, borderRadius: 3, background: v || 'transparent', border: '1px solid #9aa4b2', marginRight: 6, verticalAlign: 'middle' }} />{l}</button>)}</div>
+        <Field label="Or any colour"><input type="color" value={c || '#1f6feb'} onChange={e => setC(e.target.value)} aria-label="Colour" /></Field>
+        <ErrorText error={error} />
+        <div className="row"><button className="primary" onClick={save}>Save</button><button onClick={onClose}>Cancel</button></div>
+      </div>
+    </Modal>
+  )
+}
 
 function Item({ to, icon, label, end }: { to: string; icon: string; label: string; end?: boolean }) {
   return <NavLink to={to} end={end} title={label}><Icon name={icon} /><span className="nav-label">{label}</span></NavLink>
@@ -119,6 +141,9 @@ function Shell() {
   const [twoStep, setTwoStep] = useState(false)
   const [drawer, setDrawer] = useState(false)
   const [pub, setPub] = useState<PublicSettings | null>(null)
+  const [color, setColor] = useState('')
+  const [colorOpen, setColorOpen] = useState(false)
+  useEffect(() => { api<{ color: string }>('/api/me/color').then(r => setColor(r.color)).catch(() => {}) }, [])
   useEffect(() => { getPublicSettings().then(p => { setPub(p); if (p.environmentName) document.title = `[${p.environmentName}] NexBridge` }) }, [])
   // idle sign-out (Settings > Server)
   useEffect(() => {
@@ -142,7 +167,7 @@ function Shell() {
     <div className="shell">
       {drawer && <div className="backdrop" onClick={() => setDrawer(false)} aria-hidden />}
       <aside className={`${collapsed ? 'collapsed' : ''} ${drawer ? 'open' : ''}`} aria-label="Main menu">
-        <div className="side-head">
+        <div className="side-head" style={color ? { boxShadow: `inset 0 4px 0 ${color}` } : undefined}>
           <div className="logo">NB</div>
           <div className="side-title"><strong>NexBridge</strong><span>{sub}</span></div>
           <button className="collapse" onClick={toggle} aria-label={collapsed ? 'Expand menu' : 'Collapse menu'}><Icon name={collapsed ? 'chevronRight' : 'chevronLeft'} size={18} /></button>
@@ -165,6 +190,7 @@ function Shell() {
           <Item to="/mappings" icon="mapping" label="Mapping Studio" />
           <Item to="/code-library" icon="code" label="Code library" />
           <Item to="/configuration" icon="key" label="Configuration" />
+          <Item to="/certificates" icon="shield" label="Certificates" />
           <Item to="/partners" icon="users" label="Partners" />
           {can('Editor') && <Item to="/import" icon="import" label="Import from Mirth" />}
           <div className="section">Help</div>
@@ -186,12 +212,13 @@ function Shell() {
               <TenantSwitcher />
               <button onClick={() => { setMenu(false); setPw(true) }}><Icon name="key" size={16} /> Change password</button>
               <button onClick={() => { setMenu(false); setTwoStep(true) }}><Icon name="key" size={16} /> Two-step sign-in{me?.mfaEnabled ? ' (on)' : ''}</button>
+              <button onClick={() => { setMenu(false); setColorOpen(true) }}><Icon name="gear" size={16} /> My colour</button>
               <button onClick={() => { session.token = null; logout() }}><Icon name="logout" size={16} /> Sign out</button>
             </div>
           )}
         </div>
       </aside>
-      <main>
+      <main style={color ? { borderTop: `5px solid ${color}` } : undefined} data-user-color={color || undefined}>
         {pub?.environmentName && <div className="envbar" style={{ background: pub.environmentColor }} data-testid="envbar">{pub.environmentName}</div>}
         <div className="topbar">
           <button className="menu-btn" onClick={() => setDrawer(true)} aria-label="Open menu"><Icon name="menu" size={22} /></button>
@@ -218,6 +245,7 @@ function Shell() {
             <Route path="/trace" element={page(<Trace />)} />
             {can('Editor') && <Route path="/invoices" element={page(<InvoiceSetup />)} />}
           <Route path="/configuration" element={page(<Configuration />, true)} />
+          <Route path="/certificates" element={page(<Certificates />, true)} />
           {can('Editor') && <Route path="/import" element={page(<ImportMirth />)} />}
           {can('Admin') && <Route path="/users" element={page(<Users />, true)} />}
           {can('Admin') && <Route path="/backup" element={page(<Backup />)} />}
@@ -229,6 +257,7 @@ function Shell() {
       </main>
       {pw && <ChangeOwnPassword onClose={() => setPw(false)} />}
       {twoStep && <TwoStep onClose={() => setTwoStep(false)} />}
+      {colorOpen && <UserColor value={color} onClose={() => setColorOpen(false)} onSaved={setColor} />}
       <ToastContainer />
     </div>
   )

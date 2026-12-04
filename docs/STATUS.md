@@ -42,6 +42,10 @@ All nine phases have working code. Honest limits are listed at the end.
 - Shadow check: run recorded input through a mapping and compare with the output the old system produced (Backup page, POST /api/mappings/shadow-compare). Only one message at a time in the UI; the API takes up to 500.
 - Browser test now also covers the template gallery and the Backup page.
 
+## Added in the latest round (tested unless noted)
+- Respond from a destination and response transformers; attachment handler; ASTM over TCP; serial ports (built, not tested on hardware, off by default); alert groups and escalation with acknowledgment; certificate store page; FHIR Listener read, history, delete and search; per-user colour. See `docs/MIRTH_PARITY.md`.
+- The IMAP Email Reader now reads on one server only (it uses the source lease like file and SFTP sources), so two servers do not take the same mail.
+
 ## Measured load (laptop, one channel, HTTP in, file out, PostgreSQL in Docker)
 - 5,000 messages of 500 bytes, 40 parallel senders: about 167 delivered per second (`web/e2e/load.mjs`).
 - The plan target is 5,000 per second per cluster. This is about 3% of it on one laptop node, so the target is not met and has not been tuned for. The ingest limit of 1,200 per minute (`RateLimits__IngestPerMinute`) was raised for the run.

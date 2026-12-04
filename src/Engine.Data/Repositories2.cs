@@ -164,16 +164,68 @@ public sealed class AlertRuleRow
     public string? Emails { get; set; }
     public bool Enabled { get; set; }
     public DateTime? LastFiredAt { get; set; }
+    /// <summary>Alert groups that are told when the rule fires (on top of the rule's own e-mails and webhook).</summary>
+    public Guid[] GroupIds { get; set; } = [];
+    /// <summary>Escalation: when nobody acknowledges the alert within this many minutes, the escalation groups are told. Null = no escalation.</summary>
+    public int? EscalateMinutes { get; set; }
+    public Guid[] EscalateGroupIds { get; set; } = [];
 }
 
 public sealed class AlertEventRow
 {
     public long Id { get; set; }
     public Guid TenantId { get; set; }
+    public Guid? RuleId { get; set; }
     public string RuleName { get; set; } = "";
     public DateTime At { get; set; }
     public string Message { get; set; } = "";
     public string Delivered { get; set; } = "";
+    public string? AckedBy { get; set; }
+    public DateTime? AckedAt { get; set; }
+    public string AckNote { get; set; } = "";
+    public DateTime? EscalatedAt { get; set; }
+}
+
+/// <summary>Mirth alert groups: a named list of people (e-mail) and a chat or webhook address, used by many alert rules.</summary>
+public sealed class AlertGroupRow
+{
+    public Guid Id { get; set; }
+    public Guid TenantId { get; set; }
+    public string Name { get; set; } = "";
+    public string Description { get; set; } = "";
+    public string Emails { get; set; } = "";
+    public string WebhookUrl { get; set; } = "";
+    public DateTime UpdatedAt { get; set; }
+}
+
+public sealed class AlertGroupRepo(Db db)
+{
+    private const string Cols = "id, tenant_id, name, description, emails, webhook_url, updated_at";
+    public async Task<List<AlertGroupRow>> ListAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return (await c.QueryAsync<AlertGroupRow>($"select {Cols} from alert_groups order by name")).ToList();
+    }
+    public async Task<AlertGroupRow> SaveAsync(Guid tenantId, AlertGroupRow g, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        if (g.Id == Guid.Empty)
+            return await c.QuerySingleAsync<AlertGroupRow>($"insert into alert_groups(tenant_id, name, description, emails, webhook_url) values (@tenantId, @Name, @Description, @Emails, @WebhookUrl) returning {Cols}",
+                new { tenantId, g.Name, g.Description, g.Emails, g.WebhookUrl });
+        return await c.QuerySingleAsync<AlertGroupRow>($"update alert_groups set name=@Name, description=@Description, emails=@Emails, webhook_url=@WebhookUrl, updated_at=now() where id=@Id returning {Cols}", g);
+    }
+    public async Task<bool> DeleteAsync(Guid tenantId, Guid id, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        await c.ExecuteAsync("update alert_rules set group_ids = array_remove(group_ids, @id), escalate_group_ids = array_remove(escalate_group_ids, @id)", new { id });
+        return await c.ExecuteAsync("delete from alert_groups where id=@id", new { id }) > 0;
+    }
+    /// <summary>Rules that use the group (shown before deleting it).</summary>
+    public async Task<List<string>> UsedByAsync(Guid tenantId, Guid id, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return (await c.QueryAsync<string>("select name from alert_rules where @id = any(group_ids) or @id = any(escalate_group_ids) order by name", new { id })).ToList();
+    }
 }
 
 public sealed class ScheduleRow
@@ -192,7 +244,7 @@ public sealed class ScheduleRow
 
 public sealed class AlertRepo(Db db)
 {
-    private const string RuleCols = "id, tenant_id, name, kind, channel_id, threshold, window_minutes, cooldown_minutes, check_cron, timezone, webhook_url, emails, enabled, last_fired_at";
+    private const string RuleCols = "id, tenant_id, name, kind, channel_id, threshold, window_minutes, cooldown_minutes, check_cron, timezone, webhook_url, emails, enabled, last_fired_at, group_ids, escalate_minutes, escalate_group_ids";
 
     public async Task<List<AlertRuleRow>> ListAsync(Guid tenantId, CancellationToken ct = default)
     {
@@ -212,14 +264,15 @@ public sealed class AlertRepo(Db db)
         if (r.Id == Guid.Empty)
             return await c.QuerySingleAsync<AlertRuleRow>(
                 $"""
-                insert into alert_rules(tenant_id, name, kind, channel_id, threshold, window_minutes, cooldown_minutes, check_cron, timezone, webhook_url, emails, enabled)
-                values (@tenantId, @Name, @Kind, @ChannelId, @Threshold, @WindowMinutes, @CooldownMinutes, @CheckCron, @Timezone, @WebhookUrl, @Emails, @Enabled)
+                insert into alert_rules(tenant_id, name, kind, channel_id, threshold, window_minutes, cooldown_minutes, check_cron, timezone, webhook_url, emails, enabled, group_ids, escalate_minutes, escalate_group_ids)
+                values (@tenantId, @Name, @Kind, @ChannelId, @Threshold, @WindowMinutes, @CooldownMinutes, @CheckCron, @Timezone, @WebhookUrl, @Emails, @Enabled, @GroupIds, @EscalateMinutes, @EscalateGroupIds)
                 returning {RuleCols}
-                """, new { tenantId, r.Name, r.Kind, r.ChannelId, r.Threshold, r.WindowMinutes, r.CooldownMinutes, r.CheckCron, r.Timezone, r.WebhookUrl, r.Emails, r.Enabled });
+                """, new { tenantId, r.Name, r.Kind, r.ChannelId, r.Threshold, r.WindowMinutes, r.CooldownMinutes, r.CheckCron, r.Timezone, r.WebhookUrl, r.Emails, r.Enabled, r.GroupIds, r.EscalateMinutes, r.EscalateGroupIds });
         return await c.QuerySingleAsync<AlertRuleRow>(
             $"""
             update alert_rules set name=@Name, kind=@Kind, channel_id=@ChannelId, threshold=@Threshold, window_minutes=@WindowMinutes, cooldown_minutes=@CooldownMinutes,
-                check_cron=@CheckCron, timezone=@Timezone, webhook_url=@WebhookUrl, emails=@Emails, enabled=@Enabled where id=@Id returning {RuleCols}
+                check_cron=@CheckCron, timezone=@Timezone, webhook_url=@WebhookUrl, emails=@Emails, enabled=@Enabled,
+                group_ids=@GroupIds, escalate_minutes=@EscalateMinutes, escalate_group_ids=@EscalateGroupIds where id=@Id returning {RuleCols}
             """, r);
     }
 
@@ -235,17 +288,48 @@ public sealed class AlertRepo(Db db)
         await c.ExecuteAsync("update alert_rules set last_fired_at=now() where id=@ruleId", new { ruleId });
     }
 
-    public async Task AddEventAsync(Guid tenantId, Guid? ruleId, string ruleName, string message, string delivered, CancellationToken ct = default)
+    public async Task<long> AddEventAsync(Guid tenantId, Guid? ruleId, string ruleName, string message, string delivered, CancellationToken ct = default)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);
-        await c.ExecuteAsync("insert into alert_events(tenant_id, rule_id, rule_name, message, delivered) values (@tenantId, @ruleId, @ruleName, @message, @delivered)",
+        return await c.ExecuteScalarAsync<long>("insert into alert_events(tenant_id, rule_id, rule_name, message, delivered) values (@tenantId, @ruleId, @ruleName, @message, @delivered) returning id",
             new { tenantId, ruleId, ruleName, message, delivered });
     }
+
+    private const string EventCols = "id, tenant_id, rule_id, rule_name, at, message, delivered, acked_by, acked_at, ack_note, escalated_at";
 
     public async Task<List<AlertEventRow>> EventsAsync(Guid tenantId, int limit, CancellationToken ct = default)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);
-        return (await c.QueryAsync<AlertEventRow>("select id, tenant_id, rule_name, at, message, delivered from alert_events order by at desc limit @limit", new { limit = Math.Clamp(limit, 1, 500) })).ToList();
+        return (await c.QueryAsync<AlertEventRow>($"select {EventCols} from alert_events order by at desc limit @limit", new { limit = Math.Clamp(limit, 1, 500) })).ToList();
+    }
+
+    /// <summary>Someone has seen the alert and is on it: it is not escalated any more.</summary>
+    public async Task<bool> AcknowledgeAsync(Guid tenantId, long id, string by, string note, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return await c.ExecuteAsync("update alert_events set acked_by=@by, acked_at=now(), ack_note=@note where id=@id and acked_at is null", new { id, by, note }) > 0;
+    }
+
+    /// <summary>Alerts nobody acknowledged within the rule's escalation time, not escalated yet.</summary>
+    public async Task<List<(AlertEventRow Event, AlertRuleRow Rule)>> DueEscalationsAsync(CancellationToken ct = default)
+    {
+        await using var c = await db.OpenSystemAsync(ct);
+        var rows = await c.QueryAsync<AlertEventRow, AlertRuleRow, (AlertEventRow, AlertRuleRow)>(
+            $"""
+            select e.id, e.tenant_id, e.rule_id, e.rule_name, e.at, e.message, e.delivered, e.acked_by, e.acked_at, e.ack_note, e.escalated_at,
+                   r.id, r.tenant_id, r.name, r.kind, r.channel_id, r.threshold, r.window_minutes, r.cooldown_minutes, r.check_cron, r.timezone, r.webhook_url, r.emails, r.enabled, r.last_fired_at, r.group_ids, r.escalate_minutes, r.escalate_group_ids
+            from alert_events e join alert_rules r on r.id = e.rule_id
+            where e.acked_at is null and e.escalated_at is null and r.escalate_minutes is not null and r.enabled
+              and e.at < now() - make_interval(mins => r.escalate_minutes) and e.at > now() - interval '7 days'
+            order by e.at limit 100
+            """, (e, r) => (e, r), splitOn: "id");
+        return rows.ToList();
+    }
+
+    public async Task MarkEscalatedAsync(Guid tenantId, long id, string delivered, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        await c.ExecuteAsync("update alert_events set escalated_at=now(), delivered = delivered || '; escalated: ' || @delivered where id=@id", new { id, delivered });
     }
 
     // metrics used by the evaluator (system level, no tenant context needed)

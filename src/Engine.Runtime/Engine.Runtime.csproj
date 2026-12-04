@@ -28,6 +28,7 @@
     <PackageReference Include="Oracle.ManagedDataAccess.Core" Version="23.26.401" />
     <PackageReference Include="SSH.NET" Version="2026.0.1" />
     <PackageReference Include="System.DirectoryServices.Protocols" Version="11.0.0" />
+    <PackageReference Include="System.IO.Ports" Version="11.0.0" />
   </ItemGroup>
 
   <PropertyGroup>

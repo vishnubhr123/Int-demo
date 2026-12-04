@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import type { ColDef } from 'ag-grid-community'
-import { api, type Channel } from '../api'
+import { api, authHeaders, type Channel } from '../api'
 import { useAuth } from '../auth'
 import { dateCol, linkCol, plainCol, selectCol, tagCol, textCol } from '../components/grid/columns'
 import { LpGrid, type RemoteQuery } from '../components/grid/LpGrid'
@@ -19,7 +19,17 @@ interface Detail {
   transformed?: string
   ack?: string
   validation?: string
-  destinations: { id: string; destinationName: string; status: string; attempts: number; lastError?: string; sentAt?: string; payload: string }[]
+  destinations: { id: string; destinationName: string; status: string; attempts: number; lastError?: string; sentAt?: string; payload: string; response?: string | null }[]
+  attachments?: { id: string; mimeType: string; size: number }[]
+}
+
+/** Opens an attachment with the sign-in token (a plain link cannot send it). */
+async function openAttachment(id: string, download: boolean) {
+  const res = await fetch(`/api/attachments/${id}${download ? '?download=true' : ''}`, { headers: authHeaders() })
+  if (!res.ok) { toast.error('The attachment could not be opened.'); return }
+  const url = URL.createObjectURL(await res.blob())
+  if (download) { const a = document.createElement('a'); a.href = url; a.download = `attachment-${id.slice(0, 8)}`; a.click() } else window.open(url, '_blank', 'noopener')
+  setTimeout(() => URL.revokeObjectURL(url), 60000)
 }
 interface Counts { all: number; byStatus: Record<string, number> }
 
@@ -168,6 +178,17 @@ function MessageDrawer({ id, onClose, onChange }: { id: string; onClose: () => v
               ))}
             </tbody>
           </table>
+          {d.data.destinations.filter(x => x.response).map(x => (
+            <details key={x.id} data-testid="dest-response"><summary>What {x.destinationName} answered</summary><pre className="log">{x.response}</pre></details>
+          ))}
+          {(d.data.attachments?.length ?? 0) > 0 && <div data-testid="attachments">
+            <h4>Attachments</h4>
+            <p className="small muted">Taken out of the message when it arrived; the message shows ${'{'}ATTACH:…{'}'} in their place.</p>
+            <table className="dense"><thead><tr><th>Type</th><th className="num">Size</th><th></th></tr></thead><tbody>
+              {d.data.attachments!.map(a => <tr key={a.id}><td>{a.mimeType}</td><td className="num">{a.size.toLocaleString()} characters</td>
+                <td className="row"><button className="sm" onClick={() => openAttachment(a.id, false)}>Open</button><button className="sm" onClick={() => openAttachment(a.id, true)}>Download</button></td></tr>)}
+            </tbody></table>
+          </div>}
         </div>
       )}
     </Drawer>

@@ -87,8 +87,9 @@ function ScheduleForm({ initial, onClose, onDone }: { initial: Partial<Schedule>
 }
 
 // ====================== alerts ======================
-interface Rule { id: string; name: string; kind: string; channelId?: string | null; threshold: number; windowMinutes: number; cooldownMinutes: number; checkCron?: string | null; timezone: string; webhookUrl?: string | null; emails?: string | null; enabled: boolean }
-interface AlertEvent { id: number; ruleName: string; at: string; message: string; delivered: string }
+interface Rule { id: string; name: string; kind: string; channelId?: string | null; threshold: number; windowMinutes: number; cooldownMinutes: number; checkCron?: string | null; timezone: string; webhookUrl?: string | null; emails?: string | null; enabled: boolean; groupIds?: string[]; escalateMinutes?: number | null; escalateGroupIds?: string[] }
+interface AlertEvent { id: number; ruleName: string; at: string; message: string; delivered: string; ackedBy?: string | null; ackedAt?: string | null; ackNote?: string; escalatedAt?: string | null }
+interface AlertGroup { id: string; name: string; description: string; emails: string; webhookUrl: string }
 interface Kind { kind: string; label: string; help: string }
 
 export function Alerts() {
@@ -96,6 +97,8 @@ export function Alerts() {
   const rules = useAsync(() => api<Rule[]>('/api/alerts'), [])
   const events = useAsync(() => api<AlertEvent[]>('/api/alerts/events'), [], 10000)
   const kinds = useAsync(() => api<Kind[]>('/api/alerts/kinds'), [])
+  const groups = useAsync(() => api<AlertGroup[]>('/api/alert-groups'), [])
+  const [editingGroup, setEditingGroup] = useState<Partial<AlertGroup> | null>(null)
   const [editing, setEditing] = useState<Partial<Rule> | null>(null)
   const [tab, setTab] = useState('rules')
   const [filters, setFilters] = useState(true)
@@ -104,22 +107,46 @@ export function Alerts() {
     linkCol<Rule>({ colId: 'name', headerName: 'Name', field: 'name', onOpen: r => can('Admin') && setEditing(r) }),
     plainCol<Rule>({ colId: 'kind', headerName: 'Type', valueGetter: p => kinds.data?.find(k => k.kind === p.data?.kind)?.label ?? p.data?.kind }),
     plainCol<Rule>({ colId: 'limit', headerName: 'Limit', valueGetter: p => (p.data ? `${p.data.threshold} in ${p.data.windowMinutes} min${p.data.checkCron ? `, checked at ${p.data.checkCron}` : ''}` : '') }),
-    plainCol<Rule>({ colId: 'notify', headerName: 'Notify', valueGetter: p => ([p.data?.webhookUrl && 'webhook', p.data?.emails].filter(Boolean).join(', ') || 'console only') }),
+    plainCol<Rule>({ colId: 'notify', headerName: 'Notify', valueGetter: p => ([p.data?.webhookUrl && 'webhook', p.data?.emails, ...(p.data?.groupIds ?? []).map(g => groups.data?.find(x => x.id === g)?.name)].filter(Boolean).join(', ') || 'console only') }),
+    plainCol<Rule>({ colId: 'escalate', headerName: 'Escalate', valueGetter: p => (p.data?.escalateMinutes ? `after ${p.data.escalateMinutes} min to ${(p.data.escalateGroupIds ?? []).map(g => groups.data?.find(x => x.id === g)?.name).filter(Boolean).join(', ')}` : '') }),
     tagCol<Rule>({ colId: 'status', headerName: 'Status', valueGetter: p => (p.data?.enabled ? 'ACTIVE' : 'DISABLED'), options: ['ACTIVE', 'DISABLED'] }),
-  ], [can, kinds.data])
+  ], [can, kinds.data, groups.data])
   const eventCols = useMemo<ColDef<AlertEvent>[]>(() => [
     dateCol<AlertEvent>({ colId: 'at', headerName: 'When', field: 'at', sort: 'desc' }),
     textCol<AlertEvent>({ colId: 'rule', headerName: 'Alert', field: 'ruleName' }),
     plainCol<AlertEvent>({ colId: 'message', headerName: 'What happened', field: 'message', flex: 2, minWidth: 260 }),
+    tagCol<AlertEvent>({ colId: 'state', headerName: 'State', valueGetter: p => (p.data?.ackedAt ? 'ACKNOWLEDGED' : p.data?.escalatedAt ? 'ESCALATED' : 'OPEN'), options: ['OPEN', 'ESCALATED', 'ACKNOWLEDGED'] }),
+    plainCol<AlertEvent>({ colId: 'acked', headerName: 'Seen by', valueGetter: p => (p.data?.ackedBy ? `${p.data.ackedBy}${p.data.ackNote ? ': ' + p.data.ackNote : ''}` : '') }),
     plainCol<AlertEvent>({ colId: 'delivered', headerName: 'Delivered', field: 'delivered' }),
   ], [])
+  const groupCols = useMemo<ColDef<AlertGroup>[]>(() => [
+    linkCol<AlertGroup>({ colId: 'name', headerName: 'Group', field: 'name', onOpen: g => can('Admin') && setEditingGroup(g) }),
+    plainCol<AlertGroup>({ colId: 'emails', headerName: 'E-mail', field: 'emails', flex: 2 }),
+    plainCol<AlertGroup>({ colId: 'hook', headerName: 'Chat / webhook', valueGetter: p => (p.data?.webhookUrl ? 'yes' : '') }),
+    plainCol<AlertGroup>({ colId: 'desc', headerName: 'Description', field: 'description' }),
+  ], [can])
+  async function ack(e: AlertEvent) {
+    const note = prompt('Acknowledge this alert. Optional note (for example "looking into it"):', '')
+    if (note === null) return
+    try { await api(`/api/alerts/events/${e.id}/ack`, { body: { note } }); toast.success('Acknowledged. It will not be escalated.'); events.reload() } catch (err) { toast.error((err as Error).message) }
+  }
   return (
     <>
       <PageHead title="Alerts">{can('Admin') && <button className="primary" onClick={() => setEditing({ kind: 'errors', threshold: 1, windowMinutes: 60, cooldownMinutes: 60, timezone: 'UTC', enabled: true })}><Icon name="plus" size={16} /> New alert</button>}</PageHead>
       <ErrorText error={rules.error} />
       <Tabs active={tab} onChange={setTab} filtersOn={filters} onToggleFilters={() => setFilters(f => !f)}
-        tabs={[{ key: 'rules', label: 'Alert Rules', count: rules.data?.length ?? null }, { key: 'events', label: 'Recent Alerts', count: events.data?.length ?? null }]} />
-      {tab === 'rules'
+        tabs={[{ key: 'rules', label: 'Alert Rules', count: rules.data?.length ?? null }, { key: 'events', label: 'Recent Alerts', count: events.data?.length ?? null }, { key: 'groups', label: 'Alert Groups', count: groups.data?.length ?? null }]} />
+      {tab === 'groups' ? <>
+        {can('Admin') && <div className="row" style={{ margin: '8px 0' }}><button onClick={() => setEditingGroup({ name: '', emails: '', webhookUrl: '', description: '' })}><Icon name="plus" size={16} /> New group</button></div>}
+        <LpGrid<AlertGroup> key="groups" columns={groupCols} rows={groups.data ?? []} rowId={g => g.id} loading={groups.loading} showFilters={filters} storageKey="alert-groups"
+          onRowClick={g => can('Admin') && setEditingGroup(g)}
+          rowActions={() => [
+            { label: 'Edit', icon: 'alerts', hidden: !can('Admin'), onClick: g => setEditingGroup(g) },
+            { label: 'Delete', danger: true, hidden: !can('Admin'), onClick: async g => { if (confirm(`Delete group ${g.name}? Alerts that use it stop telling these people.`)) { const r = await api<{ removedFrom: string[] }>(`/api/alert-groups/${g.id}`, { method: 'DELETE' }); toast.success(r.removedFrom.length ? `Deleted and removed from: ${r.removedFrom.join(', ')}.` : 'Group deleted.'); groups.reload(); rules.reload() } } },
+          ]}
+          empty={{ title: 'No alert groups', text: 'A group is a list of people and a Teams channel that many alerts can tell, for example "Night support" or "Lab team".' }} />
+      </>
+      : tab === 'rules'
         ? <LpGrid<Rule> key="rules" columns={ruleCols} rows={rules.data ?? []} rowId={r => r.id} loading={rules.loading} showFilters={filters} storageKey="alert-rules"
             onRowClick={r => can('Admin') && setEditing(r)}
             rowActions={() => [
@@ -129,12 +156,49 @@ export function Alerts() {
             ]}
             empty={{ title: 'No alerts yet', text: 'Alerts tell you when something goes wrong, by email or chat.' }} />
         : <LpGrid<AlertEvent> key="events" columns={eventCols} rows={events.data ?? []} rowId={r => String(r.id)} loading={events.loading} showFilters={filters} storageKey="alert-events"
+            rowActions={e => [{ label: 'Acknowledge', icon: 'check', hidden: !can('Editor') || !!e.ackedAt, onClick: ack }]}
             empty={{ title: 'Nothing has fired' }} />}
-      {editing && kinds.data && <AlertForm initial={editing} kinds={kinds.data} onClose={() => setEditing(null)} onDone={() => { setEditing(null); toast.success('Alert saved.'); rules.reload() }} />}
+      {editing && kinds.data && <AlertForm initial={editing} kinds={kinds.data} groups={groups.data ?? []} onClose={() => setEditing(null)} onDone={() => { setEditing(null); toast.success('Alert saved.'); rules.reload() }} />}
+      {editingGroup && <GroupForm initial={editingGroup} onClose={() => setEditingGroup(null)} onDone={() => { setEditingGroup(null); toast.success('Group saved.'); groups.reload() }} />}
     </>
   )
 }
-function AlertForm({ initial, kinds, onClose, onDone }: { initial: Partial<Rule>; kinds: Kind[]; onClose: () => void; onDone: () => void }) {
+function GroupForm({ initial, onClose, onDone }: { initial: Partial<AlertGroup>; onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState<Partial<AlertGroup>>(initial)
+  const [error, setError] = useState<string | null>(null)
+  async function submit(e: FormEvent) {
+    e.preventDefault(); setError(null)
+    try {
+      if (initial.id) await api(`/api/alert-groups/${initial.id}`, { method: 'PUT', body: f }); else await api('/api/alert-groups', { body: f })
+      onDone()
+    } catch (err) { setError((err as Error).message) }
+  }
+  return (
+    <Modal title={initial.id ? 'Edit alert group' : 'New alert group'} onClose={onClose}>
+      <form className="stack" onSubmit={submit} data-testid="group-form">
+        <Field label="Name *"><input required value={f.name ?? ''} onChange={e => setF({ ...f, name: e.target.value })} placeholder="Night support" /></Field>
+        <Field label="E-mail addresses" help="One per line or comma separated."><textarea rows={3} value={f.emails ?? ''} onChange={e => setF({ ...f, emails: e.target.value })} /></Field>
+        <Field label="Microsoft Teams or chat webhook URL"><input value={f.webhookUrl ?? ''} onChange={e => setF({ ...f, webhookUrl: e.target.value })} /></Field>
+        <Field label="Description"><input value={f.description ?? ''} onChange={e => setF({ ...f, description: e.target.value })} /></Field>
+        <ErrorText error={error} />
+        <button className="primary">Save</button>
+      </form>
+    </Modal>
+  )
+}
+
+function GroupPicker({ label, help, value, groups, onChange }: { label: string; help?: string; value: string[]; groups: AlertGroup[]; onChange: (v: string[]) => void }) {
+  return (
+    <Field label={label} help={help}>
+      <div className="row wrap">
+        {groups.length === 0 && <span className="small muted">No groups yet (Alert Groups tab).</span>}
+        {groups.map(g => <label key={g.id} className="check"><input type="checkbox" checked={value.includes(g.id)} onChange={e => onChange(e.target.checked ? [...value, g.id] : value.filter(x => x !== g.id))} /> {g.name}</label>)}
+      </div>
+    </Field>
+  )
+}
+
+function AlertForm({ initial, kinds, groups, onClose, onDone }: { initial: Partial<Rule>; kinds: Kind[]; groups: AlertGroup[]; onClose: () => void; onDone: () => void }) {
   const [f, setF] = useState<Partial<Rule>>({ name: '', ...initial })
   const channels = useAsync(() => api<Channel[]>('/api/channels'), [])
   const [error, setError] = useState<string | null>(null)
@@ -163,6 +227,13 @@ function AlertForm({ initial, kinds, onClose, onDone }: { initial: Partial<Rule>
         <Field label="Time zone for the check times"><input value={f.timezone ?? 'UTC'} onChange={e => setF({ ...f, timezone: e.target.value })} /></Field>
         <Field label="Email addresses" help="Comma separated. Needs an SMTP server set up on the platform."><input value={f.emails ?? ''} onChange={e => setF({ ...f, emails: e.target.value })} /></Field>
         <Field label="Microsoft Teams or chat webhook URL" help="Teams: in the channel choose Workflows, then 'Post to a channel when a webhook request is received', and paste the address here. Older Teams connector addresses (webhook.office.com) and Slack addresses also work. Teams gets a formatted card."><input value={f.webhookUrl ?? ''} placeholder="https://...logic.azure.com/workflows/..." onChange={e => setF({ ...f, webhookUrl: e.target.value })} /></Field>
+        <GroupPicker label="Also tell these groups" value={f.groupIds ?? []} groups={groups} onChange={v => setF({ ...f, groupIds: v })} />
+        <div className="grid2">
+          <Field label="Escalate when nobody acknowledges it within (minutes)" help="Empty = no escalation. Someone acknowledges on the Recent Alerts tab.">
+            <input type="number" min={1} value={f.escalateMinutes ?? ''} placeholder="no escalation" onChange={e => setF({ ...f, escalateMinutes: e.target.value === '' ? null : Number(e.target.value) })} />
+          </Field>
+        </div>
+        {f.escalateMinutes != null && <GroupPicker label="Escalate to *" value={f.escalateGroupIds ?? []} groups={groups} onChange={v => setF({ ...f, escalateGroupIds: v })} />}
         <label className="check"><input type="checkbox" checked={!!f.enabled} onChange={e => setF({ ...f, enabled: e.target.checked })} /> Switched on</label>
         <ErrorText error={error} />
         <button className="primary">Save</button>

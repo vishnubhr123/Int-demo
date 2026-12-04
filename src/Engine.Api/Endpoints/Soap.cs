@@ -23,6 +23,16 @@ public static class Soap
     public static string Response(Guid messageId, string status) =>
         $"""<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><nb:acceptMessageResponse xmlns:nb="urn:nexbridge"><return>{SecurityElement.Escape(status)}</return><messageId>{messageId}</messageId></nb:acceptMessageResponse></soap:Body></soap:Envelope>""";
 
+    /// <summary>A response from a destination: sent as it is when it is already an envelope, otherwise put in a Body (XML) or a return element (text).</summary>
+    public static string Wrap(string response)
+    {
+        var t = response.TrimStart();
+        if (t.StartsWith("<?xml")) t = t[(t.IndexOf("?>") + 2)..].TrimStart();
+        if (System.Text.RegularExpressions.Regex.IsMatch(t, @"^<\s*(\w+:)?Envelope\b")) return response;
+        var inner = t.StartsWith('<') ? t : $"<nb:acceptMessageResponse xmlns:nb=\"urn:nexbridge\"><return>{SecurityElement.Escape(response)}</return></nb:acceptMessageResponse>";
+        return $"""<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>{inner}</soap:Body></soap:Envelope>""";
+    }
+
     public static string Fault(string code, string text) =>
         $"""<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><soap:Fault><faultcode>soap:{code}</faultcode><faultstring>{SecurityElement.Escape(text)}</faultstring></soap:Fault></soap:Body></soap:Envelope>""";
 

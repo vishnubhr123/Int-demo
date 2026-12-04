@@ -92,6 +92,8 @@ public sealed class DestinationRow
     public string? LastError { get; set; }
     public string Payload { get; set; } = "";
     public DateTime? SentAt { get; set; }
+    /// <summary>What the destination's system answered (after the response transformer).</summary>
+    public string? Response { get; set; }
 }
 
 public sealed class DueDestination
@@ -105,6 +107,8 @@ public sealed class DueDestination
     public int Attempts { get; set; }
     public string Map { get; set; } = "{}";
     public string SourceMap { get; set; } = "{}";
+    /// <summary>Set by the dispatcher after sending; stored with the SENT status.</summary>
+    public string? Response { get; set; }
 }
 
 public sealed class AuditRow
@@ -461,8 +465,12 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
         foreach (var x in await c.QueryAsync<(string Kind, string Content)>("select kind, content from message_content where message_id=@id", new { id }))
             content[x.Kind] = await Blob.UnpackAsync(blobs, tenantId, x.Content, ct);
         var dests = (await c.QueryAsync<DestinationRow>(
-            "select id, destination_name, status, attempts, next_attempt_at, last_error, payload, sent_at from message_destinations where message_id=@id order by created_at", new { id })).ToList();
-        foreach (var d in dests) d.Payload = await Blob.UnpackAsync(blobs, tenantId, d.Payload, ct);
+            "select id, destination_name, status, attempts, next_attempt_at, last_error, payload, sent_at, response from message_destinations where message_id=@id order by seq, created_at", new { id })).ToList();
+        foreach (var d in dests)
+        {
+            d.Payload = await Blob.UnpackAsync(blobs, tenantId, d.Payload, ct);
+            if (d.Response is not null) d.Response = await Blob.UnpackAsync(blobs, tenantId, d.Response, ct);
+        }
         return (m, content, dests);
     }
 
@@ -524,6 +532,14 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
         var messageIds = sent.Select(d => d.MessageId).Distinct().ToArray();
         await using var tx = await c.BeginTransactionAsync(ct);
         await c.ExecuteAsync("update message_destinations set status='SENT', sent_at=now(), attempts=attempts+1, locked_until=null, last_error=null where id = any(@ids)", new { ids }, tx);
+        var withResponse = sent.Where(d => d.Response is not null).ToList();
+        if (withResponse.Count > 0)
+        {
+            var packed = new List<string>();
+            foreach (var d in withResponse) packed.Add(await Blob.PackAsync(blobs, blobOptions, d.TenantId, d.Response!, ct));
+            await c.ExecuteAsync("update message_destinations d set response = x.r from unnest(@rids, @resp) as x(id, r) where d.id = x.id",
+                new { rids = withResponse.Select(d => d.Id).ToArray(), resp = packed.ToArray() }, tx);
+        }
         await c.ExecuteAsync(ReleaseWaiting, new { messageIds }, tx);
         await c.ExecuteAsync(
             """
@@ -543,6 +559,16 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
         where w.message_id = any(@messageIds) and w.status='WAITING'
           and not exists (select 1 from message_destinations p where p.message_id=w.message_id and p.seq < w.seq and p.status not in ('SENT','FILTERED'))
         """;
+
+    /// <summary>Where one delivery stands (used by a source that responds with that destination).</summary>
+    public async Task<(string Status, string? Response, string? Error)?> DestinationOutcomeAsync(Guid tenantId, Guid messageId, string name, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        var r = await c.QuerySingleOrDefaultAsync<(string Status, string? Response, string? Error)?>(
+            "select status, response, last_error from message_destinations where message_id=@messageId and destination_name=@name limit 1", new { messageId, name });
+        if (r is { Response: { } resp } x) return (x.Status, await Blob.UnpackAsync(blobs, tenantId, resp, ct), x.Error);
+        return r;
+    }
 
     public async Task SetMetadataAsync(Guid tenantId, Guid messageId, string json, CancellationToken ct = default)
     {

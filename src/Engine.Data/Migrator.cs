@@ -422,6 +422,68 @@ public static class Migrator
             snapshot text not null,
             profile_version int null
         );
+        alter table message_destinations add column if not exists response text null;
+        create table if not exists message_attachments (
+            id uuid primary key,
+            tenant_id uuid not null,
+            message_id uuid not null references messages(id) on delete cascade,
+            mime_type text not null default 'application/octet-stream',
+            size int not null default 0,
+            content text not null,
+            created_at timestamptz not null default now()
+        );
+        create index if not exists ix_attachments_message on message_attachments (message_id);
+        create table if not exists alert_groups (
+            id uuid primary key default gen_random_uuid(),
+            tenant_id uuid not null references tenants(id),
+            name text not null,
+            description text not null default '',
+            emails text not null default '',
+            webhook_url text not null default '',
+            updated_at timestamptz not null default now(),
+            unique (tenant_id, name)
+        );
+        alter table alert_rules add column if not exists group_ids uuid[] not null default '{}';
+        alter table alert_rules add column if not exists escalate_minutes int null;
+        alter table alert_rules add column if not exists escalate_group_ids uuid[] not null default '{}';
+        alter table alert_events add column if not exists acked_by text null;
+        alter table alert_events add column if not exists acked_at timestamptz null;
+        alter table alert_events add column if not exists ack_note text not null default '';
+        alter table alert_events add column if not exists escalated_at timestamptz null;
+        create table if not exists certificates (
+            id uuid primary key default gen_random_uuid(),
+            tenant_id uuid not null references tenants(id),
+            name text not null,
+            kind text not null,
+            content text not null,
+            password text not null default '',
+            subject text not null default '',
+            issuer text not null default '',
+            thumbprint text not null default '',
+            not_before timestamptz null,
+            not_after timestamptz null,
+            has_private_key boolean not null default false,
+            description text not null default '',
+            updated_by text not null default '',
+            updated_at timestamptz not null default now(),
+            unique (tenant_id, name)
+        );
+        create table if not exists fhir_resources (
+            tenant_id uuid not null,
+            channel_id uuid not null references channels(id) on delete cascade,
+            resource_type text not null,
+            id text not null,
+            version int not null,
+            current boolean not null default true,
+            deleted boolean not null default false,
+            content jsonb not null,
+            message_id uuid null,
+            updated_at timestamptz not null default now(),
+            primary key (channel_id, resource_type, id, version)
+        );
+        create index if not exists ix_fhir_current on fhir_resources (channel_id, resource_type, updated_at desc) where current;
+        create index if not exists ix_fhir_content on fhir_resources using gin (content jsonb_path_ops) where current;
+        alter table users add column if not exists ui_color text not null default '';
         create or replace function app_tenant() returns uuid language sql stable as
             $$ select nullif(current_setting('app.tenant_id', true), '')::uuid $$;
         create or replace function app_bypass() returns boolean language sql stable as
@@ -430,7 +492,7 @@ public static class Migrator
         do $$
         declare t text;
         begin
-            foreach t in array array['users','channels','channel_versions','messages','message_content','message_destinations','audit_log','mappings','mapping_versions','mapping_tests','control_numbers','alert_rules','alert_events','schedules','code_templates','channel_access','partner_profiles','config_values','vendor_profiles','vendor_profile_versions','golden_files','documents','flows','flow_promotions'] loop
+            foreach t in array array['users','channels','channel_versions','messages','message_content','message_destinations','audit_log','mappings','mapping_versions','mapping_tests','control_numbers','alert_rules','alert_events','schedules','code_templates','channel_access','partner_profiles','config_values','vendor_profiles','vendor_profile_versions','golden_files','documents','flows','flow_promotions','message_attachments','alert_groups','certificates','fhir_resources'] loop
                 execute format('alter table %I enable row level security', t);
                 execute format('alter table %I force row level security', t);
                 execute format('drop policy if exists tenant_isolation on %I', t);

@@ -17,7 +17,9 @@ export interface X12Options { enabled: boolean; ackKind: string; rejectInvalid: 
 export interface Connector {
   type: string; settings: Record<string, string>; name?: string; enabled?: boolean
   filter?: Script | null; transformer?: Script | null; mapping?: MappingRef | null; sendsAck?: boolean; waitForPrevious?: boolean
+  responseTransformer?: Script | null; reattach?: boolean
 }
+export interface AttachmentOptions { mode: 'none' | 'regex' | 'hl7' | 'entire'; pattern: string; mimeType: string; minLength: number }
 export interface InvoiceRuleRef { enabled: boolean; rule: string; customerId: number; vendorName: string; allowedVariance: number; decimalPoints?: number | null; whenNotBalanced: 'error' | 'flag' }
 export interface InvoiceRuleInfo { key: string; id: number; title: string; family: string; whatItDoes: string; whenToUse: string; common: boolean }
 export interface MetadataColumn { name: string; from: 'raw' | 'transformed'; kind: 'hl7' | 'x12' | 'json' | 'xml' | 'regex'; path: string }
@@ -27,6 +29,7 @@ export interface ChannelConfig {
   profile?: { profileId: string; enabled: boolean } | null
   dependsOn?: string[]
   metadata?: MetadataColumn[]
+  attachments?: AttachmentOptions | null
   preprocessor?: Script | null
   filter?: Script | null
   transformer?: Script | null

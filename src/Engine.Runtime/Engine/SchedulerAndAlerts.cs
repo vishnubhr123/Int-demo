@@ -82,7 +82,7 @@ public static class AlertKinds
 }
 
 /// <summary>Evaluates alert rules and notifies by webhook and email. Each rule has a cool-down so it does not repeat every minute.</summary>
-public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineManager engine, ConnectivityMonitor connectivity, AlertOptions options, EngineOptions engineOptions, Mailer mailer, ILogger<AlertService> log, FlowRepo? flows = null, global::Engine.Data.Db? db = null) : BackgroundService
+public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineManager engine, ConnectivityMonitor connectivity, AlertOptions options, EngineOptions engineOptions, Mailer mailer, ILogger<AlertService> log, FlowRepo? flows = null, global::Engine.Data.Db? db = null, AlertGroupRepo? groups = null) : BackgroundService
 {
     private readonly ConcurrentDictionary<Guid, DateTime> _nextCheck = new();
     private readonly HttpClient _http = SafeHttp.Create(engineOptions, 15);
@@ -91,7 +91,7 @@ public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineM
     {
         while (!ct.IsCancellationRequested)
         {
-            try { await EvaluateAllAsync(DateTime.UtcNow, ct); }
+            try { await EvaluateAllAsync(DateTime.UtcNow, ct); await EscalateAsync(ct); }
             catch (OperationCanceledException) { break; }
             catch (Exception ex) { log.LogError(ex, "Alert evaluation failed"); }
             try { await Task.Delay(TimeSpan.FromSeconds(30), ct); } catch (OperationCanceledException) { break; }
@@ -178,33 +178,74 @@ public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineM
     public async Task FireAsync(AlertRuleRow r, string message, CancellationToken ct)
     {
         var delivered = new List<string>();
-        if (!string.IsNullOrWhiteSpace(r.WebhookUrl))
-        {
-            try
-            {
-                var body = NotificationFormat.Build(r.WebhookUrl, r.Name, r.Kind, message, DateTime.UtcNow);
-                using var resp = await _http.PostAsync(r.WebhookUrl, new StringContent(body, Encoding.UTF8, "application/json"), ct);
-                delivered.Add(resp.IsSuccessStatusCode ? (NotificationFormat.IsTeams(r.WebhookUrl) ? "Teams ok" : "webhook ok") : $"{(NotificationFormat.IsTeams(r.WebhookUrl) ? "Teams" : "webhook")} failed ({(int)resp.StatusCode})");
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException) { delivered.Add("webhook failed: " + ex.Message); }
-        }
-        if (!string.IsNullOrWhiteSpace(r.Emails))
-        {
-            if (!await mailer.ConfiguredAsync(ct)) delivered.Add("email skipped: no mail server set up (Settings page)");
-            else
-            {
-                try
-                {
-                    await mailer.SendAsync(r.Emails.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), $"[NexBridge] {r.Name}", message, ct);
-                    delivered.Add("email ok");
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException) { delivered.Add("email failed: " + ex.Message); }
-            }
-        }
+        var (hooks, emails, groupNames) = await RecipientsAsync(r.TenantId, r.GroupIds, ct);
+        if (!string.IsNullOrWhiteSpace(r.WebhookUrl)) hooks.Insert(0, r.WebhookUrl);
+        if (!string.IsNullOrWhiteSpace(r.Emails)) emails.InsertRange(0, Split(r.Emails));
+        await NotifyAsync(r, message, hooks, emails, delivered, ct);
+        if (groupNames.Count > 0) delivered.Add("groups: " + string.Join(", ", groupNames));
         if (delivered.Count == 0) delivered.Add("shown in the console only");
         await alerts.AddEventAsync(r.TenantId, r.Id, r.Name, message, string.Join("; ", delivered), ct);
         await alerts.MarkFiredAsync(r.TenantId, r.Id, ct);
         log.LogWarning("Alert {Rule} fired: {Message}", r.Name, message);
+    }
+
+    /// <summary>Escalation: alerts nobody acknowledged in time go to the rule's escalation groups, once.</summary>
+    public async Task<int> EscalateAsync(CancellationToken ct)
+    {
+        var n = 0;
+        foreach (var (e, r) in await alerts.DueEscalationsAsync(ct))
+        {
+            var delivered = new List<string>();
+            var (hooks, emails, names) = await RecipientsAsync(r.TenantId, r.EscalateGroupIds, ct);
+            var text = $"Not acknowledged after {r.EscalateMinutes} minutes (first raised {e.At:yyyy-MM-dd HH:mm} UTC). {e.Message}";
+            await NotifyAsync(r, text, hooks, emails, delivered, ct, escalation: true);
+            if (names.Count > 0) delivered.Insert(0, "to " + string.Join(", ", names));
+            await alerts.MarkEscalatedAsync(r.TenantId, e.Id, delivered.Count == 0 ? "no recipients" : string.Join(", ", delivered), ct);
+            log.LogWarning("Alert {Rule} escalated", r.Name);
+            n++;
+        }
+        return n;
+    }
+
+    private static readonly char[] Separators = [',', ';'];
+    private static IEnumerable<string> Split(string s) => s.Split(Separators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private async Task<(List<string> Hooks, List<string> Emails, List<string> Names)> RecipientsAsync(Guid tenantId, Guid[] groupIds, CancellationToken ct)
+    {
+        var hooks = new List<string>(); var emails = new List<string>(); var names = new List<string>();
+        if (groupIds.Length == 0 || groups is null) return (hooks, emails, names);
+        foreach (var g in (await groups.ListAsync(tenantId, ct)).Where(g => groupIds.Contains(g.Id)))
+        {
+            names.Add(g.Name);
+            if (g.WebhookUrl.Length > 0) hooks.Add(g.WebhookUrl);
+            emails.AddRange(Split(g.Emails));
+        }
+        return (hooks, emails, names);
+    }
+
+    private async Task NotifyAsync(AlertRuleRow r, string message, List<string> hooks, List<string> emails, List<string> delivered, CancellationToken ct, bool escalation = false)
+    {
+        var title = escalation ? $"ESCALATED: {r.Name}" : r.Name;
+        foreach (var hook in hooks.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var label = NotificationFormat.IsTeams(hook) ? "Teams" : "webhook";
+            try
+            {
+                var body = NotificationFormat.Build(hook, title, r.Kind, message, DateTime.UtcNow);
+                using var resp = await _http.PostAsync(hook, new StringContent(body, Encoding.UTF8, "application/json"), ct);
+                delivered.Add(resp.IsSuccessStatusCode ? $"{label} ok" : $"{label} failed ({(int)resp.StatusCode})");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException) { delivered.Add($"{label} failed: " + ex.Message); }
+        }
+        var to = emails.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (to.Count == 0) return;
+        if (!await mailer.ConfiguredAsync(ct)) { delivered.Add("email skipped: no mail server set up (Settings page)"); return; }
+        try
+        {
+            await mailer.SendAsync(to, $"[NexBridge] {title}", message, ct);
+            delivered.Add($"email ok ({to.Count})");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { delivered.Add("email failed: " + ex.Message); }
     }
 
     public override void Dispose() { _http.Dispose(); base.Dispose(); }

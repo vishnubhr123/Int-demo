@@ -131,6 +131,24 @@ public sealed class DestinationConfig : ConnectorConfig
     public RouteRule? Route { get; set; }
     /// <summary>Mirth "Wait for previous destination": sent only after every destination above it was delivered (or filtered).</summary>
     public bool WaitForPrevious { get; set; }
+    /// <summary>Mirth response transformer: runs on what the destination answered (HTTP body, SOAP reply, HL7 ACK...). msg is the response.</summary>
+    public ScriptConfig? ResponseTransformer { get; set; }
+    /// <summary>Attachment handler: put the attachments taken out of the message back before sending. Default on.</summary>
+    public bool Reattach { get; set; } = true;
+}
+/// <summary>
+/// Mirth attachment handler: large parts of the message (Base64 PDFs, images) are taken out when the message arrives and stored
+/// separately; the message keeps a token ${ATTACH:id}. Destinations put them back when sending, unless switched off.
+/// </summary>
+public sealed class AttachmentOptions
+{
+    /// <summary>none, regex (each match, or its first group), hl7 (OBX-5 data of ED/RP observations) or entire (the whole message).</summary>
+    public string Mode { get; set; } = "none";
+    public string Pattern { get; set; } = "";
+    public string MimeType { get; set; } = "application/octet-stream";
+    /// <summary>Shorter values stay in the message.</summary>
+    public int MinLength { get; set; } = 1024;
+    public static readonly string[] Modes = ["none", "regex", "hl7", "entire"];
 }
 /// <summary>Mirth custom metadata column: a value taken from each message, shown and searchable in the message list.</summary>
 public sealed class MetadataColumn
@@ -163,6 +181,7 @@ public sealed class ChannelConfig
     public List<string> DependsOn { get; set; } = [];
     /// <summary>Mirth custom metadata columns.</summary>
     public List<MetadataColumn> Metadata { get; set; } = [];
+    public AttachmentOptions? Attachments { get; set; }
     public X12Options? X12 { get; set; }
     public List<DestinationConfig> Destinations { get; set; } = new();
     /// <summary>Script that produces messages when the source type is "script" (Mirth JavaScript Reader).</summary>
@@ -214,6 +233,19 @@ public sealed class ChannelConfig
             if (m.Kind == "regex") { try { _ = new System.Text.RegularExpressions.Regex(m.Path ?? ""); } catch (ArgumentException) { errors.Add($"Metadata column '{m.Name}': the pattern is not valid."); } }
         }
         if (Metadata.Count > 20) errors.Add("At most 20 metadata columns.");
+        if (Attachments is { } att && att.Mode != "none")
+        {
+            if (!AttachmentOptions.Modes.Contains(att.Mode)) errors.Add("Attachments: choose none, regex, hl7 or entire.");
+            if (att.Mode == "regex")
+            {
+                if (string.IsNullOrWhiteSpace(att.Pattern)) errors.Add("Attachments: a pattern is needed.");
+                else { try { _ = new System.Text.RegularExpressions.Regex(att.Pattern); } catch (ArgumentException) { errors.Add("Attachments: the pattern is not valid."); } }
+            }
+            if (att.MinLength is < 0 or > 100_000_000) errors.Add("Attachments: the minimum size must be 0 or more.");
+        }
+        var respondFrom = Source.Get("respondFrom");
+        if (respondFrom is not ("" or "auto" or "none") && !Destinations.Any(d => d.Name.Equals(respondFrom, StringComparison.OrdinalIgnoreCase)))
+            errors.Add($"The source responds with destination '{respondFrom}', but there is no destination with that name.");
         if (DependsOn.Any(string.IsNullOrWhiteSpace)) errors.Add("A dependency needs a channel name.");
         if (RetentionDays is < 0 or > 3650) errors.Add("Keep messages for 0 (forever) to 3650 days.");
         if (ContentRetentionDays is < 0 or > 3650) errors.Add("Keep message content for 0 to 3650 days.");
@@ -239,6 +271,7 @@ public sealed class ChannelConfig
         {
             if (d.Filter is not null) yield return d.Filter;
             if (d.Transformer is not null) yield return d.Transformer;
+            if (d.ResponseTransformer is not null) yield return d.ResponseTransformer;
         }
     }
 }

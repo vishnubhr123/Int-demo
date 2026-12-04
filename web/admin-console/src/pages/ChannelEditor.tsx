@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ApiError, api, authHeaders, emptyConfig, type MetadataColumn, type Channel, type ChannelConfig, type Connector, type ConnectorDef, type InvoiceRuleInfo, type InvoiceRuleRef, type MappingRef, type MappingSummary, type Script } from '../api'
+import { ApiError, api, authHeaders, emptyConfig, type AttachmentOptions, type MetadataColumn, type Channel, type ChannelConfig, type Connector, type ConnectorDef, type InvoiceRuleInfo, type InvoiceRuleRef, type MappingRef, type MappingSummary, type Script } from '../api'
 import { useAuth } from '../auth'
 import { toast } from '../components/Toast'
 import { Badge, ErrorText, Field, Modal, fmt, useAsync } from '../ui'
@@ -23,6 +23,15 @@ const FILTER_SNIPPETS: Record<string, string> = {
   'Only invoices (X12 810)': "return msg.indexOf('ST*810') >= 0;",
   'Only purchase orders (X12 850)': "return msg.indexOf('ST*850') >= 0;",
   'Skip empty messages': 'return msg.trim().length > 0;',
+}
+
+/** Destination types whose system answers, so a response transformer and "reply with" make sense. */
+const RESPONDS = new Set(['http', 'soap', 'mllp', 'fhir', 'channel'])
+const RESPONSE_SNIPPETS: Record<string, string> = {
+  'Keep the answer as is': 'return msg;',
+  'JSON answer: keep one field': "var o = JSON.parse(msg);\nreturn o.status;",
+  'Fail when the answer says error': "if (msg.indexOf('error') >= 0) throw 'The partner answered with an error: ' + msg;\nreturn msg;",
+  'HL7 ACK: keep the MSA code': "var msa = msg.split(/\\r|\\n/).filter(function(s){return s.indexOf('MSA')===0;})[0] || '';\nreturn msa.split('|')[1] || '';",
 }
 
 const DATA_TYPES: [string, string][] = [['raw', 'Text (raw)'], ['XML', 'XML'], ['HL7V2', 'HL7 v2'], ['EDI/X12', 'X12 EDI'], ['JSON', 'JSON'], ['DELIMITED', 'Delimited (CSV)']]
@@ -54,9 +63,29 @@ function TestConnection({ value, role, channelId, name }: { value: Connector; ro
   )
 }
 
-function ConnectorForm({ defs, role, value, onChange, channelId, name }: { defs: ConnectorDef[]; role: 'source' | 'destination'; value: Connector; onChange: (c: Connector) => void; channelId?: string; name?: string }) {
+interface CertLite { id: string; name: string; kind: 'client' | 'ca'; subject: string; expiresInDays?: number | null }
+
+function ConnectorForm({ defs, role, value, onChange, channelId, name, destNames }: { defs: ConnectorDef[]; role: 'source' | 'destination'; value: Connector; onChange: (c: Connector) => void; channelId?: string; name?: string; destNames?: string[] }) {
   const list = defs.filter(d => d.role === 'both' || d.role === role)
   const def = list.find(d => d.type === value.type) ?? defs.find(d => d.type === value.type)
+  const usesCerts = !!def?.fields.some(f => f.key === 'clientCertificateName')
+  const certs = useAsync(() => usesCerts ? api<CertLite[]>('/api/certificates') : Promise.resolve([] as CertLite[]), [usesCerts])
+  const special = (key: string, v: string, set: (nv: string) => void) => {
+    if (key === 'respondFrom' && role === 'source')
+      return <select value={v || 'auto'} onChange={e => set(e.target.value)} aria-label="Reply with">
+        <option value="auto">The usual reply (message id or ACK)</option>
+        {(destNames ?? []).map(n => <option key={n} value={n}>What destination “{n}” answered</option>)}
+      </select>
+    if (key === 'clientCertificateName' || key === 'trustedCaName') {
+      const kind = key === 'clientCertificateName' ? 'client' : 'ca'
+      return <select value={v} onChange={e => set(e.target.value)} aria-label={key}>
+        <option value="">None</option>
+        {(certs.data ?? []).filter(c => c.kind === kind).map(c => <option key={c.id} value={c.name}>{c.name}{c.expiresInDays != null && c.expiresInDays < 30 ? ` (expires in ${c.expiresInDays} days)` : ''}</option>)}
+        {v && !(certs.data ?? []).some(c => c.name === v) && <option value={v}>{v} (not found)</option>}
+      </select>
+    }
+    return null
+  }
   return (
     <div className="stack">
       <TestConnection value={value} role={role} channelId={channelId} name={name} />
@@ -72,7 +101,7 @@ function ConnectorForm({ defs, role, value, onChange, channelId, name }: { defs:
           const ph = f.default ?? ''
           return (
             <Field key={f.key} label={f.label + (f.required ? ' *' : '')} help={f.help}>
-              {f.kind === 'select' ? (
+              {special(f.key, v, set) ?? (f.kind === 'select' ? (
                 <select value={v || f.default || ''} onChange={e => set(e.target.value)}>{f.options?.map(o => <option key={o}>{o}</option>)}</select>
               ) : f.kind === 'bool' ? (
                 <select value={v || f.default || 'false'} onChange={e => set(e.target.value)}><option>true</option><option>false</option></select>
@@ -81,7 +110,7 @@ function ConnectorForm({ defs, role, value, onChange, channelId, name }: { defs:
               ) : (
                 <input type={f.kind === 'password' ? 'password' : f.kind === 'number' ? 'number' : 'text'} value={v} placeholder={ph}
                   autoComplete="off" onChange={e => set(e.target.value)} />
-              )}
+              ))}
             </Field>
           )
         })}
@@ -157,6 +186,32 @@ function ScriptTester({ script, kind, onClose }: { script: Script; kind: 'filter
         </div>
       </div>
     </Modal>
+  )
+}
+
+/** Mirth attachment handler: large parts (Base64 PDFs, images) are stored apart from the message and put back when sending. */
+function AttachmentCard({ value, onChange }: { value?: AttachmentOptions | null; onChange: (a: AttachmentOptions | null) => void }) {
+  const a: AttachmentOptions = value ?? { mode: 'none', pattern: '', mimeType: 'application/pdf', minLength: 1024 }
+  const set = (p: Partial<AttachmentOptions>) => { const n = { ...a, ...p }; onChange(n.mode === 'none' ? null : n) }
+  return (
+    <div className="card stack" data-testid="attachment-card">
+      <strong>Attachments</strong>
+      <p className="small muted">Keeps big embedded files (PDF reports, images) out of the message, so messages stay small and readable. The message keeps a placeholder; the file can be opened from the message, and destinations get it back when sending.</p>
+      <div className="grid2">
+        <Field label="Take out">
+          <select value={a.mode} onChange={e => set({ mode: e.target.value as AttachmentOptions['mode'] })} aria-label="Attachment mode">
+            <option value="none">Nothing (off)</option>
+            <option value="hl7">HL7: the data of OBX segments of type ED or RP</option>
+            <option value="regex">What a pattern finds</option>
+            <option value="entire">The whole message (for example a PDF file)</option>
+          </select>
+        </Field>
+        {a.mode !== 'none' && <Field label="Only when larger than (characters)"><input type="number" min={0} value={a.minLength} onChange={e => set({ minLength: Number(e.target.value) })} /></Field>}
+        {a.mode === 'regex' && <Field label="Pattern" help="The first group is taken out, or the whole match when there is no group. Example: <Document>([^<]+)</Document>"><input value={a.pattern} onChange={e => set({ pattern: e.target.value })} /></Field>}
+        {a.mode !== 'none' && <Field label="File type" help="HL7 OBX segments say their own type."><select value={a.mimeType} onChange={e => set({ mimeType: e.target.value })}>
+          {['application/pdf', 'image/png', 'image/jpeg', 'text/plain', 'application/octet-stream'].map(m => <option key={m}>{m}</option>)}</select></Field>}
+      </div>
+    </div>
   )
 }
 
@@ -372,7 +427,7 @@ export function ChannelEditor() {
         {tab === 'metadata' && <MetadataColumns value={config.metadata ?? []} onChange={v => edit(c => ({ ...c, metadata: v }))} />}
         {tab === 'source' && (
           <div className="card"><h3>Where does the data come from?</h3>
-            <ConnectorForm defs={defs} role="source" value={config.source} channelId={isNew ? undefined : id} onChange={s => edit(c => ({ ...c, source: s }))} />
+            <ConnectorForm defs={defs} role="source" value={config.source} channelId={isNew ? undefined : id} destNames={config.destinations.map(d => d.name ?? '').filter(Boolean)} onChange={s => edit(c => ({ ...c, source: s }))} />
             {config.source.type === 'http' && !isNew && <p className="small muted">Send data with <code>POST /ingest/{id}</code> and the header <code>X-Api-Key</code>.</p>}
             {config.source.type === 'soap' && !isNew && <p className="small muted">SOAP clients call <code>POST /ws/{id}</code>. The WSDL is at <code>/ws/{id}?wsdl</code>.</p>}
             {config.source.type === 'script' && <div style={{ marginTop: 12 }}><ScriptEditor title="Reader script" help="Runs on the schedule above. Return a string for one message, an array for several, or nothing when there is no data. DatabaseConnectionFactory, HTTP calls and configurationMap are available." kind="transform" snippets={READER_SNIPPETS} canCs={false}
@@ -390,6 +445,7 @@ export function ChannelEditor() {
               </div>}
               {config.x12?.enabled && <p className="small muted">On the Destinations tab, tick &quot;Sends the acknowledgment&quot; on the destination that should receive the 997/999 (usually back to the partner).</p>}
             </div>
+            <AttachmentCard value={config.attachments} onChange={a => edit(c => ({ ...c, attachments: a }))} />
             <ProfileCard value={config.profile} onChange={r => edit(c => ({ ...c, profile: r }))} />
             <InvoiceRuleCard value={config.invoiceRule} onChange={r => edit(c => ({ ...c, invoiceRule: r }))} />
             <div className="card"><MappingPicker label="Mapping (converts the message)" value={config.mapping} list={mappings.data ?? []} onChange={m => edit(c => ({ ...c, mapping: m }))} /></div>
@@ -422,6 +478,9 @@ export function ChannelEditor() {
                     value={d.filter} onChange={s => upd({ ...d, filter: s })} />
                   <ScriptEditor title="Destination transformer" help="Optional. Change the message only for this destination." kind="transform" snippets={SNIPPETS} canCs={canCs}
                     value={d.transformer} onChange={s => upd({ ...d, transformer: s })} />
+                  {RESPONDS.has(d.type) && <ScriptEditor title="Response transformer" help="Optional. msg is what the other system answered (HTTP body, SOAP reply, HL7 ACK, FHIR result). Return what should be kept, and what the caller gets when the source replies with this destination. An error here makes the delivery fail and retry." kind="transform" snippets={RESPONSE_SNIPPETS} canCs={canCs}
+                    value={d.responseTransformer} onChange={s => upd({ ...d, responseTransformer: s })} />}
+                  {config.attachments && config.attachments.mode !== 'none' && <label className="check"><input type="checkbox" checked={d.reattach !== false} onChange={e => upd({ ...d, reattach: e.target.checked })} /> Put the attachments back into the message before sending <span className="small muted">(off: the destination gets the ${'{'}ATTACH:…{'}'} placeholders)</span></label>}
                 </div>
               )
             })}

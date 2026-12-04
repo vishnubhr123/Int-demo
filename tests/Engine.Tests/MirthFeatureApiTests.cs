@@ -253,15 +253,17 @@ public partial class ApiIntegrationTests
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         Assert.Contains($"/fhir/{id}/Patient/", created.Headers.Location!.ToString());
         Assert.False(string.IsNullOrEmpty((await Body(created)).GetProperty("id").GetString()));
+        // update of an id the server does not know yet creates it (FHIR: 201), a second update is 200
         var updated = await c.SendAsync(Req(HttpMethod.Put, "Patient/p-9", """{"resourceType":"Patient","id":"p-9"}"""));
-        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, updated.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await c.SendAsync(Req(HttpMethod.Put, "Patient/p-9", """{"resourceType":"Patient","id":"p-9","active":true}"""))).StatusCode);
         var wrong = await c.SendAsync(Req(HttpMethod.Post, "Patient", """{"resourceType":"Observation"}"""));
         Assert.Equal(HttpStatusCode.BadRequest, wrong.StatusCode);
         Assert.Equal("OperationOutcome", (await Body(wrong)).GetProperty("resourceType").GetString());
         Assert.Equal((HttpStatusCode)422, (await c.SendAsync(Req(HttpMethod.Post, "Observation", """{"resourceType":"Observation"}"""))).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await c.SendAsync(Req(HttpMethod.Post, "Patient", """{"resourceType":"Patient"}""", "bad"))).StatusCode);
         var msgs = await Body(await t.Http.GetAsync($"/api/messages?channelId={id}"));
-        Assert.Equal(2, msgs.GetProperty("total").GetInt32());
+        Assert.Equal(3, msgs.GetProperty("total").GetInt32());
         Assert.Contains(msgs.GetProperty("items").EnumerateArray(), m => m.GetProperty("sourceMap").GetString()!.Contains("\"interaction\": \"update\""));
     }
 

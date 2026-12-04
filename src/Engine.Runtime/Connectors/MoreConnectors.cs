@@ -321,13 +321,15 @@ public sealed class DicomDestination(ConnectorContext ctx) : IDestinationConnect
 /// Sends FHIR resources to a FHIR server. A Bundle of type transaction or batch is posted to the base address;
 /// any other resource is created (POST) or, when it has an id, updated (PUT). Failures include the server's OperationOutcome text.
 /// </summary>
-public sealed class FhirDestination : IDestinationConnector
+public sealed class FhirDestination : IResponseDestination
 {
     private readonly ConnectorContext _ctx;
     private readonly HttpClient _http;
     public FhirDestination(ConnectorContext ctx) { _ctx = ctx; _http = SafeHttp.Create(ctx.Options, ctx.Config.GetInt("timeoutSeconds", 60), ctx.Config); }
 
-    public async Task SendAsync(OutboundMessage m, CancellationToken ct)
+    public Task SendAsync(OutboundMessage m, CancellationToken ct) => SendForResponseAsync(m, ct);
+
+    public async Task<string?> SendForResponseAsync(OutboundMessage m, CancellationToken ct)
     {
         var cfg = _ctx.Config;
         var baseUrl = Templates.Render(cfg.Require("baseUrl"), m, _ctx.ChannelName).TrimEnd('/');
@@ -346,7 +348,7 @@ public sealed class FhirDestination : IDestinationConnector
         SafeHttp.Auth(req, cfg);
         using var resp = await _http.SendAsync(req, ct);
         var text = await resp.Content.ReadAsStringAsync(ct);
-        if (resp.IsSuccessStatusCode) return;
+        if (resp.IsSuccessStatusCode) return text;
         string detail = text.Length > 300 ? text[..300] : text;
         try
         {

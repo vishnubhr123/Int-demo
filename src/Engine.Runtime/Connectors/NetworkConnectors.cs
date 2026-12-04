@@ -33,7 +33,7 @@ public sealed class HttpSource(ConnectorContext ctx) : ISourceConnector
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
 
-public sealed class HttpDestination : IDestinationConnector
+public sealed class HttpDestination : IResponseDestination
 {
     private readonly ConnectorContext _ctx;
     private readonly HttpClient _http;
@@ -63,7 +63,9 @@ public sealed class HttpDestination : IDestinationConnector
         _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(ctx.Config.GetInt("timeoutSeconds", 30)) };
     }
 
-    public async Task SendAsync(OutboundMessage m, CancellationToken ct)
+    public Task SendAsync(OutboundMessage m, CancellationToken ct) => SendForResponseAsync(m, ct);
+
+    public async Task<string?> SendForResponseAsync(OutboundMessage m, CancellationToken ct)
     {
         var cfg = _ctx.Config;
         var url = Templates.Render(cfg.Require("url"), m, _ctx.ChannelName);
@@ -89,11 +91,10 @@ public sealed class HttpDestination : IDestinationConnector
                 break;
         }
         using var resp = await _http.SendAsync(req, ct);
+        var body = await resp.Content.ReadAsStringAsync(ct);
         if (!resp.IsSuccessStatusCode)
-        {
-            var body = await resp.Content.ReadAsStringAsync(ct);
             throw new HttpRequestException($"HTTP {(int)resp.StatusCode} from destination: {(body.Length > 300 ? body[..300] : body)}");
-        }
+        return body;
     }
 
     public ValueTask DisposeAsync() { _http.Dispose(); return ValueTask.CompletedTask; }
@@ -103,7 +104,7 @@ public static class Mllp
 {
     public const byte StartBlock = 0x0B, EndBlock = 0x1C, CarriageReturn = 0x0D;
 
-    public static async Task<string?> ReadFrameAsync(NetworkStream s, int maxBytes, CancellationToken ct)
+    public static async Task<string?> ReadFrameAsync(Stream s, int maxBytes, CancellationToken ct)
     {
         var buf = new byte[4096];
         var ms = new MemoryStream();
@@ -124,7 +125,7 @@ public static class Mllp
         }
     }
 
-    public static async Task WriteFrameAsync(NetworkStream s, string message, CancellationToken ct)
+    public static async Task WriteFrameAsync(Stream s, string message, CancellationToken ct)
     {
         var body = Encoding.UTF8.GetBytes(message);
         var frame = new byte[body.Length + 3];
@@ -201,7 +202,10 @@ public sealed class MllpSource(ConnectorContext ctx) : ISourceConnector
                     try
                     {
                         var res = await sink(new InboundMessage(frame, new Dictionary<string, string> { ["remoteAddress"] = remote, ["source"] = "mllp" }), ct);
-                        ack = res.Failed ? Mllp.BuildAck(frame, "AE", "Processing error") : Mllp.BuildAck(frame, "AA", null);
+                        // respond from a destination: the downstream system's ACK goes back to the sender
+                        ack = res.ResponseFailed ? Mllp.BuildAck(frame, "AE", (res.Response ?? "The destination did not answer").Replace('|', ' ').Replace('\r', ' '))
+                            : res.Response is { Length: > 0 } r && r.StartsWith("MSH") ? r
+                            : res.Failed ? Mllp.BuildAck(frame, "AE", "Processing error") : Mllp.BuildAck(frame, "AA", null);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
@@ -225,9 +229,11 @@ public sealed class MllpSource(ConnectorContext ctx) : ISourceConnector
     }
 }
 
-public sealed class MllpDestination(ConnectorContext ctx) : IDestinationConnector
+public sealed class MllpDestination(ConnectorContext ctx) : IResponseDestination
 {
-    public async Task SendAsync(OutboundMessage m, CancellationToken ct)
+    public Task SendAsync(OutboundMessage m, CancellationToken ct) => SendForResponseAsync(m, ct);
+
+    public async Task<string?> SendForResponseAsync(OutboundMessage m, CancellationToken ct)
     {
         var cfg = ctx.Config;
         var host = cfg.Require("host");
@@ -238,10 +244,11 @@ public sealed class MllpDestination(ConnectorContext ctx) : IDestinationConnecto
         await client.ConnectAsync(host, cfg.GetInt("port", 2575), timeout.Token);
         var stream = client.GetStream();
         await Mllp.WriteFrameAsync(stream, m.Content.Replace("\r\n", "\r").Replace('\n', '\r'), timeout.Token);
-        if (!cfg.GetBool("waitForAck", true)) return;
+        if (!cfg.GetBool("waitForAck", true)) return null;
         var ack = await Mllp.ReadFrameAsync(stream, 1024 * 1024, timeout.Token) ?? throw new IOException("Connection closed before ACK.");
         var code = Mllp.AckCode(ack);
         if (code is not ("AA" or "CA")) throw new IOException($"Receiver rejected message with ACK code '{code}'.");
+        return ack;
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
@@ -483,13 +490,15 @@ public sealed class DbDestination(ConnectorContext ctx) : IDestinationConnector
 }
 
 /// <summary>Calls a SOAP web service. A plain XML body is wrapped in an envelope; a complete envelope is sent as it is. A SOAP fault makes the delivery fail and retry.</summary>
-public sealed class SoapDestination : IDestinationConnector
+public sealed class SoapDestination : IResponseDestination
 {
     private readonly ConnectorContext _ctx;
     private readonly HttpClient _http;
     public SoapDestination(ConnectorContext ctx) { _ctx = ctx; _http = SafeHttp.Create(ctx.Options, ctx.Config.GetInt("timeoutSeconds", 60), ctx.Config); }
 
-    public async Task SendAsync(OutboundMessage m, CancellationToken ct)
+    public Task SendAsync(OutboundMessage m, CancellationToken ct) => SendForResponseAsync(m, ct);
+
+    public async Task<string?> SendForResponseAsync(OutboundMessage m, CancellationToken ct)
     {
         var cfg = _ctx.Config;
         var url = Templates.Render(cfg.Require("url"), m, _ctx.ChannelName);
@@ -511,13 +520,19 @@ public sealed class SoapDestination : IDestinationConnector
         if (System.Text.RegularExpressions.Regex.IsMatch(text, @"<(?:\w+:)?Fault\b"))
             throw new HttpRequestException("The web service returned a SOAP fault: " + (fault.Success ? fault.Groups["m"].Value : "no details"));
         if (!resp.IsSuccessStatusCode) throw new HttpRequestException($"HTTP {(int)resp.StatusCode} from the web service: {(text.Length > 300 ? text[..300] : text)}");
+        // the response is the content of the SOAP Body unless the whole envelope is wanted
+        if (cfg.GetBool("responseEnvelope", false)) return text;
+        try { return global::Engine.Runtime.Connectors.SoapBody.Of(text); } catch (System.Xml.XmlException) { return text; }
     }
 
     public ValueTask DisposeAsync() { _http.Dispose(); return ValueTask.CompletedTask; }
 }
-public sealed class ChannelDestination(ConnectorContext ctx) : IDestinationConnector
+public sealed class ChannelDestination(ConnectorContext ctx) : IResponseDestination
 {
-    public async Task SendAsync(OutboundMessage m, CancellationToken ct)
+    public Task SendAsync(OutboundMessage m, CancellationToken ct) => SendForResponseAsync(m, ct);
+
+    /// <summary>The response is the other channel's own response (when it responds from a destination) or its message id and status.</summary>
+    public async Task<string?> SendForResponseAsync(OutboundMessage m, CancellationToken ct)
     {
         var target = ctx.Config.Require("targetChannel");
         if (target.Equals(ctx.ChannelName, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("A Channel Writer cannot send to its own channel.");
@@ -531,6 +546,7 @@ public sealed class ChannelDestination(ConnectorContext ctx) : IDestinationConne
         var content = string.IsNullOrWhiteSpace(tpl) ? m.Content : Templates.Render(tpl.Replace("{{content}}", m.Content), m, ctx.ChannelName);
         var res = await ctx.Router.SubmitAsync(ctx.TenantId, target, new InboundMessage(content, map, m.MessageId.ToString()), ct);
         if (res.Failed) throw new InvalidOperationException($"Target channel '{target}' failed: {res.Error}");
+        return res.Response ?? JsonSerializer.Serialize(new { messageId = res.MessageId, status = res.Status });
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;

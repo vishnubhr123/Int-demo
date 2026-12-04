@@ -15,6 +15,10 @@ public static class ConnectorCatalog
     private static readonly FieldDef ClientCert = new("clientCertificate", "Client certificate (mutual TLS)", "textarea", false, null, "Only when the partner asks for one: the PFX/PKCS#12 file as Base64 (certutil -encode file.pfx out.txt, or base64 file.pfx).");
     private static readonly FieldDef ClientCertPw = new("clientCertificatePassword", "Client certificate password", "password");
     private static readonly FieldDef TrustedCa = new("trustedCaCertificate", "Trust this CA certificate", "textarea", false, null, "For partners whose server certificate comes from a private CA: paste the CA certificate (PEM, -----BEGIN CERTIFICATE-----).");
+    private static readonly FieldDef StoreCert = new("clientCertificateName", "Client certificate from the store", "text", false, null, "The name of a client certificate on the Certificates page. Renewing it there updates every channel that uses it.");
+    private static readonly FieldDef StoreCa = new("trustedCaName", "Trusted CA from the store", "text", false, null, "The name of a CA certificate on the Certificates page.");
+    private static readonly FieldDef RespondFrom = new("respondFrom", "Reply to the caller with (source)", "text", false, "auto", "auto = the usual reply (message id, ACK). Or the name of a destination: the caller waits and gets what that destination's system answered (Mirth: Respond from).");
+    private static readonly FieldDef RespondWait = new("responseTimeoutSeconds", "Wait for that reply (seconds)", "number", false, "30");
     private static readonly FieldDef After = new("afterRead", "After reading", "select", false, "move", "move = keep a copy in a 'processed' folder.", ["move", "delete"]);
 
     public static readonly ConnectorDef[] All =
@@ -58,13 +62,14 @@ public static class ConnectorCatalog
             new("headers", "Extra headers", "textarea", false, null, "One per line: Name: value"),
             new("authType", "Authentication", "select", false, "none", null, ["none", "basic", "bearer"]),
             new("username", "Username", "text"), new("password", "Password", "password"), new("token", "Bearer token", "password"),
-            new("timeoutSeconds", "Timeout (seconds)", "number", false, "30"), ClientCert, ClientCertPw, TrustedCa
+            new("timeoutSeconds", "Timeout (seconds)", "number", false, "30"), RespondFrom, RespondWait,
+            new("responseContentType", "Reply content type (source, with Reply to)", "text", false, "text/plain"), StoreCert, StoreCa, ClientCert, ClientCertPw, TrustedCa
         ]),
         new("mllp", "HL7 MLLP / TCP", "both", "HL7 v2 over TCP with automatic ACK.",
         [
             new("bindAddress", "Listen address (source)", "text", false, "0.0.0.0"), new("port", "Port", "number", true, "6661"),
             new("host", "Host (destination)", "text"), new("waitForAck", "Wait for ACK (destination)", "bool", false, "true"),
-            new("timeoutSeconds", "Timeout (seconds)", "number", false, "30")
+            new("timeoutSeconds", "Timeout (seconds)", "number", false, "30"), RespondFrom, RespondWait
         ]),
         new("kafka", "Kafka", "both", "Consume from or produce to a Kafka topic.",
         [
@@ -92,7 +97,7 @@ public static class ConnectorCatalog
             new("username", "Username", "text"), new("password", "Password", "password"), new("token", "Bearer token", "password"),
             new("apiKeyHeader", "API key header name", "text", false, "X-Api-Key"), new("apiKey", "API key", "password"),
             new("headers", "Extra headers", "textarea", false, null, "One per line: Name: value"),
-            new("timeoutSeconds", "Timeout (seconds)", "number", false, "30"), Poll, Cron, Tz, ClientCert, ClientCertPw, TrustedCa
+            new("timeoutSeconds", "Timeout (seconds)", "number", false, "30"), Poll, Cron, Tz, StoreCert, StoreCa, ClientCert, ClientCertPw, TrustedCa
         ]),
         new("s3", "Amazon S3", "both", "Poll a bucket or write objects. Leave keys empty on AWS to use the server role.",
         [
@@ -119,7 +124,7 @@ public static class ConnectorCatalog
             new("soapVersion", "SOAP version", "select", false, "1.1", null, ["1.1", "1.2"]),
             new("authType", "Authentication", "select", false, "none", null, ["none", "basic", "bearer"]),
             new("username", "Username", "text"), new("password", "Password", "password"), new("token", "Bearer token", "password"),
-            new("headers", "Extra headers", "textarea", false, null, "One per line: Name: value"), new("timeoutSeconds", "Timeout (seconds)", "number", false, "60"), ClientCert, ClientCertPw, TrustedCa
+            new("headers", "Extra headers", "textarea", false, null, "One per line: Name: value"), new("timeoutSeconds", "Timeout (seconds)", "number", false, "60"), StoreCert, StoreCa, ClientCert, ClientCertPw, TrustedCa
         ]),
         new("fhir", "FHIR server", "destination", "Sends FHIR resources (JSON) to a FHIR server: create, update by id, or a transaction Bundle. The server's error text is shown when it refuses.",
         [
@@ -128,7 +133,7 @@ public static class ConnectorCatalog
             new("authType", "Authentication", "select", false, "none", null, ["none", "basic", "bearer", "apikey"]),
             new("username", "Username", "text"), new("password", "Password", "password"), new("token", "Bearer token", "password"),
             new("apiKeyHeader", "API key header name", "text", false, "X-Api-Key"), new("apiKey", "API key", "password"),
-            new("headers", "Extra headers", "textarea", false, null, "One per line: Name: value"), new("timeoutSeconds", "Timeout (seconds)", "number", false, "60"), ClientCert, ClientCertPw, TrustedCa
+            new("headers", "Extra headers", "textarea", false, null, "One per line: Name: value"), new("timeoutSeconds", "Timeout (seconds)", "number", false, "60"), StoreCert, StoreCa, ClientCert, ClientCertPw, TrustedCa
         ]),
         new("dicom", "DICOM (images)", "both", "Receive images (Storage SCP) or send them (C-STORE).",
         [
@@ -137,7 +142,7 @@ public static class ConnectorCatalog
             new("timeoutSeconds", "Timeout (seconds)", "number", false, "60")
         ]),
         new("soap", "Web Service Listener (SOAP)", "source", "Receives SOAP calls on /ws/{channel id}; the WSDL is at /ws/{channel id}?wsdl. Callers send the API key in X-Api-Key, or as the password with Basic authentication.",
-            [new("apiKey", "API key", "password", true), new("operation", "Operation name", "text", false, "acceptMessage", "The method callers invoke."), new("passEnvelope", "Pass the whole envelope", "bool", false, "false", "Off: the message is the content of the SOAP Body.")]),
+            [new("apiKey", "API key", "password", true), new("operation", "Operation name", "text", false, "acceptMessage", "The method callers invoke."), new("passEnvelope", "Pass the whole envelope", "bool", false, "false", "Off: the message is the content of the SOAP Body."), RespondFrom, RespondWait]),
         new("script", "Script (JavaScript Reader)", "source", "Runs a script on a schedule. Each value the script returns becomes a message (for example rows read with DatabaseConnectionFactory).",
             [new("pollSeconds", "Run every (seconds)", "number", false, "60"), new("cron", "Or run at these times (schedule)", "text", false, null, "Five fields, for example 0 6 * * 1-5"), new("timezone", "Time zone", "text", false, "UTC")]),
         new("jms", "JMS (ActiveMQ / Amazon MQ)", "both", "Reads from or sends to a JMS queue or topic over OpenWire (ActiveMQ Classic, Artemis, Amazon MQ). Source messages are acknowledged after they are stored.",
@@ -181,6 +186,23 @@ public static class ConnectorCatalog
         [
             new("apiKey", "API key *", "password", true, null, "Callers send it in X-Api-Key or as a Bearer token."),
             new("resourceTypes", "Accepted resource types", "text", false, "Patient,Encounter,Observation,Bundle", "Comma separated. Empty = any."),
+        ]),
+        new("astm", "ASTM (lab instruments, TCP)", "both", "ASTM E1381/E1394 (CLSI LIS01/LIS02) used by laboratory analysers. Source: instruments connect to this port and send results. Destination: send orders to an instrument or middleware. Messages are the ASTM records (H, P, O, R, L) one per line.",
+        [
+            new("bindAddress", "Listen address (source)", "text", false, "0.0.0.0"), new("port", "Port", "number", true, "5000"),
+            new("host", "Host (destination)", "text"), new("timeoutSeconds", "Wait for each acknowledgment (seconds)", "number", false, "15")
+        ]),
+        new("serial", "Serial port (RS-232)", "both", "Reads from or writes to a serial port of the server, for devices without a network connection. Only on servers where an administrator switched serial ports on (Engine:AllowSerialPorts). Reading runs on one server only.",
+        [
+            new("portName", "Port *", "text", true, "COM1", "COM3 on Windows, /dev/ttyUSB0 on Linux."),
+            new("baudRate", "Speed (baud)", "select", false, "9600", null, ["1200", "2400", "4800", "9600", "19200", "38400", "57600", "115200"]),
+            new("dataBits", "Data bits", "select", false, "8", null, ["7", "8"]),
+            new("parity", "Parity", "select", false, "None", null, ["None", "Even", "Odd", "Mark", "Space"]),
+            new("stopBits", "Stop bits", "select", false, "One", null, ["One", "OnePointFive", "Two"]),
+            new("handshake", "Flow control", "select", false, "None", null, ["None", "XOnXOff", "RequestToSend", "RequestToSendXOnXOff"]),
+            new("framing", "How messages are framed", "select", false, "astm", "astm = ASTM E1381 (ENQ/ACK, frames, checksums); mllp = HL7 MLLP; line = one message per line; end = a message ends with the character below.", ["astm", "mllp", "line", "end"]),
+            new("endChar", "End character (framing end)", "text", false, "\\x03", "A character, or \\xNN in hex. \\x03 = ETX."),
+            new("timeoutSeconds", "Timeout (seconds)", "number", false, "15")
         ]),
         new("channel", "Channel Reader", "source", "Receives messages that other channels send to this one with a Channel Writer or router.routeMessage. It has no settings; the sending channel's name and message id arrive in the source map (sourceChannel, sourceMessageId).", []),
         new("script", "Script only", "destination", "Delivers nothing. The destination script does the work, for example routing to other channels.", []),

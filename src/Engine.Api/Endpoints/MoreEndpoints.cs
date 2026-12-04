@@ -11,7 +11,9 @@ using Npgsql;
 namespace Engine.Api.Endpoints;
 
 public sealed record ScheduleRequest(string Name, Guid? ChannelId, string Cron, string? Timezone, bool Enabled);
-public sealed record AlertRequest(string Name, string Kind, Guid? ChannelId, int Threshold, int WindowMinutes, int CooldownMinutes, string? CheckCron, string? Timezone, string? WebhookUrl, string? Emails, bool Enabled);
+public sealed record AlertRequest(string Name, string Kind, Guid? ChannelId, int Threshold, int WindowMinutes, int CooldownMinutes, string? CheckCron, string? Timezone, string? WebhookUrl, string? Emails, bool Enabled, Guid[]? GroupIds = null, int? EscalateMinutes = null, Guid[]? EscalateGroupIds = null);
+public sealed record AlertGroupRequest(string Name, string? Description, string? Emails, string? WebhookUrl);
+public sealed record AckRequest(string? Note);
 public sealed record ImportRequest(string Xml, bool Create);
 public sealed record BatchFile(string? Name, string? Xml);
 public sealed record BatchImportRequest(List<BatchFile>? Files, bool Create);
@@ -105,6 +107,28 @@ public static class MoreEndpoints
         }).RequireAuthorization(Policies.Admin);
         ag.MapDelete("/{id:guid}", async (Guid id, HttpContext http, AlertRepo repo) =>
             await repo.DeleteAsync(http.TenantId(), id) ? Results.NoContent() : Results.NotFound()).RequireAuthorization(Policies.Admin);
+        ag.MapPost("/events/{id:long}/ack", async (long id, AckRequest req, HttpContext http, AlertRepo repo, AuditRepo audit) =>
+        {
+            var note = (req.Note ?? "").Trim();
+            if (note.Length > 500) note = note[..500];
+            if (!await repo.AcknowledgeAsync(http.TenantId(), id, http.Email(), note)) return Results.Conflict(new { error = "This alert was already acknowledged, or it does not exist." });
+            await audit.WriteAsync(http.TenantId(), http.UserId(), http.Email(), "alert.acknowledged", "alert-event", id.ToString(), new { note }, http.Ip());
+            return Results.Ok(new { acknowledged = true });
+        }).RequireAuthorization(Policies.Editor);
+
+        // alert groups (Mirth: recipients shared by many alerts)
+        var gg = app.MapGroup("/api/alert-groups").RequireAuthorization(Policies.Viewer);
+        gg.MapGet("", async (HttpContext http, AlertGroupRepo repo) => Results.Ok(await repo.ListAsync(http.TenantId())));
+        gg.MapPost("", (AlertGroupRequest req, HttpContext http, AlertGroupRepo repo, AuditRepo audit) => SaveGroup(Guid.Empty, req, http, repo, audit)).RequireAuthorization(Policies.Admin);
+        gg.MapPut("/{id:guid}", (Guid id, AlertGroupRequest req, HttpContext http, AlertGroupRepo repo, AuditRepo audit) => SaveGroup(id, req, http, repo, audit)).RequireAuthorization(Policies.Admin);
+        gg.MapDelete("/{id:guid}", async (Guid id, HttpContext http, AlertGroupRepo repo, AuditRepo audit) =>
+        {
+            var used = await repo.UsedByAsync(http.TenantId(), id);
+            if (!await repo.DeleteAsync(http.TenantId(), id)) return Results.NotFound();
+            await audit.WriteAsync(http.TenantId(), http.UserId(), http.Email(), "alert_group.deleted", "alert-group", id.ToString(), new { removedFrom = used }, http.Ip());
+            return Results.Ok(new { removedFrom = used });
+        }).RequireAuthorization(Policies.Admin);
+
         ag.MapPost("/{id:guid}/test", async (Guid id, HttpContext http, AlertRepo repo, AlertService svc, CancellationToken ct) =>
         {
             var rule = (await repo.ListAsync(http.TenantId())).FirstOrDefault(a => a.Id == id);
@@ -266,13 +290,37 @@ public static class MoreEndpoints
         if (!string.IsNullOrWhiteSpace(r.CheckCron) && !CronExpression.TryParse(r.CheckCron, out _, out var err)) return Results.BadRequest(new { error = err });
         try { CronExpression.Zone(r.Timezone); } catch (FormatException ex) { return Results.BadRequest(new { error = ex.Message }); }
         if (!string.IsNullOrWhiteSpace(r.WebhookUrl) && (!Uri.TryCreate(r.WebhookUrl, UriKind.Absolute, out var u) || (u.Scheme != "https" && u.Scheme != "http"))) return Results.BadRequest(new { error = "The webhook must be an http(s) address." });
+        if (r.EscalateMinutes is < 1 or > 10080) return Results.BadRequest(new { error = "Escalate after 1 to 10080 minutes, or leave it empty." });
+        if (r.EscalateMinutes is not null && (r.EscalateGroupIds ?? []).Length == 0) return Results.BadRequest(new { error = "Choose the group to escalate to." });
         return null;
+    }
+
+    private static readonly char[] EmailSeparators = [',', ';', '\n', '\r'];
+
+    private static async Task<IResult> SaveGroup(Guid id, AlertGroupRequest req, HttpContext http, AlertGroupRepo repo, AuditRepo audit)
+    {
+        if (string.IsNullOrWhiteSpace(req.Name) || req.Name.Length > 100) return Results.BadRequest(new { error = "Name is required (max 100 characters)." });
+        var list = (req.Emails ?? "").Split(EmailSeparators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (list.Any(e => !System.Net.Mail.MailAddress.TryCreate(e, out _))) return Results.BadRequest(new { error = "One of the e-mail addresses is not valid." });
+        var hook = (req.WebhookUrl ?? "").Trim();
+        if (hook.Length > 0 && (!Uri.TryCreate(hook, UriKind.Absolute, out var u) || (u.Scheme != "https" && u.Scheme != "http"))) return Results.BadRequest(new { error = "The webhook must be an http(s) address." });
+        if (list.Length == 0 && hook.Length == 0) return Results.BadRequest(new { error = "Add at least one e-mail address or a Teams/webhook address." });
+        var tid = http.TenantId();
+        if (id != Guid.Empty && (await repo.ListAsync(tid)).All(g => g.Id != id)) return Results.NotFound();
+        try
+        {
+            var row = await repo.SaveAsync(tid, new AlertGroupRow { Id = id, Name = req.Name.Trim(), Description = req.Description?.Trim() ?? "", Emails = string.Join(", ", list), WebhookUrl = hook });
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), id == Guid.Empty ? "alert_group.created" : "alert_group.updated", "alert-group", row.Id.ToString(), new { row.Name }, http.Ip());
+            return id == Guid.Empty ? Results.Created($"/api/alert-groups/{row.Id}", row) : Results.Ok(row);
+        }
+        catch (Npgsql.PostgresException ex) when (ex.SqlState == Npgsql.PostgresErrorCodes.UniqueViolation) { return Results.Conflict(new { error = "A group with this name already exists." }); }
     }
 
     private static AlertRuleRow ToRow(AlertRequest r, Guid id) => new()
     {
         Id = id, Name = r.Name.Trim(), Kind = r.Kind, ChannelId = r.ChannelId, Threshold = r.Threshold, WindowMinutes = r.WindowMinutes, CooldownMinutes = r.CooldownMinutes,
         CheckCron = string.IsNullOrWhiteSpace(r.CheckCron) ? null : r.CheckCron.Trim(), Timezone = r.Timezone ?? "UTC",
-        WebhookUrl = string.IsNullOrWhiteSpace(r.WebhookUrl) ? null : r.WebhookUrl.Trim(), Emails = string.IsNullOrWhiteSpace(r.Emails) ? null : r.Emails.Trim(), Enabled = r.Enabled
+        WebhookUrl = string.IsNullOrWhiteSpace(r.WebhookUrl) ? null : r.WebhookUrl.Trim(), Emails = string.IsNullOrWhiteSpace(r.Emails) ? null : r.Emails.Trim(), Enabled = r.Enabled,
+        GroupIds = (r.GroupIds ?? []).Distinct().ToArray(), EscalateMinutes = r.EscalateMinutes, EscalateGroupIds = (r.EscalateGroupIds ?? []).Distinct().ToArray()
     };
 }

@@ -15,7 +15,7 @@ public sealed record ChannelState(string State, string? Error, DateTime? Deploye
 public sealed class EngineManager(
     ChannelRepo channels, MessageRepo messages, ScriptRunner scripts, MappingResolver mappings, ControlNumberRepo controls, TemplateLibrary library, MessageArchiver archiver,
     EngineOptions options, ILogger<EngineManager> log, ConfigRepo configRepo, LeaseRepo leases, SettingsRepo settingsRepo, ConnectionLog connLog,
-    VendorProfileRepo? profileRepo = null, DocumentRepo? documentRepo = null)
+    VendorProfileRepo? profileRepo = null, DocumentRepo? documentRepo = null, AttachmentRepo? attachmentRepo = null, CertificateRepo? certificateRepo = null)
     : BackgroundService, IChannelRouter
 {
     private static readonly TimeSpan LeaseTtl = TimeSpan.FromSeconds(30);
@@ -83,10 +83,11 @@ public sealed class EngineManager(
             if (_running.TryRemove(row.Id, out var old)) await old.DisposeAsync();
             _failures.TryRemove(row.Id, out _);
             var globals = _globals.GetOrAdd(row.TenantId, _ => new());
-            var rt = new ChannelRuntime(row, messages, scripts, mappings, controls, library, options, log, globals, configRepo, settingsRepo, connLog, profileRepo, documentRepo);
+            var rt = new ChannelRuntime(row, messages, scripts, mappings, controls, library, options, log, globals, configRepo, settingsRepo, connLog, profileRepo, documentRepo, attachmentRepo, certificateRepo);
             try
             {
                 rt.ConfigStamp = await configRepo.StampAsync(row.TenantId, ct);
+                if (certificateRepo is not null) rt.CertStamp = (await certificateRepo.AllStampsAsync(ct)).GetValueOrDefault(row.TenantId, "");
                 rt.SettingsStamp = (await settingsRepo.TenantStampsAsync(ct)).GetValueOrDefault(row.TenantId, "");
                 var leaseOk = !rt.Paused && (!rt.NeedsLease || await leases.TryAcquireAsync(row.Id, Node, LeaseTtl, ct));
                 await rt.StartAsync(this, _stopping == default ? ct : _stopping, startSource: leaseOk);
@@ -193,6 +194,7 @@ public sealed class EngineManager(
         // a configuration change on any node restarts the channels that use it on every node
         var stamps = await configRepo.AllStampsAsync(ct);
         var sstamps = await settingsRepo.TenantStampsAsync(ct);
+        var cstamps = certificateRepo is null ? new Dictionary<Guid, string>() : await certificateRepo.AllStampsAsync(ct);
         foreach (var rt in _running.Values.ToList())
         {
             // pause and resume made on any server
@@ -204,7 +206,7 @@ public sealed class EngineManager(
                 else if (!rt.NeedsLease) { await rt.StartSourceAsync(ct); rt.Log("Source", "Resumed"); }
             }
             var now = stamps.GetValueOrDefault(rt.TenantId, "");
-            if (now == rt.ConfigStamp && sstamps.GetValueOrDefault(rt.TenantId, "") == rt.SettingsStamp) continue;
+            if (now == rt.ConfigStamp && sstamps.GetValueOrDefault(rt.TenantId, "") == rt.SettingsStamp && cstamps.GetValueOrDefault(rt.TenantId, "") == rt.CertStamp) continue;
             var row = wanted.FirstOrDefault(w => w.Id == rt.ChannelId);
             if (row is null) continue;
             log.LogInformation("Configuration changed; restarting channel {Channel}", rt.Name);
@@ -245,9 +247,20 @@ public sealed class EngineManager(
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromMinutes(4));
             rt.SendingChanged(d.DestinationName, 1);
-            try { await connector.SendAsync(new OutboundMessage(d.MessageId, d.Id, d.DestinationName, d.Payload, src, map), timeout.Token); }
+            try
+            {
+                var payload = await rt.ReattachAsync(d.MessageId, d.DestinationName, d.Payload, timeout.Token);
+                var outbound = new OutboundMessage(d.MessageId, d.Id, d.DestinationName, payload, src, map);
+                if (connector is IResponseDestination rd)
+                {
+                    var response = await rd.SendForResponseAsync(outbound, timeout.Token);
+                    // a failing response transformer fails the delivery, so it is retried and shown as an error
+                    d.Response = await rt.TransformResponseAsync(d.DestinationName, response, src, map, timeout.Token);
+                }
+                else await connector.SendAsync(outbound, timeout.Token);
+            }
             finally { rt.SendingChanged(d.DestinationName, -1); }
-            rt.Log(d.DestinationName, "Sent", $"{d.Payload.Length:N0} characters");
+            rt.Log(d.DestinationName, "Sent", $"{d.Payload.Length:N0} characters" + (d.Response is { Length: > 0 } rr ? $", answer {rr.Length:N0} characters" : ""));
             return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)

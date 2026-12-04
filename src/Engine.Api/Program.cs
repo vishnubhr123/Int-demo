@@ -123,6 +123,7 @@ PortalEndpoints.Map(app);
 DiagnosticsEndpoints.Map(app);
 ConfigEndpoints.Map(app);
 OpsEndpoints.Map(app);
+ExtrasEndpoints.Map(app);
 app.MapFallbackToFile("index.html").AllowAnonymous();
 
 app.Run();

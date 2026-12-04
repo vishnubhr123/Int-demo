@@ -37,8 +37,10 @@ public sealed class ChannelRuntime : IAsyncDisposable
 
     public ChannelRuntime(ChannelRow row, MessageRepo messages, ScriptRunner scripts, MappingResolver mappings, ControlNumberRepo controls, TemplateLibrary library,
         EngineOptions options, ILogger log, IDictionary<string, object?> tenantGlobalMap, ConfigRepo? config = null, SettingsRepo? settings = null, ConnectionLog? connLog = null,
-        VendorProfileRepo? profiles = null, DocumentRepo? documents = null)
+        VendorProfileRepo? profiles = null, DocumentRepo? documents = null, AttachmentRepo? attachments = null, CertificateRepo? certificates = null)
     {
+        _attachments = attachments;
+        _certificates = certificates;
         _profiles = profiles;
         _documents = documents;
         _configRepo = config;
@@ -61,6 +63,8 @@ public sealed class ChannelRuntime : IAsyncDisposable
     }
 
     private readonly ConfigRepo? _configRepo;
+    private readonly AttachmentRepo? _attachments;
+    private readonly CertificateRepo? _certificates;
     private readonly VendorProfileRepo? _profiles;
     private readonly DocumentRepo? _documents;
     private readonly SettingsRepo? _settingsRepo;
@@ -107,6 +111,72 @@ public sealed class ChannelRuntime : IAsyncDisposable
         if (missing.Count > 0) throw new InvalidOperationException($"These configuration values are not set: {string.Join(", ", missing)}. Add them on the Configuration page.");
     }
 
+    /// <summary>
+    /// Certificate store: a connector that names a stored certificate (clientCertificateName, trustedCaName) gets its content here,
+    /// so a renewed certificate is changed in one place for every channel.
+    /// </summary>
+    private async Task ResolveCertificatesAsync(CancellationToken ct)
+    {
+        foreach (var c in new ConnectorConfig[] { Config.Source }.Concat(Config.Destinations))
+        {
+            if (c.Get("clientCertificateName") is { Length: > 0 } cn)
+            {
+                var row = (_certificates is null ? null : await _certificates.GetByNameAsync(TenantId, cn, ct)) ?? throw new InvalidOperationException($"There is no certificate called '{cn}' on the Certificates page.");
+                if (row.Kind != "client") throw new InvalidOperationException($"Certificate '{cn}' is a CA certificate; choose a client certificate (with its private key).");
+                c.Settings["clientCertificate"] = row.Content;
+                c.Settings["clientCertificatePassword"] = row.Password;
+            }
+            if (c.Get("trustedCaName") is { Length: > 0 } ca)
+            {
+                var row = (_certificates is null ? null : await _certificates.GetByNameAsync(TenantId, ca, ct)) ?? throw new InvalidOperationException($"There is no certificate called '{ca}' on the Certificates page.");
+                c.Settings["trustedCaCertificate"] = row.Kind == "ca" ? row.Content : throw new InvalidOperationException($"Certificate '{ca}' is a client certificate; choose a CA certificate.");
+            }
+        }
+    }
+
+    /// <summary>Attachment handler: puts the stored attachments back into a payload before a destination sends it.</summary>
+    public async Task<string> ReattachAsync(Guid messageId, string destination, string payload, CancellationToken ct)
+    {
+        if (_attachments is null || !AttachmentHandler.HasTokens(payload)) return payload;
+        var d = Config.Destinations.FirstOrDefault(x => x.Name.Equals(destination, StringComparison.OrdinalIgnoreCase));
+        if (d is { Reattach: false }) return payload;
+        var ids = AttachmentHandler.TokensIn(payload).ToArray();
+        return AttachmentHandler.Reattach(payload, await _attachments.ContentsAsync(TenantId, messageId, ids, ct));
+    }
+
+    /// <summary>Mirth response transformer: msg is what the destination answered; the script's result is stored (and returned to the caller when the source responds from it).</summary>
+    public async Task<string?> TransformResponseAsync(string destination, string? response, IReadOnlyDictionary<string, string> sourceMap, IReadOnlyDictionary<string, string> channelMap, CancellationToken ct)
+    {
+        var d = Config.Destinations.FirstOrDefault(x => x.Name.Equals(destination, StringComparison.OrdinalIgnoreCase));
+        if (d?.ResponseTransformer is not { Enabled: true } rt || string.IsNullOrWhiteSpace(rt.Code)) return response;
+        var ctx = await NewContextAsync(response ?? "", ct, channelMap.ToDictionary(k => k.Key, k => (object?)k.Value), sourceMap.ToDictionary(k => k.Key, k => (object?)k.Value));
+        return await _scripts.TransformAsync(rt, ctx, ct);
+    }
+
+    /// <summary>"Respond from" a destination: waits until that destination was sent (or failed for good) and returns its response.</summary>
+    private async Task<SinkResult> WithResponseAsync(SinkResult r, CancellationToken ct)
+    {
+        var from = Config.Source.Get("respondFrom");
+        if (from is "" or "auto" or "none" || r.Status == "DUPLICATE") return r;
+        if (r.Status is MessageStatus.Error or MessageStatus.Filtered or MessageStatus.Held) return r with { ResponseFailed = r.Status == MessageStatus.Error, Response = r.Error ?? $"The message was {r.Status.ToLowerInvariant()}." };
+        var until = DateTime.UtcNow.AddSeconds(Math.Clamp(Config.Source.GetInt("responseTimeoutSeconds", 30), 1, 300));
+        var delay = 50;
+        while (DateTime.UtcNow < until)
+        {
+            var o = await _messages.DestinationOutcomeAsync(TenantId, r.MessageId, from, ct);
+            if (o is null) return r with { ResponseFailed = true, Response = $"Destination '{from}' did not take this message (it was filtered or is switched off)." };
+            switch (o.Value.Status)
+            {
+                case DestStatus.Sent: return r with { Response = o.Value.Response ?? "" };
+                case DestStatus.Filtered: return r with { ResponseFailed = true, Response = $"Destination '{from}' filtered the message." };
+                case DestStatus.Error: return r with { ResponseFailed = true, Response = o.Value.Error ?? $"Destination '{from}' failed." };
+            }
+            await Task.Delay(delay, ct);
+            delay = Math.Min(500, delay * 2);
+        }
+        return r with { ResponseFailed = true, Response = $"Destination '{from}' did not answer within {Config.Source.GetInt("responseTimeoutSeconds", 30)} seconds. The message stays queued and will still be sent." };
+    }
+
     private async Task<ScriptContext> NewContextAsync(string msg, CancellationToken ct, Dictionary<string, object?>? channelMap = null, Dictionary<string, object?>? sourceMap = null) => new()
     {
         Msg = msg, Library = await _library.GetAsync(TenantId, ct), Route = RouteFn(ct), GlobalMap = _globalMap, TenantId = TenantId,
@@ -122,10 +192,12 @@ public sealed class ChannelRuntime : IAsyncDisposable
     private ConnectorContext? _sourceCtx;
     private readonly SemaphoreSlim _sourceLock = new(1, 1);
     /// <summary>Sources that poll (files, SFTP, databases...) must run on one node only; listeners run on every node.</summary>
-    public bool NeedsLease => Config.Source.Type.ToLowerInvariant() is "file" or "sftp" or "ftp" or "ftps" or "db" or "postgres" or "api" or "s3" or "script";
+    public bool NeedsLease => Config.Source.Type.ToLowerInvariant() is "file" or "sftp" or "ftp" or "ftps" or "db" or "postgres" or "api" or "s3" or "script" or "imap" or "serial";
     public bool SourceRunning { get; private set; }
     /// <summary>Configuration version this runtime started with; a different one restarts the channel.</summary>
     public string ConfigStamp { get; set; } = "";
+    /// <summary>Certificate store version this runtime started with; a renewed certificate restarts the channel.</summary>
+    public string CertStamp { get; set; } = "";
 
     public async Task StartSourceAsync(CancellationToken ct)
     {
@@ -164,6 +236,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
         try
         {
             ResolveConfig(await ConfigAsync(ct));
+            await ResolveCertificatesAsync(ct);
             if (_settingsRepo is not null) _tenantSettings = await _settingsRepo.TenantAsync(TenantId, ct);
             if (_tenantSettings.GlobalDeploy is { Enabled: true } gdeploy)
             {
@@ -214,6 +287,14 @@ public sealed class ChannelRuntime : IAsyncDisposable
         return firstError ?? last!;
     }
 
+    private (InboundMessage, List<ExtractedAttachment>) ExtractAttachments(InboundMessage m)
+    {
+        // reprocessed messages already carry their tokens; the attachments of the original are reused
+        if (Config.Attachments is not { Mode: not ("" or "none") } o || _attachments is null) return (m, []);
+        var (text, list) = AttachmentHandler.Extract(o, m.Content);
+        return list.Count == 0 ? (m, list) : (m with { Content = text }, list);
+    }
+
     private async Task SaveMetadataAsync(Guid id, string raw, string? transformed, CancellationToken ct)
     {
         if (Config.Metadata.Count == 0) return;
@@ -230,10 +311,16 @@ public sealed class ChannelRuntime : IAsyncDisposable
             throw new InvalidOperationException("Message exceeds the maximum allowed size.");
         }
         // large bodies are processed a few at a time so a burst of big files cannot exhaust memory
-        if (m.Content.Length <= _options.InlineContentLimit) return await ProcessAsync(m, originalId, ct);
-        await LargeGate(_options).WaitAsync(ct);
-        try { return await ProcessAsync(m, originalId, ct); }
-        finally { LargeGate(_options).Release(); }
+        SinkResult r;
+        if (m.Content.Length <= _options.InlineContentLimit) r = await ProcessAsync(m, originalId, ct);
+        else
+        {
+            await LargeGate(_options).WaitAsync(ct);
+            try { r = await ProcessAsync(m, originalId, ct); }
+            finally { LargeGate(_options).Release(); }
+        }
+        // reprocessing from the console never waits for a response
+        return originalId is null ? await WithResponseAsync(r, ct) : r;
     }
 
     private static SemaphoreSlim? _largeGate;
@@ -256,8 +343,14 @@ public sealed class ChannelRuntime : IAsyncDisposable
     private async Task<SinkResult> ProcessCoreAsync(InboundMessage m, Guid? originalId, CancellationToken ct)
     {
         Guid id;
+        // attachment handler: large parts are stored separately and the message keeps ${ATTACH:id} tokens
+        List<ExtractedAttachment> attachments;
+        try { (m, attachments) = ExtractAttachments(m); }
+        catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { attachments = []; _log.LogWarning("Attachment pattern of channel {Channel} took too long; the message is kept whole", Name); }
         try { id = await _messages.CreateAsync(TenantId, ChannelId, m.CorrelationId, m.SourceMap, m.Content, originalId, ct, originalId is null ? m.DedupKey : null); }
         catch (DuplicateMessageException dup) { return new SinkResult(dup.ExistingId, "DUPLICATE", null); }
+        if (attachments.Count > 0 && _attachments is not null)
+            await _attachments.AddAsync(TenantId, id, attachments.Select(a => (a.Id, a.MimeType, a.Content)), ct);
         var extra = new Dictionary<string, string>();
         string? ackText = null;
         try
