@@ -136,7 +136,7 @@ public static class MirthPrelude
         function StringEntity(text, ct){ this.__text = String(text); this.__ct = (ct && typeof ct === 'object' && ct.__mime) ? ct.__mime : (typeof ct === 'string' && ct.indexOf('/') > 0 ? ct : null); this.setContentType = function(c){ this.__ct = String(c); }; this.getContentLength = function(){ return this.__text.length; }; }
         var ContentType = { create: function(m){ return { __mime: String(m) }; }, APPLICATION_JSON: { __mime: 'application/json' }, APPLICATION_XML: { __mime: 'application/xml' }, TEXT_PLAIN: { __mime: 'text/plain' } };
         function DefaultHttpClient(){ this.execute = function(req){ var r = __http.Send(req.__m, req.__u, JSON.stringify(req.__h), req.__body, req.__ct); var headers = JSON.parse(r.HeadersJson);
-            var entity = { __text: String(r.Body), getContentLength: function(){ return String(r.Body).length; }, getContent: function(){ return { __text: String(r.Body) }; }, getContentType: function(){ var c = headers.filter(function(x){ return x[0].toLowerCase() === 'content-type'; })[0]; return { getValue: function(){ return c ? c[1] : ''; } }; } };
+            var entity = { __text: String(r.Body), getContentLength: function(){ return String(r.Body).length; }, getContent: function(){ return __bodyStream(r); }, getContentType: function(){ var c = headers.filter(function(x){ return x[0].toLowerCase() === 'content-type'; })[0]; return { getValue: function(){ return c ? c[1] : ''; } }; } };
             return { getStatusLine: function(){ return { getStatusCode: function(){ return r.Status; }, getReasonPhrase: function(){ return r.Reason; }, toString: function(){ return 'HTTP/1.1 ' + r.Status + ' ' + r.Reason; } }; },
                      getEntity: function(){ return entity; }, getFirstHeader: function(n){ var x = headers.filter(function(h){ return h[0].toLowerCase() === String(n).toLowerCase(); })[0]; return x ? { getValue: function(){ return x[1]; }, getName: function(){ return x[0]; } } : null; },
                      getAllHeaders: function(){ return headers.map(function(x){ return { getName: function(){ return x[0]; }, getValue: function(){ return x[1]; } }; }); }, close: function(){}, toString: function(){ return 'HTTP/1.1 ' + r.Status + ' ' + r.Reason; } }; };
@@ -154,8 +154,8 @@ public static class MirthPrelude
           function send(){ if (res) return res; var m = (method === 'GET' && out && body !== null) ? 'POST' : method; var ct = self.getRequestProperty('Content-Type'); res = __http.Send(m, String(u), JSON.stringify(h), body, ct); return res; }
           this.connect = function(){ send(); }; this.disconnect = function(){};
           this.getResponseCode = function(){ return send().Status; }; this.getResponseMessage = function(){ return send().Reason; };
-          this.getInputStream = function(){ var r = send(); if (r.Status >= 400) throw new Error('Server returned HTTP response code: ' + r.Status + ' for URL: ' + u); return { __text: String(r.Body), close: function(){} }; };
-          this.getErrorStream = function(){ var r = send(); return r.Status >= 400 ? { __text: String(r.Body), close: function(){} } : null; };
+          this.getInputStream = function(){ var r = send(); if (r.Status >= 400) throw new Error('Server returned HTTP response code: ' + r.Status + ' for URL: ' + u); return __bodyStream(r); };
+          this.getErrorStream = function(){ var r = send(); return r.Status >= 400 ? __bodyStream(r) : null; };
           this.getHeaderField = function(n){ var hs = JSON.parse(send().HeadersJson); var x = hs.filter(function(p){ return p[0].toLowerCase() === String(n).toLowerCase(); })[0]; return x ? x[1] : null; };
           this.getContentType = function(){ return self.getHeaderField('Content-Type'); }; this.getURL = function(){ return { toString: function(){ return String(u); } }; };
         }
@@ -174,6 +174,79 @@ public static class MirthPrelude
         java.util.Base64 = { getEncoder: function(){ return { encodeToString: function(b){ return __util.Base64Encode(b && b.__bytes !== undefined ? b.__bytes : String(b)); }, encode: function(b){ return __bytes(__util.Base64Encode(b && b.__bytes !== undefined ? b.__bytes : String(b))); } }; },
                              getDecoder: function(){ return { decode: function(s){ return __bytes(__util.Base64Decode(s && s.__bytes !== undefined ? s.__bytes : String(s))); } }; } };
         java.util.Base64.getMimeEncoder = java.util.Base64.getEncoder; java.util.Base64.getMimeDecoder = java.util.Base64.getDecoder;
+        // Runtime.exec: only "mkdir [-p] <folder>" (common in Mirth deploy scripts) is done, as a folder in the tenant's data area; other commands are refused
+        java.lang.Runtime = { getRuntime: function(){ return {
+            exec: function(cmd){ var c = Array.isArray(cmd) ? cmd.join(' ') : String(cmd); var m = /^\s*mkdir(\s+-p)?\s+(.+?)\s*$/.exec(c);
+              if (!m) throw new Error('NexBridge does not run operating-system commands from scripts. Use a destination (File, SFTP) or FileUtil instead of: ' + c.split(' ')[0]);
+              __file.MakeDirs(m[2].replace(/^["']|["']$/g, '')); var none = { __text: '', read: function(){ return -1; }, close: function(){} };
+              return { waitFor: function(){ return 0; }, exitValue: function(){ return 0; }, getInputStream: function(){ return none; }, getErrorStream: function(){ return none; }, getOutputStream: function(){ return { write: function(){}, close: function(){} }; }, destroy: function(){} }; },
+            availableProcessors: function(){ return 4; }, freeMemory: function(){ return 0; }, totalMemory: function(){ return 0; }, maxMemory: function(){ return 0; } }; } };
+        // ---- bytes, streams and files (java.io), kept inside the tenant's data folder like FileUtil ----
+        var __B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+        // an HTTP answer as a stream: text for readers, bytes (decoded on first read) for byte copies
+        function __bodyStream(r){ var arr = null, i = 0; var get = function(){ if (arr === null) arr = __b64ToArr(r.BodyBase64 || ''); return arr; };
+          return { __text: String(r.Body), read: function(buf, off, len){ var a = get(); if (buf === undefined) return i < a.length ? a[i++] : -1; off = off || 0; len = len === undefined ? buf.length - off : len; if (i >= a.length) return -1; var n = 0; while (n < len && i < a.length) { buf[off + n] = a[i++]; n++; } return n; }, available: function(){ return get().length - i; }, readAllBytes: function(){ var a = get().slice(i); i = get().length; return a; }, close: function(){} }; }
+        function __b64ToArr(s){ s = String(s).replace(/[^A-Za-z0-9+\/]/g, ''); var out = [], buf = 0, bits = 0; for (var i = 0; i < s.length; i++) { buf = (buf << 6) | __B64.indexOf(s.charAt(i)); bits += 6; if (bits >= 8) { bits -= 8; out.push((buf >> bits) & 255); } } return out; }
+        function __arrToB64(a){ var s = '', i; for (i = 0; i + 2 < a.length; i += 3) { var n = (a[i] << 16) | (a[i+1] << 8) | a[i+2]; s += __B64[(n >> 18) & 63] + __B64[(n >> 12) & 63] + __B64[(n >> 6) & 63] + __B64[n & 63]; }
+          if (a.length - i === 1) { var m = a[i] << 16; s += __B64[(m >> 18) & 63] + __B64[(m >> 12) & 63] + '=='; } else if (a.length - i === 2) { var p = (a[i] << 16) | (a[i+1] << 8); s += __B64[(p >> 18) & 63] + __B64[(p >> 12) & 63] + __B64[(p >> 6) & 63] + '='; } return s; }
+        function __utf8(t){ var o = []; t = String(t); for (var i = 0; i < t.length; i++) { var c = t.charCodeAt(i); if (c >= 0xD800 && c < 0xDC00 && i + 1 < t.length) { c = 0x10000 + ((c - 0xD800) << 10) + (t.charCodeAt(++i) - 0xDC00); }
+          if (c < 128) o.push(c); else if (c < 2048) o.push(192 | (c >> 6), 128 | (c & 63)); else if (c < 65536) o.push(224 | (c >> 12), 128 | ((c >> 6) & 63), 128 | (c & 63)); else o.push(240 | (c >> 18), 128 | ((c >> 12) & 63), 128 | ((c >> 6) & 63), 128 | (c & 63)); } return o; }
+        // any "bytes" value (Base64 bytes from FileUtil.readBytes or a stream, text, a byte array) as an array of numbers
+        function __toArr(x){ if (x === null || x === undefined) return []; if (Array.isArray(x)) return x.map(function(b){ return b & 255; }); if (x.__b64 !== undefined) return __b64ToArr(x.__b64); if (x.__bytes !== undefined) return __utf8(x.__bytes); return __utf8(String(x)); }
+        function __inStream(arr){ var i = 0; return { __arr: arr, read: function(buf, off, len){ if (buf === undefined) return i < arr.length ? arr[i++] : -1; off = off || 0; len = len === undefined ? buf.length - off : len; if (i >= arr.length) return -1; var n = 0; while (n < len && i < arr.length) { buf[off + n] = arr[i++]; n++; } return n; },
+          available: function(){ return arr.length - i; }, readAllBytes: function(){ var r = arr.slice(i); i = arr.length; return r; }, skip: function(n){ i = Math.min(arr.length, i + n); return n; }, close: function(){}, __text: null }; }
+        java.io.File = function(a, b){ var p = (b === undefined) ? String(a && a.getPath ? a.getPath() : a) : String(a && a.getPath ? a.getPath() : a).replace(/[\/\\]+$/, '') + '/' + String(b); var self = this;
+          this.getPath = function(){ return p; }; this.getAbsolutePath = this.getPath; this.getCanonicalPath = this.getPath; this.toString = this.getPath;
+          this.getName = function(){ return p.replace(/[\/\\]+$/, '').split(/[\/\\]/).pop(); }; this.getParent = function(){ var i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')); return i > 0 ? p.substring(0, i) : null; };
+          this.getParentFile = function(){ var q = self.getParent(); return q === null ? null : new java.io.File(q); };
+          this.exists = function(){ return __file.IsFile(p) || __file.IsDirectory(p); }; this.isFile = function(){ return __file.IsFile(p); }; this.isDirectory = function(){ return __file.IsDirectory(p); };
+          this.mkdirs = function(){ return __file.MakeDirs(p); }; this.mkdir = this.mkdirs; this.delete = function(){ return __file.DeleteAny(p); }; this.length = function(){ return __file.Size(p); }; this.lastModified = function(){ return __file.LastModified(p); };
+          this.createNewFile = function(){ if (__file.IsFile(p)) return false; __file.Write(p, false, ''); return true; }; this.renameTo = function(f){ return __file.Rename(p, String(f.getPath ? f.getPath() : f)); };
+          this.list = function(){ return JSON.parse(__file.List(p)).map(function(x){ return x.split('/').pop(); }); }; this.listFiles = function(){ return JSON.parse(__file.List(p)).map(function(x){ return new java.io.File(x); }); };
+          this.canRead = this.exists; this.canWrite = function(){ return true; }; };
+        java.io.FileOutputStream = function(f, append){ var p = String(f && f.getPath ? f.getPath() : f), arr = [], wb = null, closed = false;
+          this.write = function(x, off, len){ if (typeof x === 'number') { arr.push(x & 255); return; } var a = __toArr(x); if (off !== undefined) a = a.slice(off, off + (len === undefined ? a.length : len)); for (var i = 0; i < a.length; i++) arr.push(a[i]); };
+          this.__workbook = function(json){ wb = json; }; this.flush = function(){};
+          this.close = function(){ if (closed) return; closed = true; if (wb !== null) __file.WriteWorkbook(p, wb); else __file.WriteBase64(p, !!append, __arrToB64(arr)); }; this.getChannel = function(){ return { close: function(){} }; }; };
+        java.io.BufferedOutputStream = function(out){ this.write = function(x, o, l){ out.write(x, o, l); }; this.flush = function(){ if (out.flush) out.flush(); }; this.close = function(){ out.close(); }; this.__workbook = function(j){ out.__workbook(j); }; };
+        java.io.FileInputStream = function(f){ var p = String(f && f.getPath ? f.getPath() : f); var s = __inStream(__b64ToArr(__file.ReadBase64(p))); s.__text = null; return s; };
+        java.io.BufferedInputStream = function(inp){ return inp; };
+        java.io.ByteArrayOutputStream = function(){ var arr = []; this.write = function(x, off, len){ if (typeof x === 'number') { arr.push(x & 255); return; } var a = __toArr(x); if (off !== undefined) a = a.slice(off, off + (len === undefined ? a.length : len)); for (var i = 0; i < a.length; i++) arr.push(a[i]); };
+          this.toByteArray = function(){ return { __b64: __arrToB64(arr), length: arr.length, toString: function(){ return __util.Base64Decode(__arrToB64(arr)); } }; }; this.toString = function(){ return __util.Base64Decode(__arrToB64(arr)); }; this.size = function(){ return arr.length; }; this.close = function(){}; this.flush = function(){}; this.reset = function(){ arr = []; }; };
+        java.io.ByteArrayInputStream = function(b){ return __inStream(__toArr(b)); };
+        java.io.FileWriter = function(f, append){ var p = String(f && f.getPath ? f.getPath() : f), buf = ''; this.write = function(t){ buf += String(t); }; this.append = function(t){ buf += String(t); return this; }; this.flush = function(){}; this.close = function(){ __file.Write(p, !!append, buf); buf = ''; append = true; }; };
+        java.io.PrintWriter = java.io.FileWriter;
+        java.io.FileReader = function(f){ var p = String(f && f.getPath ? f.getPath() : f); return { __text: __file.Read(p), close: function(){} }; };
+        // ---- Apache POI (HSSF/XSSF): cells, rows and sheets are collected and written as an .xlsx file ----
+        var __poiConst = new Proxy({}, { get: function(t, k){ if (typeof k !== 'string') return undefined; return { getIndex: function(){ return 0; }, index: 0, getCode: function(){ return 0; }, name: function(){ return k; }, toString: function(){ return k; } }; } });
+        function __Workbook(){ var sheets = [], self = this;
+          this.createSheet = function(name){ var rows = []; var sh = { name: name === undefined ? 'Sheet' + (sheets.length + 1) : String(name), rows: rows };
+            var sheet = { createRow: function(i){ var cells = []; rows[i] = cells; return { createCell: function(j){ return { __set: function(v){ cells[j] = v; }, setCellValue: function(v){ cells[j] = (v === null || v === undefined) ? null : (typeof v === 'number' || typeof v === 'boolean') ? v : (v instanceof Date ? v.toISOString().substring(0, 10) : String(v)); },
+                  setCellStyle: function(){}, setCellType: function(){}, getStringCellValue: function(){ return cells[j] === undefined || cells[j] === null ? '' : String(cells[j]); }, getNumericCellValue: function(){ return Number(cells[j]) || 0; }, setCellFormula: function(f){ cells[j] = '=' + String(f); } }; },
+                getCell: function(j){ return this.createCell(j); }, setHeight: function(){}, setHeightInPoints: function(){}, getRowNum: function(){ return i; } }; },
+              getRow: function(i){ return rows[i] ? this.createRow(i) : null; }, setColumnWidth: function(){}, autoSizeColumn: function(){}, createFreezePane: function(){}, addMergedRegion: function(){}, setDefaultColumnWidth: function(){}, getSheetName: function(){ return sh.name; }, getLastRowNum: function(){ return Math.max(0, rows.length - 1); } };
+            sheets.push(sh); return sheet; };
+          this.createCellStyle = function(){ return new Proxy({}, { get: function(){ return function(){}; } }); };
+          this.createFont = function(){ return new Proxy({}, { get: function(){ return function(){}; } }); };
+          this.createDataFormat = function(){ return { getFormat: function(){ return 0; } }; }; this.getCreationHelper = function(){ return { createDataFormat: function(){ return { getFormat: function(){ return 0; } }; } }; };
+          this.getNumberOfSheets = function(){ return sheets.length; };
+          this.write = function(out){ var data = sheets.map(function(s){ var r = []; for (var i = 0; i < s.rows.length; i++) { var c = s.rows[i] || []; var row = []; for (var j = 0; j < c.length; j++) row.push(c[j] === undefined ? null : c[j]); r.push(row); } return { name: s.name, rows: r }; });
+            if (!out || typeof out.__workbook !== 'function') throw new Error('Write the workbook to a FileOutputStream.'); out.__workbook(JSON.stringify(data)); };
+          this.close = function(){}; }
+        var __poi = { hssf: { usermodel: { HSSFWorkbook: __Workbook, HSSFFont: __poiConst, HSSFCellStyle: __poiConst } }, xssf: { usermodel: { XSSFWorkbook: __Workbook } },
+                      ss: { usermodel: { IndexedColors: __poiConst, CellStyle: __poiConst, Font: __poiConst, HorizontalAlignment: __poiConst, VerticalAlignment: __poiConst, BorderStyle: __poiConst, FillPatternType: __poiConst, CellType: __poiConst, Workbook: __Workbook }, util: { CellRangeAddress: function(){} } } };
+        // ---- commons-codec Base64 and HTTP form posts (BasicNameValuePair / UrlEncodedFormEntity) ----
+        var __commonsB64 = { encodeBase64String: function(b){ return b && b.__b64 !== undefined ? String(b.__b64) : __arrToB64(__toArr(b)); }, encodeBase64: function(b){ var s = b && b.__b64 !== undefined ? String(b.__b64) : __arrToB64(__toArr(b)); return { __b64: __util.Base64Encode(s), toString: function(){ return s; } }; },
+                             decodeBase64: function(s){ var t = String(s && s.__b64 !== undefined ? __util.Base64Decode(s.__b64) : s); return { __b64: t.replace(/\s+/g, ''), toString: function(){ return __util.Base64Decode(t.replace(/\s+/g, '')); } }; } };
+        function BasicNameValuePair(n, v){ this.getName = function(){ return String(n); }; this.getValue = function(){ return v === null || v === undefined ? '' : String(v); }; }
+        function UrlEncodedFormEntity(list){ var a = (list && list.a) ? list.a : (Array.isArray(list) ? list : []); this.__text = a.map(function(p){ return encodeURIComponent(p.getName()).replace(/%20/g, '+') + '=' + encodeURIComponent(p.getValue()).replace(/%20/g, '+'); }).join('&'); this.__ct = 'application/x-www-form-urlencoded'; this.getContentLength = function(){ return this.__text.length; }; }
+        var File = java.io.File, FileOutputStream = java.io.FileOutputStream, FileInputStream = java.io.FileInputStream, BufferedOutputStream = java.io.BufferedOutputStream, BufferedInputStream = java.io.BufferedInputStream,
+            FileWriter = java.io.FileWriter, FileReader = java.io.FileReader, ByteArrayOutputStream = java.io.ByteArrayOutputStream, ByteArrayInputStream = java.io.ByteArrayInputStream, PrintWriter = java.io.PrintWriter,
+            HSSFWorkbook = __Workbook, XSSFWorkbook = __Workbook, IndexedColors = __poiConst, CellStyle = __poiConst, HorizontalAlignment = __poiConst, BorderStyle = __poiConst, FillPatternType = __poiConst;
+        // ---- Mirth SMTPConnectionFactory (server mail settings) and HTTPUtil ----
+        var SMTPConnectionFactory = { createSMTPConnection: function(){ return { send: function(to, cc, from, subject, body){ __mail.Send(String(to || ''), String(cc || ''), String(subject || ''), String(body || '')); } }; } };
+        var HTTPUtil = { parseHeaders: function(s){ var m = new java.util.HashMap(); String(s || '').split(/\r?\n/).forEach(function(l){ var i = l.indexOf(':'); if (i > 0) m.put(l.substring(0, i).trim(), l.substring(i + 1).trim()); }); return m; },
+                         httpBodyToXml: function(body, ct){ var c = String(ct || ''); if (/xml/i.test(c)) return String(body); return '<RawData>' + String(body).replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</RawData>'; } };
         var URL = java.net.URL, OutputStreamWriter = java.io.OutputStreamWriter, SimpleDateFormat = java.text.SimpleDateFormat;
         // E4X Namespace / QName objects (addNamespace accepts them; NexBridge XML keeps names as written)
         function Namespace(p, u){ if (arguments.length < 2) { u = p; p = ''; } this.prefix = p === undefined ? '' : String(p); this.uri = u === undefined ? '' : String(u); this.toString = function(){ return this.uri; }; }
@@ -191,7 +264,8 @@ public static class MirthPrelude
           return { getSentResponse: function(m){ return R('SENT', m); }, getErrorResponse: function(m){ return R('ERROR', m, m); }, getQueuedResponse: function(m){ return R('QUEUED', m); }, getFilteredResponse: function(m){ return R('FILTERED', m); }, getResponse: function(st, m){ return R(String(st), m); } }; })();
         // Java strings have length(); scripts rewritten from s.length() call this, which works for strings, arrays, lists and XML lists
         if (!Object.prototype.__len) Object.defineProperty(Object.prototype, '__len', { value: function(){ return typeof this.length === 'function' ? this.length() : (this.length !== undefined ? this.length : (typeof this.size === 'function' ? this.size() : 0)); }, enumerable: false, configurable: true, writable: true });
-        var Packages = { java: java, org: { apache: { http: { client: { methods: { HttpGet: HttpGet, HttpPost: HttpPost, HttpPut: HttpPut, HttpDelete: HttpDelete }, entity: {} }, impl: { client: { DefaultHttpClient: DefaultHttpClient, HttpClients: HttpClients } }, util: { EntityUtils: EntityUtils }, entity: { StringEntity: StringEntity, ContentType: ContentType }, message: {} } } } };
+        var Packages = { java: java, org: { apache: { http: { client: { methods: { HttpGet: HttpGet, HttpPost: HttpPost, HttpPut: HttpPut, HttpDelete: HttpDelete }, entity: {} }, impl: { client: { DefaultHttpClient: DefaultHttpClient, HttpClients: HttpClients } }, util: { EntityUtils: EntityUtils }, entity: { StringEntity: StringEntity, ContentType: ContentType }, message: { BasicNameValuePair: BasicNameValuePair } }, poi: __poi, commons: { codec: { binary: { Base64: __commonsB64 } } } } } };
+        Packages.org.apache.http.client.entity.UrlEncodedFormEntity = UrlEncodedFormEntity; var org = Packages.org;
         var __mapOf = function(o){ return { get:function(k){ return o.hasOwnProperty(k)?o[k]:null; }, put:function(k,v){ o[k]=v; }, containsKey:function(k){ return o.hasOwnProperty(k); }, remove:function(k){ delete o[k]; } }; };
         var connectorMap = __mapOf({}); var responseMap = __mapOf({});
         var globalChannelMap = { get:function(k){ return __gm.Get('gc:'+k); }, put:function(k,v){ __gm.Put('gc:'+k,v); }, containsKey:function(k){ return __gm.Contains('gc:'+k); } };
@@ -205,7 +279,7 @@ public static class MirthPrelude
         function __args(a){ if (a === null || a === undefined) return null; if (Array.isArray(a)) return a.map(function(x){ return x === null || x === undefined ? null : String(x); }); if (typeof a.size === 'function') { var o = []; for (var i = 0; i < a.size(); i++) o.push(String(a.get(i))); return o; } return null; }
         var DatabaseConnectionFactory = { createDatabaseConnection:function(driver, url, user, pass){ var c = __db.Open(String(driver||''), String(url), String(user||''), String(pass||''));
           return { executeCachedQuery:function(sql, a){ return __rs(c.Query(String(sql), __args(a))); }, executeUpdate:function(sql, a){ return c.Update(String(sql), __args(a)); }, close:function(){ c.Close(); }, getConnection:function(){ throw new Error('getConnection() gives a Java connection and is not supported. Use executeCachedQuery or executeUpdate.'); } }; } };
-        var FileUtil = { read:function(p){ return __file.Read(String(p)); }, readBytes:function(p){ return __file.ReadBase64(String(p)); }, write:function(p, append, data){ __file.Write(String(p), !!append, String(data)); }, exists:function(p){ return __file.Exists(String(p)); }, deleteFile:function(p){ __file.Delete(String(p)); }, encode:function(s){ return Base64.encode(String(s)); }, decode:function(s){ return Base64.decode(String(s)); } };
+        var FileUtil = { read:function(p){ return __file.Read(String(p)); }, readBytes:function(p){ var b = __file.ReadBase64(String(p)); var o = new String(b); o.__b64 = b; return o; }, write:function(p, append, data){ __file.Write(String(p), !!append, String(data)); }, exists:function(p){ return __file.Exists(String(p)); }, deleteFile:function(p){ __file.Delete(String(p)); }, encode:function(s){ return Base64.encode(String(s)); }, decode:function(s){ return Base64.decode(String(s)); } };
         var $gc = function(k,v){ if (arguments.length > 1) { globalChannelMap.put(k,v); return; } return globalChannelMap.get(k); };
         var $co = function(k,v){ if (arguments.length > 1) { connectorMap.put(k,v); return; } return connectorMap.get(k); };
         var $r = function(k,v){ if (arguments.length > 1) { responseMap.put(k,v); return; } return responseMap.get(k); };
@@ -234,6 +308,7 @@ public static class MirthPrelude
     /// <summary>Rewrites Mirth/SpiderMonkey-only syntax so the script parses as ordinary JavaScript.</summary>
     public static string Rewrite(string code)
     {
+        if (CountOr(code) > 32) code = BalanceOr(code);
         var s = Regex.Replace(TranslateLiterals(code), @"default\s+xml\s+namespace\s*=\s*[^;\n]*;?", "");
         s = Regex.Replace(s, @"\.@([A-Za-z_][\w\-]*)", "['@$1']");
         s = Regex.Replace(s, @"\.\.([A-Za-z_][\w\-]*)", ".descendants('$1')");
@@ -241,6 +316,68 @@ public static class MirthPrelude
         s = Regex.Replace(s, @"\.length\s*\(\s*\)", ".__len()");
         s = RewriteForEach(s);
         return s;
+    }
+
+    private static int CountOr(string s)
+    {
+        var n = 0;
+        foreach (var op in new[] { "||", "&&" }) for (var i = s.IndexOf(op, StringComparison.Ordinal); i >= 0; i = s.IndexOf(op, i + 2, StringComparison.Ordinal)) n++;
+        return n;
+    }
+
+    /// <summary>
+    /// Very long a || b || c ... chains inside parentheses (Mirth filters listing many partner ids) exceed the parser's nesting limit.
+    /// They are regrouped as (a || ... ) || ( ... ) in chunks, which gives the same result. Chains with ?, =, ',' or ';' at the same level are left alone.
+    /// </summary>
+    public static string BalanceOr(string s)
+    {
+        var i = 0;
+        return Walk(s, ref i, '\0');
+
+        static string Walk(string s, ref int i, char close)
+        {
+            var parts = new List<string>(); var seps = new List<string>(); var cur = new StringBuilder(); var unsafeLevel = false;
+            while (i < s.Length)
+            {
+                var c = s[i];
+                if (c == close) break;
+                var next = i + 1 < s.Length ? s[i + 1] : '\0';
+                if (c is '"' or '\'' or '`')
+                {
+                    var j = i + 1;
+                    while (j < s.Length && s[j] != c) { if (s[j] == '\\') j++; j++; }
+                    j = Math.Min(j + 1, s.Length); cur.Append(s, i, j - i); i = j; continue;
+                }
+                if (c == '/' && next == '/') { var j = s.IndexOf('\n', i); if (j < 0) j = s.Length; cur.Append(s, i, j - i); i = j; continue; }
+                if (c == '/' && next == '*') { var j = s.IndexOf("*/", i + 2, StringComparison.Ordinal); j = j < 0 ? s.Length : j + 2; cur.Append(s, i, j - i); i = j; continue; }
+                if (c is '(' or '[' or '{')
+                {
+                    var cl = c == '(' ? ')' : c == '[' ? ']' : '}';
+                    i++;
+                    var inner = Walk(s, ref i, cl);
+                    cur.Append(c).Append(inner);
+                    if (i < s.Length) { cur.Append(s[i]); i++; }
+                    continue;
+                }
+                if ((c == '|' && next == '|') || (c == '&' && next == '&')) { parts.Add(cur.ToString()); seps.Add(c == '|' ? "||" : "&&"); cur.Clear(); i += 2; continue; }
+                if (c is '?' or ',' or ';') unsafeLevel = true;
+                if (c == '=' && next != '=' && next != '>' && (i == 0 || s[i - 1] is not ('=' or '!' or '<' or '>'))) unsafeLevel = true;
+                cur.Append(c); i++;
+            }
+            parts.Add(cur.ToString());
+            // only a chain of one operator (all || or all &&) is regrouped; a mix keeps its precedence untouched
+            var same = seps.Count > 0 && seps.All(x => x == seps[0]);
+            if (parts.Count <= 32 || !same || unsafeLevel || close != ')' || parts.Any(p => p.Trim().Length == 0))
+            {
+                var sb = new StringBuilder(parts[0]);
+                for (var k = 0; k < seps.Count; k++) sb.Append(seps[k]).Append(parts[k + 1]);
+                return sb.ToString();
+            }
+            var op = seps[0];
+            var groups = new List<string>();
+            for (var k = 0; k < parts.Count; k += 16) groups.Add("(" + string.Join(op, parts.Skip(k).Take(16)) + ")");
+            return string.Join($" {op} ", groups);
+        }
     }
 
     private static readonly Regex ForEach = new(@"for\s+each\s*\(\s*(var\s+|let\s+)?([A-Za-z_$][\w$]*)\s+in\s+", RegexOptions.Compiled);
@@ -417,19 +554,38 @@ public static class MirthPrelude
         }
         catch (FormatException) { return null; }
     }
+    /// <summary>Classes a script may create with new Name(...) after importPackage: JavaScript built-ins and the Java/Mirth look-alikes above.</summary>
+    public static readonly HashSet<string> KnownClasses = new(StringComparer.Ordinal)
+    {
+        "XML", "XMLList", "Date", "Array", "Object", "String", "Number", "RegExp", "Error", "Boolean", "Function", "Map", "Set", "WeakMap", "Promise", "TypeError", "RangeError", "SyntaxError", "Proxy",
+        "ArrayList", "LinkedList", "Vector", "HashMap", "LinkedHashMap", "TreeMap", "Hashtable", "BufferedReader", "InputStreamReader", "StringReader", "StringBuilder",
+        "HttpGet", "HttpPost", "HttpPut", "HttpDelete", "HttpPatch", "StringEntity", "DefaultHttpClient", "URL", "OutputStreamWriter", "BufferedWriter", "DataOutputStream",
+        "SimpleDateFormat", "Namespace", "QName", "RawMessage", "File", "FileOutputStream", "FileInputStream", "BufferedOutputStream", "BufferedInputStream", "FileWriter", "FileReader", "PrintWriter",
+        "ByteArrayOutputStream", "ByteArrayInputStream", "HSSFWorkbook", "XSSFWorkbook", "BasicNameValuePair", "UrlEncodedFormEntity"
+    };
+
     /// <summary>Reasons a Mirth script cannot run here (Java classes, XML literals and similar).</summary>
     public static List<string> Blockers(string code)
     {
         var list = new List<string>();
         void Add(string pattern, string why) { if (Regex.IsMatch(code, pattern)) list.Add(why); }
         // Java classes NexBridge imitates (HttpClient, java.util lists and maps, BufferedReader) are not blockers
-        var java = Regex.Replace(code, @"importPackage\(\s*Packages\.(org\.apache\.http[\w.]*|java\.(util|io|lang|net|text))\s*\)|\b(Packages\.)?java\.(util\.(ArrayList|LinkedList|Vector|HashMap|LinkedHashMap|TreeMap|Hashtable|Date)|io\.(BufferedReader|InputStreamReader|StringReader|OutputStreamWriter|BufferedWriter|DataOutputStream)|lang\.(String|StringBuilder|Integer|Double|System)|net\.(URL|HttpURLConnection|HttpsURLConnection|URLEncoder|URLDecoder)|text\.SimpleDateFormat|util\.Base64)\b|\b(Packages\.)?org\.apache\.http\.[\w.]+", "");
+        var java = Regex.Replace(code, @"importPackage\(\s*Packages\.(org\.apache\.(http|poi|commons\.codec)[\w.]*|java\.(util|io|lang|net|text))\s*\)|\b(Packages\.)?java\.(util\.(ArrayList|LinkedList|Vector|HashMap|LinkedHashMap|TreeMap|Hashtable|Date)|io\.(BufferedReader|InputStreamReader|StringReader|OutputStreamWriter|BufferedWriter|DataOutputStream|File|FileOutputStream|FileInputStream|BufferedInputStream|BufferedOutputStream|FileWriter|FileReader|PrintWriter|ByteArrayOutputStream|ByteArrayInputStream)|lang\.(String|StringBuilder|Integer|Double|System)|net\.(URL|HttpURLConnection|HttpsURLConnection|URLEncoder|URLDecoder)|text\.SimpleDateFormat|util\.Base64)\b|\b(Packages\.)?org\.apache\.(http|poi|commons\.codec\.binary)\.[\w.]+|\b(Packages\.)?java\.lang\.Runtime\.getRuntime\(\)\.exec\(\s*(?=['""]mkdir\s)", "");
         // also Java classes written without the Packages. prefix (new org.apache.poi..., com.foo.Bar.method())
         java = Regex.Replace(java, @"'(?:[^'\\\n]|\\.)*'|""(?:[^""\\\n]|\\.)*""", "''");   // a driver name in quotes is not Java code
         java = Regex.Replace(java, @"/\*[\s\S]*?\*/|//[^\n]*", "");                     // nor is a class named in a comment
+        // importPackage / importClass do nothing here; what matters is whether the script then creates a class NexBridge does not have
+        var imports = Regex.IsMatch(Regex.Replace(code, @"/\*[\s\S]*?\*/|//[^\n]*", ""), @"\bimport(Package|Class)\s*\(");
+        java = Regex.Replace(java, @"\bimport(Package|Class)\s*\([^)]*\)\s*;?", "");
+        if (imports)
+        {
+            var declared = Regex.Matches(java, @"\bfunction\s+([A-Z]\w*)|\b(?:var|let|const)\s+([A-Z]\w*)\s*=").Select(m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).ToHashSet();
+            var missing = Regex.Matches(java, @"\bnew\s+([A-Z]\w*)\s*\(").Select(m => m.Groups[1].Value).Where(n => !KnownClasses.Contains(n) && !declared.Contains(n)).Distinct().ToList();
+            if (missing.Count > 0) list.Add("Java classes (" + string.Join(", ", missing.Take(5)) + ")");
+        }
         if (Regex.IsMatch(java, @"\bPackages\.|\bnew\s+java\.|\bjava\.(lang|io|util|sql|net|text|nio|security)\.|\bJavaImporter\b|\bnew\s+Packages|\bimportPackage\(\s*(Packages\.)?(java|javax|org|com|net)\.|\b(new\s+)?(javax|org|com)\.[a-z]\w*\.[a-z][\w.]*\.[A-Z]\w*")) list.Add("Java classes");
         Add(@"\.getConnection\(\)|\bDriverManager\b|\bprepareStatement\(", "direct JDBC connections (use executeCachedQuery or executeUpdate)");
-        Add(@"\bHTTPUtil\b|\bSMTPConnectionFactory\b|\bAttachmentUtil\b|\bObjectUtil\b|\bXmlUtil\b", "Mirth utility classes (HTTPUtil, e-mail, attachments)");
+        Add(@"\bAttachmentUtil\b|\bObjectUtil\b|\bXmlUtil\b", "Mirth utility classes (AttachmentUtil, ObjectUtil, XmlUtil)");
         // SerializerFactory is provided for getSerializer(...).toXML / fromXML; other serializer methods are not
         Add(@"\bSerializerFactory\s*\.\s*(?!getSerializer\b|getHL7Serializer\b)\w+", "SerializerFactory methods other than getSerializer");
         Add(@"\bnew\s+(String|Date|Array|Object)\s*\(\s*\)\.getClass|\bgetClass\(\)", "Java reflection");

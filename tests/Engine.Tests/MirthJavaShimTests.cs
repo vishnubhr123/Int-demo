@@ -94,7 +94,7 @@ public class MirthJavaShimTests
         Assert.Null(ScriptRunner.CheckMirthSyntax(ApiRequestFn));
         Assert.Contains(".__len()", MirthPrelude.Rewrite("var n = data.length();"));
         // classes that are still not imitated stay blockers
-        Assert.NotEmpty(MirthPrelude.Blockers("var wb = new org.apache.poi.hssf.usermodel.HSSFWorkbook();"));
+        Assert.NotEmpty(MirthPrelude.Blockers("var x = new org.apache.pdfbox.pdmodel.PDDocument();"));
         Assert.NotEmpty(MirthPrelude.Blockers("java.lang.Runtime.getRuntime().exec('ls');"));
     }
 

@@ -368,9 +368,13 @@ internal static class Db
     public static async Task<DbConnection> OpenAsync(ConnectorConfig cfg, EngineOptions o, CancellationToken ct)
     {
         var cs = cfg.Require("connectionString");
+        var kind = Kind(cfg);
+        // a JDBC address (as Mirth stores it, often in a configuration value) with the user and password from the connector
+        if (cs.TrimStart().StartsWith("jdbc:", StringComparison.OrdinalIgnoreCase))
+            (kind, cs) = global::Engine.Runtime.Scripting.Jdbc.ToConnectionString(cfg.Get("driver"), cs.Trim(), cfg.Get("username"), cfg.Get("password"));
         string[] hosts;
         DbConnection conn;
-        switch (Kind(cfg))
+        switch (kind)
         {
             case "sqlserver":
             {

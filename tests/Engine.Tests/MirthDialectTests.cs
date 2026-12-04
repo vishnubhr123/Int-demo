@@ -185,12 +185,12 @@ public class MirthDialectTests
         Assert.Equal("200|2|line two|{\"ok\":1}", outText);
         Assert.Equal("mirth@site", gotHeader);
         Assert.Equal("{\"a\":1}", gotBody);
-        Assert.NotEmpty(MirthPrelude.Blockers("var f = new java.io.File('/tmp/x');"));
+        Assert.NotEmpty(MirthPrelude.Blockers("var s = new java.net.Socket('h', 1);"));   // java.io.File is provided now; sockets are not
     }
     [Fact]
     public void Scripts_that_need_java_are_reported_and_xml_syntax_is_accepted()
     {
-        Assert.Contains("Java classes", MirthPrelude.Blockers("var f = new Packages.java.io.File('x');"));
+        Assert.Contains("Java classes", MirthPrelude.Blockers("var k = new Packages.java.security.KeyStore('x');"));
         Assert.Empty(MirthPrelude.Blockers("var c = DatabaseConnectionFactory.createDatabaseConnection(a,b,c,d); var rs = c.executeCachedQuery(q);"));
         Assert.NotEmpty(MirthPrelude.Blockers("var s = c.getConnection().prepareStatement(q);"));
         Assert.Empty(MirthPrelude.Blockers("var a = msg['A']['B'].toString(); if (a < 5 && a > 1) { return true; }"));

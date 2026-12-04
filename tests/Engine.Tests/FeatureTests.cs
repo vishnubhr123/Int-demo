@@ -1335,7 +1335,7 @@ public partial class ApiIntegrationTests
         const string xml = """
             <codeTemplateLibrary version="4.5.0"><name>Helpers</name><codeTemplates>
               <codeTemplate version="4.5.0"><name>padZero</name><properties class="x"><type>FUNCTION</type><code>function padZero(n, w) { var s = String(n); while (s.length &lt; w) s = '0' + s; return s; }</code></properties></codeTemplate>
-              <codeTemplate version="4.5.0"><name>readFile</name><properties class="x"><type>FUNCTION</type><code>function readFile(p) { return new Packages.java.io.File(p).length(); }</code></properties></codeTemplate>
+              <codeTemplate version="4.5.0"><name>readFile</name><properties class="x"><type>FUNCTION</type><code>function readFile(p) { return new Packages.java.net.Socket(p, 25).isConnected(); }</code></properties></codeTemplate>
               <codeTemplate version="4.5.0"><name>firstName</name><properties class="x"><type>FUNCTION</type><code>function firstName() { return msg['PID']['PID.5']['PID.5.2'].toString(); }</code></properties></codeTemplate>
               <codeTemplate version="4.5.0"><name>empty</name><properties class="x"><type>FUNCTION</type><code></code></properties></codeTemplate>
             </codeTemplates></codeTemplateLibrary>

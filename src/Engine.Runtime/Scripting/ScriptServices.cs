@@ -180,6 +180,132 @@ public sealed class ScriptFiles(EngineOptions options, Guid tenantId)
         if (append) File.AppendAllText(full, data, Encoding.UTF8); else File.WriteAllText(full, data, Encoding.UTF8);
     }
     public void Delete(string path) { var f = Path_(path); if (File.Exists(f)) File.Delete(f); }
+
+    // ---- java.io.File / streams (binary content travels as Base64) ----
+    private const int MaxFileBytes = 50 * 1024 * 1024;
+    public void WriteBase64(string path, bool append, string base64)
+    {
+        var bytes = Convert.FromBase64String(base64);
+        if (bytes.Length > MaxFileBytes) throw new InvalidOperationException("A script may write at most 50 MB to one file.");
+        var full = Path_(path);
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(full)!);
+        using var fs = new FileStream(full, append ? FileMode.Append : FileMode.Create, FileAccess.Write);
+        fs.Write(bytes);
+    }
+    public bool IsDirectory(string path) => Directory.Exists(DirPath(path));
+    public bool IsFile(string path) => File.Exists(Path_(path));
+    public bool MakeDirs(string path) { var d = DirPath(path); var existed = Directory.Exists(d); Directory.CreateDirectory(d); return !existed; }
+    public bool DeleteAny(string path)
+    {
+        if (File.Exists(Path_(path))) { File.Delete(Path_(path)); return true; }
+        var d = DirPath(path);
+        if (Directory.Exists(d) && !Directory.EnumerateFileSystemEntries(d).Any()) { Directory.Delete(d); return true; }
+        return false;
+    }
+    public double Size(string path) => File.Exists(Path_(path)) ? new FileInfo(Path_(path)).Length : 0;
+    public double LastModified(string path) => File.Exists(Path_(path)) ? new DateTimeOffset(File.GetLastWriteTimeUtc(Path_(path))).ToUnixTimeMilliseconds() : 0;
+    public bool Rename(string from, string to)
+    {
+        var a = Path_(from); var b = Path_(to);
+        if (!File.Exists(a) || File.Exists(b)) return false;
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(b)!);
+        File.Move(a, b); return true;
+    }
+    /// <summary>Names in a folder, as the script wrote the folder path (for File.listFiles / list).</summary>
+    public string List(string path)
+    {
+        var d = DirPath(path);
+        if (!Directory.Exists(d)) return "[]";
+        var baseName = path.TrimEnd('/', '\\');
+        return System.Text.Json.JsonSerializer.Serialize(Directory.EnumerateFileSystemEntries(d).Take(10_000).Select(e => baseName + "/" + System.IO.Path.GetFileName(e)).ToArray());
+    }
+    private string DirPath(string path) => PathGuard.Resolve(options, tenantId, string.IsNullOrWhiteSpace(path) ? "." : path.TrimEnd('/', '\\'));
+
+    /// <summary>Apache POI workbook built in a script: [{ name, rows: [[cell, ...], ...] }] written as an .xlsx file.</summary>
+    public void WriteWorkbook(string path, string sheetsJson)
+    {
+        var sheets = System.Text.Json.JsonSerializer.Deserialize<List<XlsxSheet>>(sheetsJson, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)) ?? [];
+        var full = Path_(path);
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(full)!);
+        using var fs = new FileStream(full, FileMode.Create, FileAccess.Write);
+        Xlsx.Write(fs, sheets);
+    }
+}
+
+public sealed class XlsxSheet
+{
+    public string Name { get; set; } = "Sheet1";
+    public List<List<System.Text.Json.JsonElement?>> Rows { get; set; } = [];
+}
+
+/// <summary>A minimal .xlsx writer (Office Open XML): text, numbers and booleans; no styles. Opens in Excel, LibreOffice and Google Sheets.</summary>
+public static class Xlsx
+{
+    private static string Esc(string s) => System.Security.SecurityElement.Escape(new string(s.Where(c => c == '\t' || c == '\n' || c == '\r' || c >= ' ').ToArray())) ?? "";
+    private static string Col(int i) { var s = ""; i++; while (i > 0) { var m = (i - 1) % 26; s = (char)('A' + m) + s; i = (i - 1) / 26; } return s; }
+
+    public static void Write(Stream output, IReadOnlyList<XlsxSheet> sheets)
+    {
+        if (sheets.Count == 0) sheets = [new XlsxSheet()];
+        using var zip = new System.IO.Compression.ZipArchive(output, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true);
+        void Entry(string name, string text) { using var w = new StreamWriter(zip.CreateEntry(name).Open(), new UTF8Encoding(false)); w.Write(text); }
+        var names = new List<string>();
+        foreach (var s in sheets)
+        {
+            var n = Regex.Replace(string.IsNullOrWhiteSpace(s.Name) ? "Sheet" : s.Name, @"[\[\]\*\?/\\:]", "_");
+            n = n.Length > 31 ? n[..31] : n;
+            var baseN = n; var k = 2; while (names.Contains(n, StringComparer.OrdinalIgnoreCase)) n = $"{baseN[..Math.Min(baseN.Length, 28)]}({k++})";
+            names.Add(n);
+        }
+        Entry("[Content_Types].xml", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
+            + string.Concat(names.Select((_, i) => $"<Override PartName=\"/xl/worksheets/sheet{i + 1}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>")) + "</Types>");
+        Entry("_rels/.rels", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>");
+        Entry("xl/workbook.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>"
+            + string.Concat(names.Select((n, i) => $"<sheet name=\"{Esc(n)}\" sheetId=\"{i + 1}\" r:id=\"rId{i + 1}\"/>")) + "</sheets></workbook>");
+        Entry("xl/_rels/workbook.xml.rels", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+            + string.Concat(names.Select((_, i) => $"<Relationship Id=\"rId{i + 1}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet{i + 1}.xml\"/>")) + "</Relationships>");
+        for (var si = 0; si < sheets.Count; si++)
+        {
+            var sb = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>");
+            var rows = sheets[si].Rows;
+            for (var r = 0; r < rows.Count && r < 1_048_576; r++)
+            {
+                sb.Append($"<row r=\"{r + 1}\">");
+                var cells = rows[r] ?? [];
+                for (var c = 0; c < cells.Count && c < 16_384; c++)
+                {
+                    var v = cells[c];
+                    if (v is null || v.Value.ValueKind is System.Text.Json.JsonValueKind.Null or System.Text.Json.JsonValueKind.Undefined) continue;
+                    var refName = Col(c) + (r + 1);
+                    switch (v.Value.ValueKind)
+                    {
+                        case System.Text.Json.JsonValueKind.Number: sb.Append($"<c r=\"{refName}\"><v>{v.Value.GetRawText()}</v></c>"); break;
+                        case System.Text.Json.JsonValueKind.True: sb.Append($"<c r=\"{refName}\" t=\"b\"><v>1</v></c>"); break;
+                        case System.Text.Json.JsonValueKind.False: sb.Append($"<c r=\"{refName}\" t=\"b\"><v>0</v></c>"); break;
+                        default: sb.Append($"<c r=\"{refName}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{Esc(v.Value.ValueKind == System.Text.Json.JsonValueKind.String ? v.Value.GetString()! : v.Value.GetRawText())}</t></is></c>"); break;
+                    }
+                }
+                sb.Append("</row>");
+            }
+            sb.Append("</sheetData></worksheet>");
+            Entry($"xl/worksheets/sheet{si + 1}.xml", sb.ToString());
+        }
+    }
+}
+
+/// <summary>Mirth SMTPConnectionFactory for scripts: sends with the server's mail settings (Settings page). At most 20 mails per run.</summary>
+public sealed class ScriptMail(global::Engine.Runtime.Engine.Mailer? mailer, CancellationToken ct)
+{
+    private int _sent;
+    public void Send(string to, string cc, string subject, string body)
+    {
+        if (mailer is null) throw new InvalidOperationException("E-mail is not available here.");
+        if (++_sent > 20) throw new InvalidOperationException("A script may send at most 20 e-mails per run.");
+        var list = (to + "," + cc).Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (list.Count == 0) throw new InvalidOperationException("The e-mail has no recipient.");
+        if (list.Count > 50) throw new InvalidOperationException("At most 50 recipients per e-mail.");
+        mailer.SendAsync(list, subject.Replace('\r', ' ').Replace('\n', ' '), body, ct).GetAwaiter().GetResult();
+    }
 }
 
 /// <summary>HTTP calls for scripts (behind the Apache HttpClient look-alike). Same network guard as the HTTP connector.</summary>
@@ -214,14 +340,19 @@ public sealed class ScriptHttp(EngineOptions options, CancellationToken ct) : ID
         using var ms = new MemoryStream();
         var buf = new byte[81920]; int n;
         while ((n = stream.Read(buf, 0, buf.Length)) > 0) { ms.Write(buf, 0, n); if (ms.Length > MaxBytes) throw new InvalidOperationException("The response is larger than 20 MB."); }
-        var text = Encoding.UTF8.GetString(ms.ToArray());
+        var raw = ms.ToArray();
+        var text = Encoding.UTF8.GetString(raw);
         var outHeaders = resp.Headers.Concat(resp.Content.Headers).SelectMany(h => h.Value.Select(v => new[] { h.Key, v })).ToList();
-        return new ScriptHttpResponse((int)resp.StatusCode, resp.ReasonPhrase ?? "", text, System.Text.Json.JsonSerializer.Serialize(outHeaders));
+        return new ScriptHttpResponse((int)resp.StatusCode, resp.ReasonPhrase ?? "", text, System.Text.Json.JsonSerializer.Serialize(outHeaders)) { BodyBase64 = Convert.ToBase64String(raw) };
     }
 
     public void Dispose() => _http?.Dispose();
 }
-public sealed record ScriptHttpResponse(int Status, string Reason, string Body, string HeadersJson);
+public sealed record ScriptHttpResponse(int Status, string Reason, string Body, string HeadersJson)
+{
+    /// <summary>The body as received (for binary answers such as PDF files written with Java streams).</summary>
+    public string BodyBase64 { get; init; } = "";
+}
 /// <summary>
 /// Which destinations a message goes to. A source filter or transformer removes destinations by name, or by their number
 /// (1 = first destination) as Mirth's metadata ids. Removed destinations are marked Filtered for that message.

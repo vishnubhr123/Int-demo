@@ -95,7 +95,7 @@ public sealed class CsGlobals
     public ScriptUtil util = new();
 }
 
-public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> log)
+public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> log, global::Engine.Runtime.Engine.Mailer? mailer = null)
 {
     private readonly ConcurrentDictionary<string, Script<object>> _csCache = new();
 
@@ -309,6 +309,7 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
         engine.SetValue("__db", db);
         engine.SetValue("__ds", ctx.Destinations);
         engine.SetValue("__file", new ScriptFiles(options, ctx.TenantId));
+        engine.SetValue("__mail", new ScriptMail(mailer, ct));
         engine.SetValue("__cfgm", new MapShim(ctx.Config.ToDictionary(k => k.Key, k => (object?)k.Value, StringComparer.OrdinalIgnoreCase)));
         return db;
     }

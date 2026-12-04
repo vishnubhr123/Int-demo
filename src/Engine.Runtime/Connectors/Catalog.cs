@@ -81,7 +81,8 @@ public static class ConnectorCatalog
         new("db", "Database", "both", "Poll rows with a query or run a statement per message. PostgreSQL, Microsoft SQL Server, MySQL/MariaDB and Oracle.",
         [
             new("dbType", "Database product", "select", false, "postgres", null, ["postgres", "sqlserver", "mysql", "oracle"]),
-            new("connectionString", "Connection string", "password", true, null, "PostgreSQL: Host=..;Database=..;Username=..;Password=..   SQL Server: Server=..;Database=..;User Id=..;Password=..;Encrypt=True   MySQL: Server=..;Port=3306;Database=..;User ID=..;Password=..   Oracle: User Id=..;Password=..;Data Source=host:1521/SERVICE"),
+            new("connectionString", "Connection string", "password", true, null, "PostgreSQL: Host=..;Database=..;Username=..;Password=..   SQL Server: Server=..;Database=..;User Id=..;Password=..;Encrypt=True   MySQL: Server=..;Port=3306;Database=..;User ID=..;Password=..   Oracle: User Id=..;Password=..;Data Source=host:1521/SERVICE   Or a JDBC address as in Mirth (jdbc:mysql://host:3306/db) with the user and password below."),
+            new("username", "User (with a JDBC address)", "text"), new("password", "Password (with a JDBC address)", "password"),
             new("query", "Query (source)", "textarea", false, null, "SELECT id, ... FROM table WHERE processed = false"),
             new("updateStatement", "After-read statement (source)", "textarea", false, null, "UPDATE table SET processed = true WHERE id = @id"),
             new("statement", "Statement (destination)", "textarea", false, null, "INSERT INTO t(payload) VALUES (@msg). Also @messageId, @channel, @map_<key>, @source_<key>"),

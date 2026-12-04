@@ -93,6 +93,8 @@ public static class MirthImporter
                 var v = c.Settings[k];
                 v = PropsRef.Replace(v, m => { keys.Add(m.Groups["k"].Value); return "{{cfg." + m.Groups["k"].Value + "}}"; });
                 v = BareRef.Replace(v, m => { keys.Add(m.Groups["k"].Value); return "{{cfg." + m.Groups["k"].Value + "}}"; });
+                // values the converters already turned into configuration references
+                foreach (Match m in Regex.Matches(v, @"\{\{\s*cfg\.([^}\s]+)\s*\}\}")) keys.Add(m.Groups[1].Value);
                 c.Settings[k] = v;
             }
         }
@@ -377,8 +379,29 @@ public static class MirthImporter
         if (T(p, "binary") == "true") cfg.Settings["contentMode"] = "base64";
     }
 
+    /// <summary>A Mirth connector value that comes from configuration: $props.getProperty('x'), ${x} or $('x'). Returns {{cfg.x}} or null.</summary>
+    private static string? PropRef(string s)
+    {
+        var m = Regex.Match(s.Trim(), @"^(?:\$props\.getProperty\(\s*['""](?<k>[\w.\-]+)['""]\s*\)|\$\{(?<k>[\w.\-]+)\}|\$\(\s*['""](?<k>[\w.\-]+)['""]\s*\)|configurationMap\.get\(\s*['""](?<k>[\w.\-]+)['""]\s*\))$");
+        return m.Success ? "{{cfg." + m.Groups["k"].Value + "}}" : null;
+    }
+
     private static string ConvertJdbc(string url, string user, string pass, string driver, MirthImportResult r, ConnectorConfig? target = null)
     {
+        // the address is a configuration value: keep it as a JDBC address that is read when the channel starts
+        if (PropRef(url) is { } urlRef)
+        {
+            if (target is not null)
+            {
+                target.Settings.TryAdd("dbType", driver.Contains("mysql", StringComparison.OrdinalIgnoreCase) || driver.Contains("mariadb", StringComparison.OrdinalIgnoreCase) ? "mysql"
+                    : driver.Contains("oracle", StringComparison.OrdinalIgnoreCase) ? "oracle" : driver.Contains("sqlserver", StringComparison.OrdinalIgnoreCase) || driver.Contains("jtds", StringComparison.OrdinalIgnoreCase) ? "sqlserver" : "postgres");
+                target.Settings["username"] = PropRef(user) ?? user;
+                target.Settings["password"] = PropRef(pass) ?? pass;
+                if (driver.Length > 0) target.Settings["driver"] = driver;
+            }
+            r.Warnings.Add($"The database address comes from the configuration value {urlRef[6..^2]}. Enter it on the Configuration page as the JDBC address (for example jdbc:mysql://host:3306/db); the user and password are read the same way.");
+            return urlRef;
+        }
         var ms = Regex.Match(url, @"^jdbc:sqlserver://(?<host>[^:;/]+)(:(?<port>\d+))?;.*?(?:databaseName|database)=(?<db>[^;]+)", RegexOptions.IgnoreCase);
         if (ms.Success)
         {

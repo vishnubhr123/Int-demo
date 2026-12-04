@@ -149,7 +149,11 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 
 NexBridge imitates these in Mirth-style scripts and code templates: `java.net.URL` with `HttpURLConnection` (and `OutputStreamWriter`, `DataOutputStream`, `BufferedReader`), `java.text.SimpleDateFormat`, `java.util.Base64`, `new java.lang.String(...).getBytes()`, Java-style `.length()`, `ResponseFactory` and `Status`, `SerializerFactory.getSerializer(type).toXML / fromXML`, E4X `Namespace` / `QName`, `RawMessage`, and MySQL/MariaDB and Oracle JDBC addresses in `DatabaseConnectionFactory`. HTTP calls go through the same network guard as connectors.
 
-Still not imitated (a script that uses them is imported switched off with the reason): `java.io.File` and file streams, `java.lang.Runtime.exec` (on purpose), Apache POI (Excel), `HTTPUtil`, `SMTPConnectionFactory`, `AttachmentUtil`. A single condition nested deeper than 256 levels does not parse; rewrite it as a list lookup.
+Also provided: `java.io.File` and file streams (`FileOutputStream`, `FileInputStream`, buffered streams, `FileWriter`, byte-array streams), kept inside the tenant's data folder; Apache POI workbooks (`HSSFWorkbook` / `XSSFWorkbook`: sheets, rows, cells; written as .xlsx, styles ignored); commons-codec `Base64`; `BasicNameValuePair` / `UrlEncodedFormEntity` form posts; binary HTTP answers; `SMTPConnectionFactory` (server mail settings, 20 mails per run); `HTTPUtil.parseHeaders` / `httpBodyToXml`; `Runtime.exec` for `mkdir [-p] <folder>` only (any other operating-system command is refused, on purpose); database connectors whose JDBC address comes from a configuration value. Very long `||` / `&&` chains (Rule Builder "any of" lists) are regrouped so they parse.
+
+Still not imitated (a script that uses them is imported switched off with the reason): other operating-system commands, sockets, `AttachmentUtil` (NexBridge's attachment handler does this outside scripts), `ObjectUtil`, `XmlUtil`, and Java libraries not listed here.
+
+Result on the two interface inventories (375 production channel exports, dry run): all 375 import with every script switched on; one needs nothing, 374 need only configuration values, folders, keys or schedules.
 
 ## Still not built
 
