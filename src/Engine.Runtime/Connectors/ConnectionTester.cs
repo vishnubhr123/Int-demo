@@ -29,12 +29,12 @@ public static class ConnectionTester
         try
         {
             var type = (cfg.Type ?? "").ToLowerInvariant();
-            var listener = role == "source" && type is "http" or "soap" or "fhir" or "mllp" or "dicom" or "astm";
+            var listener = role == "source" && type is "http" or "soap" or "fhir" or "mllp" or "dicom" or "astm" or "as2";
             var msg = listener ? await Listener(type, cfg, steps, cts.Token) : type switch
             {
                 "sftp" => await Sftp(cfg, o, steps, cts.Token),
                 "ftp" or "ftps" => await Ftp(cfg, o, steps, cts.Token),
-                "http" or "api" or "soap" or "fhir" => await Http(cfg, o, steps, cts.Token),
+                "http" or "api" or "soap" or "fhir" or "as2" => await Http(cfg, o, steps, cts.Token),
                 "mllp" => await Tcp(cfg.Require("host"), cfg.GetInt("port", 2575), o, steps, cts.Token),
                 "astm" => await Tcp(cfg.Require("host"), cfg.GetInt("port", 5000), o, steps, cts.Token),
                 "serial" => SerialCheck(cfg, o, steps),

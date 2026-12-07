@@ -26,7 +26,7 @@ public static partial class ExtrasEndpoints
 
     /// <summary>Channels whose connectors name the certificate.</summary>
     private static List<string> UsedBy(IEnumerable<ChannelRow> channels, string name) => channels
-        .Where(ch => { var cfg = ch.ParseConfig(); return new ConnectorConfig[] { cfg.Source }.Concat(cfg.Destinations).Any(c => string.Equals(c.Get("clientCertificateName"), name, StringComparison.OrdinalIgnoreCase) || string.Equals(c.Get("trustedCaName"), name, StringComparison.OrdinalIgnoreCase)); })
+        .Where(ch => { var cfg = ch.ParseConfig(); return new ConnectorConfig[] { cfg.Source }.Concat(cfg.Destinations).Any(c => new[] { "clientCertificateName", "trustedCaName", "as2OwnCertificateName", "as2PartnerCertificateName" }.Any(k => string.Equals(c.Get(k), name, StringComparison.OrdinalIgnoreCase))); })
         .Select(ch => ch.Name).ToList();
 
     /// <summary>Opens the certificate to check it and to read its subject, issuer and dates.</summary>
@@ -68,7 +68,7 @@ public static partial class ExtrasEndpoints
             var list = await channels.ListAsync(tid);
             return Results.Ok((await repo.ListAsync(tid)).Select(c => Dto(c, UsedBy(list, c.Name))));
         });
-        async Task<IResult> Save(Guid id, CertificateRequest req, HttpContext http, CertificateRepo repo, ChannelRepo channels, AuditRepo audit)
+        async Task<IResult> Save(Guid id, CertificateRequest req, HttpContext http, CertificateRepo repo, ChannelRepo channels, AuditRepo audit, EngineManager engine)
         {
             if (string.IsNullOrWhiteSpace(req.Name) || req.Name.Length > 100 || !Regex.IsMatch(req.Name.Trim(), @"^[\w .\-]+$")) return Results.BadRequest(new { error = "Name: letters, digits, spaces, '.', '-' and '_' (max 100)." });
             if (req.Kind is not ("client" or "ca")) return Results.BadRequest(new { error = "Kind is client (PFX with private key) or ca (a CA certificate in PEM)." });
@@ -86,13 +86,20 @@ public static partial class ExtrasEndpoints
             {
                 var saved = await repo.SaveAsync(tid, row, http.Email());
                 await audit.WriteAsync(tid, http.UserId(), http.Email(), id == Guid.Empty ? "certificate.added" : "certificate.replaced", "certificate", saved.Id.ToString(), new { saved.Name, saved.Subject, saved.Thumbprint, saved.NotAfter }, http.Ip());
-                var dto = Dto(saved, UsedBy(await channels.ListAsync(tid), saved.Name));
+                var all = await channels.ListAsync(tid);
+                // channels read certificates when they start: restart the running ones that use a replaced certificate
+                if (id != Guid.Empty)
+                {
+                    var users = all.Where(ch => UsedBy([ch], saved.Name).Count > 0 || (existing is not null && UsedBy([ch], existing.Name).Count > 0)).Select(ch => ch.Id);
+                    await engine.RestartChannelsAsync(tid, users);
+                }
+                var dto = Dto(saved, UsedBy(all, saved.Name));
                 return id == Guid.Empty ? Results.Created($"/api/certificates/{saved.Id}", dto) : Results.Ok(dto);
             }
             catch (Npgsql.PostgresException ex) when (ex.SqlState == Npgsql.PostgresErrorCodes.UniqueViolation) { return Results.Conflict(new { error = "A certificate with this name already exists." }); }
         }
-        cg.MapPost("", (CertificateRequest req, HttpContext http, CertificateRepo repo, ChannelRepo channels, AuditRepo audit) => Save(Guid.Empty, req, http, repo, channels, audit)).RequireAuthorization(Policies.Admin);
-        cg.MapPut("/{id:guid}", (Guid id, CertificateRequest req, HttpContext http, CertificateRepo repo, ChannelRepo channels, AuditRepo audit) => Save(id, req, http, repo, channels, audit)).RequireAuthorization(Policies.Admin);
+        cg.MapPost("", (CertificateRequest req, HttpContext http, CertificateRepo repo, ChannelRepo channels, AuditRepo audit, EngineManager engine) => Save(Guid.Empty, req, http, repo, channels, audit, engine)).RequireAuthorization(Policies.Admin);
+        cg.MapPut("/{id:guid}", (Guid id, CertificateRequest req, HttpContext http, CertificateRepo repo, ChannelRepo channels, AuditRepo audit, EngineManager engine) => Save(id, req, http, repo, channels, audit, engine)).RequireAuthorization(Policies.Admin);
         cg.MapDelete("/{id:guid}", async (Guid id, HttpContext http, CertificateRepo repo, ChannelRepo channels, AuditRepo audit) =>
         {
             var tid = http.TenantId();

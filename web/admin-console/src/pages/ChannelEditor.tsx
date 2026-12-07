@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { ApiError, api, authHeaders, emptyConfig, type AttachmentOptions, type MetadataColumn, type Channel, type ChannelConfig, type Connector, type ConnectorDef, type InvoiceRuleInfo, type InvoiceRuleRef, type MappingRef, type MappingSummary, type Script } from '../api'
 import { useAuth } from '../auth'
 import { toast } from '../components/Toast'
+import { SendMessageModal } from '../components/SendMessageModal'
 import { Badge, ErrorText, Field, Modal, fmt, useAsync } from '../ui'
 import { diffLines } from './Profiles'
 
@@ -353,6 +354,7 @@ export function ChannelEditor() {
   const [loaded, setLoaded] = useState(isNew)
   const [dirty, setDirty] = useState(false)
   const [generating, setGenerating] = useState(false)
+  const [sendingOwn, setSendingOwn] = useState(false)
 
   useEffect(() => {
     if (isNew) return
@@ -414,6 +416,7 @@ export function ChannelEditor() {
         <h2>{isNew ? 'New channel' : name} {state && <Badge status={state.state} />}</h2>
         <div className="row">
           {!isNew && editable && state?.state === 'DEPLOYED' && <button onClick={async () => { try { await api(`/api/channels/${id}/run-now`, { method: 'POST', body: {} }); setNotice('Checking for new data now.') } catch (e) { setError((e as Error).message) } }}>Check for data now</button>}
+          {!isNew && editable && state?.state === 'DEPLOYED' && <button className="primary" onClick={() => setSendingOwn(true)} title="Paste or upload your own message and process it through this channel" data-testid="editor-send">Send message</button>}
           {!isNew && editable && state?.state === 'DEPLOYED' && <button onClick={() => setGenerating(true)}>Send test messages</button>}
           {!isNew && <button onClick={exportChannel}>Export</button>}
           {!isNew && editable && <button onClick={toggle}>{state?.state === 'DEPLOYED' ? 'Stop' : 'Start'}</button>}
@@ -539,6 +542,7 @@ export function ChannelEditor() {
       {tab === 'access' && !isNew && <AccessPanel channelId={id!} />}
       {tab === 'history' && !isNew && <ChannelHistory channelId={id!} current={config} canEdit={editable && !dirty} onReverted={() => location.reload()} />}
       {generating && <GenerateModal channelId={id!} onClose={() => setGenerating(false)} />}
+      {sendingOwn && <SendMessageModal channelId={id!} channelName={name} onClose={() => setSendingOwn(false)} onOpen={(mid, ch) => nav(`/message-browser?channelId=${ch}&open=${mid}`)} />}
     </>
   )
 }

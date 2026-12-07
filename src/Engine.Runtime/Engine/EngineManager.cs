@@ -57,6 +57,20 @@ public sealed class EngineManager(
         return n;
     }
 
+    /// <summary>Restarts the given running channels on this node (for example after a certificate they use was replaced).</summary>
+    public async Task<int> RestartChannelsAsync(Guid tenantId, IEnumerable<Guid> channelIds, CancellationToken ct = default)
+    {
+        var n = 0;
+        foreach (var id in channelIds.Distinct())
+        {
+            if (!_running.TryGetValue(id, out var rt) || rt.TenantId != tenantId) continue;
+            var row = await channels.GetAsync(tenantId, id, ct);
+            if (row is null) continue;
+            await UndeployAsync(id);
+            try { await DeployAsync(row, ct); n++; } catch (Exception ex) when (ex is not OperationCanceledException) { /* shown as FAILED in the UI */ }
+        }
+        return n;
+    }
     private readonly ConcurrentDictionary<Guid, ChannelRuntime> _running = new();
     private readonly ConcurrentDictionary<Guid, string> _failures = new();
     private readonly ConcurrentDictionary<Guid, ConcurrentDictionary<string, object?>> _globals = new();

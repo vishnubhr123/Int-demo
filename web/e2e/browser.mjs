@@ -108,6 +108,25 @@ try {
   // 6) the Messages page links here and the Dashboard opens the same dialog
   await page.goto(`${BASE}/messages?channelId=${cid}`, { waitUntil: 'networkidle0' })
   check(await page.evaluate(() => [...document.querySelectorAll('button')].some(b => b.textContent === 'Browser view')), 'Messages page has the Browser view button')
+
+  // 7) the channel editor sends your own message (not only generated test messages)
+  await page.goto(`${BASE}/channels/${cid}`, { waitUntil: 'networkidle0' })
+  await page.waitForSelector('[data-testid="editor-send"]', { timeout: 10000 })
+  await page.click('[data-testid="editor-send"]')
+  await page.waitForSelector('[data-testid="send-message"] textarea')
+  await page.$eval('[data-testid="send-message"] textarea', (el, v) => { const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })) }, X12.replace('INV-E2E-1', 'INV-OWN-7'))
+  await page.evaluate(() => [...document.querySelectorAll('[data-testid="send-message"] button')].find(b => b.textContent === 'Process message').click())
+  await page.waitForSelector('[data-testid="send-results"] tbody tr', { timeout: 15000 })
+  await page.screenshot({ path: path.join(SHOTS, 'editor-send.png') })
+  const own = await call('GET', `/api/messages?channelId=${cid}&q=INV-OWN-7`)
+  check(own.body?.total === 1, `channel editor "Send message" processed the pasted message (${own.body?.total})`)
+
+  // 8) AS2 receipts page lists messages and receipts
+  await page.goto(`${BASE}/as2-receipts`, { waitUntil: 'networkidle0' })
+  await page.waitForSelector('[data-testid="as2-receipts"]')
+  const rcpt = await page.$$eval('[data-testid="as2-receipts"] tbody tr', r => r.map(x => x.textContent))
+  check(rcpt.length > 0, `AS2 receipts page shows ${rcpt.length} row(s)`)
+  await page.screenshot({ path: path.join(SHOTS, 'as2-receipts.png') })
 } finally {
   await browser.close()
   await call('POST', `/api/channels/${cid}/undeploy`)

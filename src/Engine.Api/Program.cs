@@ -124,6 +124,7 @@ DiagnosticsEndpoints.Map(app);
 ConfigEndpoints.Map(app);
 OpsEndpoints.Map(app);
 ExtrasEndpoints.Map(app);
+As2Endpoints.Map(app);
 app.MapFallbackToFile("index.html").AllowAnonymous();
 
 app.Run();

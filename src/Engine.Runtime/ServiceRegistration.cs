@@ -46,6 +46,9 @@ public static class ServiceRegistration
         s.AddSingleton<SchedulerService>().AddHostedService(sp => sp.GetRequiredService<SchedulerService>());
         s.AddSingleton<ScriptRunner>();
         s.AddSingleton<ConnectionLog>().AddSingleton<Mailer>();
+        // AS2 receipts: the store is set before the engine starts the channels
+        s.AddSingleton<As2ReceiptRepo>().AddSingleton<global::Engine.Runtime.Connectors.IAs2ReceiptStore, global::Engine.Runtime.Connectors.As2ReceiptStore>();
+        s.AddHostedService<global::Engine.Runtime.Connectors.As2StoreInit>();
         s.AddSingleton<EngineManager>();
         s.AddSingleton<IChannelRouter>(sp => sp.GetRequiredService<EngineManager>());
         s.AddHostedService(sp => sp.GetRequiredService<EngineManager>());

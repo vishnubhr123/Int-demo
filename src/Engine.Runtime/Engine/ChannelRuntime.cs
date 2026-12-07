@@ -126,6 +126,19 @@ public sealed class ChannelRuntime : IAsyncDisposable
                 c.Settings["clientCertificate"] = row.Content;
                 c.Settings["clientCertificatePassword"] = row.Password;
             }
+            // AS2: our certificate (PFX with key: sign, decrypt) and the partner's public certificate (PEM: encrypt, check signatures)
+            if (c.Get("as2OwnCertificateName") is { Length: > 0 } own)
+            {
+                var row = (_certificates is null ? null : await _certificates.GetByNameAsync(TenantId, own, ct)) ?? throw new InvalidOperationException($"There is no certificate called '{own}' on the Certificates page.");
+                if (row.Kind != "client") throw new InvalidOperationException($"Certificate '{own}' has no private key; for our AS2 certificate upload a PFX (client certificate).");
+                c.Settings["as2OwnCertificate"] = row.Content;
+                c.Settings["as2OwnCertificatePassword"] = row.Password;
+            }
+            if (c.Get("as2PartnerCertificateName") is { Length: > 0 } pc)
+            {
+                var row = (_certificates is null ? null : await _certificates.GetByNameAsync(TenantId, pc, ct)) ?? throw new InvalidOperationException($"There is no certificate called '{pc}' on the Certificates page.");
+                c.Settings["as2PartnerCertificate"] = row.Kind == "ca" ? row.Content : throw new InvalidOperationException($"Certificate '{pc}' is a client certificate; add the partner's public certificate (PEM) as a CA certificate.");
+            }
             if (c.Get("trustedCaName") is { Length: > 0 } ca)
             {
                 var row = (_certificates is null ? null : await _certificates.GetByNameAsync(TenantId, ca, ct)) ?? throw new InvalidOperationException($"There is no certificate called '{ca}' on the Certificates page.");

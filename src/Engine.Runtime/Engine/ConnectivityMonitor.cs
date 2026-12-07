@@ -16,7 +16,7 @@ public sealed record ConnectionStatus(Guid TenantId, Guid ChannelId, string Chan
 public sealed class ConnectivityMonitor(ChannelRepo channels, EngineOptions options, ILogger<ConnectivityMonitor> log, ConfigRepo? configValues = null) : BackgroundService
 {
     private static readonly HashSet<string> Network = new(StringComparer.OrdinalIgnoreCase)
-        { "sftp", "ftp", "ftps", "http", "api", "soap", "fhir", "mllp", "kafka", "db", "postgres", "smtp", "email", "s3", "dicom", "jms" };
+        { "sftp", "ftp", "ftps", "http", "api", "soap", "fhir", "mllp", "kafka", "db", "postgres", "smtp", "email", "s3", "dicom", "jms", "as2" };
     private readonly ConcurrentDictionary<(Guid Channel, string Connector), ConnectionStatus> _status = new();
 
     public IReadOnlyList<ConnectionStatus> For(Guid tenantId) =>
@@ -43,7 +43,7 @@ public sealed class ConnectivityMonitor(ChannelRepo channels, EngineOptions opti
         {
             var cfg = row.ParseConfig();
             // listeners (HTTP, MLLP, DICOM sources) wait for others to connect, so there is nothing to reach out to
-            if (Network.Contains(cfg.Source.Type) && cfg.Source.Type.ToLowerInvariant() is not ("http" or "mllp" or "dicom" or "soap")) work.Add((row, "Source", "source", cfg.Source));
+            if (Network.Contains(cfg.Source.Type) && cfg.Source.Type.ToLowerInvariant() is not ("http" or "mllp" or "dicom" or "soap" or "as2")) work.Add((row, "Source", "source", cfg.Source));
             foreach (var d in cfg.Destinations.Where(d => d.Enabled && Network.Contains(d.Type))) work.Add((row, d.Name, "destination", d));
         }
         // {{cfg.KEY}} settings are filled from each tenant's Configuration page, as the channel does when it starts

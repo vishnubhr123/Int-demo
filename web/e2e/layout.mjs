@@ -9,7 +9,7 @@ const BASE = process.env.BASE_URL ?? 'http://localhost:5229'
 const EDGE = [process.env.EDGE_PATH, 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].find(p => p && fs.existsSync(p))
 const OUT = path.resolve('..', '..', 'e2e-shots', 'layout')
 fs.mkdirSync(OUT, { recursive: true })
-const PAGES = ['/', '/channels', '/channels/new', '/messages', '/message-browser', '/monitoring', '/alerts', '/schedules', '/mappings', '/mappings/new', '/code-library', '/configuration', '/certificates', '/partners', '/invoices', '/portal', '/profiles', '/held', '/trace', '/import', '/assistant', '/users', '/audit', '/backup', '/settings']
+const PAGES = ['/', '/channels', '/channels/new', '/messages', '/message-browser', '/as2-receipts', '/monitoring', '/alerts', '/schedules', '/mappings', '/mappings/new', '/code-library', '/configuration', '/certificates', '/partners', '/invoices', '/portal', '/profiles', '/held', '/trace', '/import', '/assistant', '/users', '/audit', '/backup', '/settings']
 const SIZES = [['laptop', 1366, 768, false], ['small', 1024, 600, false], ['tablet', 820, 1180, true], ['phone', 390, 844, true]]
 
 async function login(email, passwords) {
