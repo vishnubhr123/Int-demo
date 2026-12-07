@@ -67,6 +67,12 @@ public sealed class FileSource(ConnectorContext ctx) : PollingSource(ctx)
     }
 }
 
+/// <summary>What a file, SFTP or FTP destination writes: its template (Mirth's File Writer template) or, when empty, the message itself.</summary>
+internal static class FileBody
+{
+    public static string Of(ConnectorContext ctx, OutboundMessage m) =>
+        ctx.Config.Get("template") is { Length: > 0 } tpl ? Templates.Render(tpl.Replace("{{content}}", m.Content), m, ctx.ChannelName) : m.Content;
+}
 public sealed class FileDestination(ConnectorContext ctx) : IDestinationConnector
 {
     public async Task SendAsync(OutboundMessage m, CancellationToken ct)
@@ -76,7 +82,7 @@ public sealed class FileDestination(ConnectorContext ctx) : IDestinationConnecto
         Directory.CreateDirectory(dir);
         var name = Templates.SafeFileName(Templates.Render(cfg.Get("fileName", "{{messageId}}.dat"), m, ctx.ChannelName));
         var path = Path.Combine(dir, name);
-        var bytes = PayloadCodec.Encode(m.Content, cfg.Get("contentMode", "text"));
+        var bytes = PayloadCodec.Encode(FileBody.Of(ctx, m), cfg.Get("contentMode", "text"));
         if (cfg.GetBool("append", false))
         {
             await using var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
@@ -165,7 +171,7 @@ public sealed class SftpDestination(ConnectorContext ctx) : IDestinationConnecto
         var dir = cfg.Get("remoteDirectory", ".").TrimEnd('/');
         var name = Templates.SafeFileName(Templates.Render(cfg.Get("fileName", "{{messageId}}.dat"), m, ctx.ChannelName));
         var tmp = $"{dir}/{name}.tmp";
-        using var ms = new MemoryStream(PayloadCodec.Encode(m.Content, cfg.Get("contentMode", "text")));
+        using var ms = new MemoryStream(PayloadCodec.Encode(FileBody.Of(ctx, m), cfg.Get("contentMode", "text")));
         client.UploadFile(ms, tmp, true);
         var final = $"{dir}/{name}";
         if (client.Exists(final)) client.DeleteFile(final);
@@ -228,7 +234,7 @@ public sealed class FtpDestination(ConnectorContext ctx) : IDestinationConnector
         await using var client = await FtpFactory.ConnectAsync(ctx, ct);
         var dir = cfg.Get("remoteDirectory", "/").TrimEnd('/');
         var name = Templates.SafeFileName(Templates.Render(cfg.Get("fileName", "{{messageId}}.dat"), m, ctx.ChannelName));
-        using var ms = new MemoryStream(PayloadCodec.Encode(m.Content, cfg.Get("contentMode", "text")));
+        using var ms = new MemoryStream(PayloadCodec.Encode(FileBody.Of(ctx, m), cfg.Get("contentMode", "text")));
         var status = await client.UploadStream(ms, $"{dir}/{name}", FtpRemoteExists.Overwrite, true, token: ct);
         if (status == FtpStatus.Failed) throw new IOException("FTP upload failed.");
     }

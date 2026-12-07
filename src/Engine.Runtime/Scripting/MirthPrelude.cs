@@ -275,6 +275,9 @@ public static class MirthPrelude
         Packages.org.apache.http.client.entity.UrlEncodedFormEntity = UrlEncodedFormEntity; var org = Packages.org;
         var __mapOf = function(o){ return { get:function(k){ return o.hasOwnProperty(k)?o[k]:null; }, put:function(k,v){ o[k]=v; }, containsKey:function(k){ return o.hasOwnProperty(k); }, remove:function(k){ delete o[k]; } }; };
         var connectorMap = __mapOf({}); var responseMap = __mapOf({});
+        // Mirth's connectorMessage: the message this connector received (raw = encoded here, as the transformer's input)
+        var connectorMessage = (function(){ var raw = function(){ return typeof __inRaw === 'undefined' || __inRaw === null ? '' : String(__inRaw); }; var content = function(){ return { getContent: raw, toString: raw }; };
+          return { getRawData: raw, getEncodedData: raw, getProcessedRawData: raw, getRaw: content, getEncoded: content, getChannelMap: function(){ return channelMap; }, getSourceMap: function(){ return sourceMap; }, getResponseMap: function(){ return responseMap; }, getConnectorMap: function(){ return connectorMap; } }; })();
         var globalChannelMap = { get:function(k){ return __gm.Get('gc:'+k); }, put:function(k,v){ __gm.Put('gc:'+k,v); }, containsKey:function(k){ return __gm.Contains('gc:'+k); } };
         var configurationMap = { get:function(k){ return __cfgm.Get(String(k)); }, containsKey:function(k){ return __cfgm.Contains(String(k)); } };
         // Mirth estates often load a properties file into globalMap 'props' in a deploy script; here it reads the Configuration page

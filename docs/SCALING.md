@@ -34,4 +34,10 @@ Settings: `Engine__NodeName` (use the pod name), `Engine__DataRoot` (a shared fo
 
 Run it yourself: start two servers on ports 5229 and 5230 with the same database and `Engine__DataRoot`, then `node web/e2e/cluster.mjs <DataRoot> 1000`.
 
-Not measured yet: real EKS, Aurora, EFS or S3; files above 2 MB at volume.
+| One server, 3,000 small X12 files in one folder | All delivered in 17 s (about 10,700 files per minute) |
+| One server, one X12 file with 5,000 invoices, split per invoice (`batchSplit` x12) | 5,000 messages delivered in 62 s (about 4,900 per minute) |
+| One server, single X12 files of 10, 50 and 100 MB, folder to folder | 5.5 s, 7.0 s and 7.5 s; output identical in size; server memory peaked at about 800 MB |
+
+`src/Engine.Api/appsettings.json` sets `MaxMessageBytes` to 25 MB, lower than the 200 MB code default. Larger files go to the source's `error` folder. Raise it (for example `Engine__MaxMessageBytes=209715200`) where large files are expected, and size memory for it.
+
+Not measured yet: real EKS, Aurora, EFS or S3; large files at volume on several servers.

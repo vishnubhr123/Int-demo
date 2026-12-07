@@ -13,7 +13,7 @@ public static class DiagnosticsEndpoints
     public static void Map(WebApplication app)
     {
         // Can this connector reach its system with the settings on screen? Masked secrets come from the saved channel.
-        app.MapPost("/api/connectors/test", async (TestConnectorRequest req, HttpContext http, ChannelRepo channels, ChannelAccessRepo access, EngineOptions options, CancellationToken ct) =>
+        app.MapPost("/api/connectors/test", async (TestConnectorRequest req, HttpContext http, ChannelRepo channels, ChannelAccessRepo access, EngineOptions options, ConfigRepo configValues, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(req.Type)) return Results.BadRequest(new { error = "Choose a connector type first." });
             var cfg = new ConnectorConfig { Type = req.Type.Trim().ToLowerInvariant(), Settings = new Dictionary<string, string>(req.Settings ?? [], StringComparer.OrdinalIgnoreCase) };
@@ -31,6 +31,7 @@ public static class DiagnosticsEndpoints
                 }
             }
             if (cfg.Settings.Values.Any(v => v == "********")) return Results.BadRequest(new { error = "Enter the password or key again to test it. Saved secrets can only be tested from a saved channel." });
+            cfg = CfgTokens.Apply(cfg, await configValues.MapAsync(http.TenantId(), ct));
             var result = await ConnectionTester.TestAsync(cfg, options, ct, http.TenantId(), req.Role == "source" ? "source" : "destination");
             return Results.Ok(result);
         }).RequireAuthorization(Policies.Editor).RequireRateLimiting("login");

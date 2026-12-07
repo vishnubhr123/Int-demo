@@ -538,7 +538,9 @@ public sealed class ChannelDestination(ConnectorContext ctx) : IResponseDestinat
     /// <summary>The response is the other channel's own response (when it responds from a destination) or its message id and status.</summary>
     public async Task<string?> SendForResponseAsync(OutboundMessage m, CancellationToken ct)
     {
-        var target = ctx.Config.Require("targetChannel");
+        var target = ctx.Config.Get("targetChannel");
+        // Mirth's "None": the destination sends nothing itself; its scripts route with router.routeMessage
+        if (string.IsNullOrWhiteSpace(target)) return null;
         if (target.Equals(ctx.ChannelName, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("A Channel Writer cannot send to its own channel.");
         var map = new Dictionary<string, string>
         {

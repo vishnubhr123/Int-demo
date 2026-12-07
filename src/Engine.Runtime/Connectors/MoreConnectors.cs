@@ -176,7 +176,7 @@ public sealed class S3Destination(ConnectorContext ctx) : IDestinationConnector
         using var s3 = S3Factory.Create(cfg);
         var key = Templates.Render(cfg.Get("key", "{{date}}/{{messageId}}.dat"), m, ctx.ChannelName).TrimStart('/');
         if (key.Contains("..")) throw new ArgumentException("S3 key may not contain '..'.");
-        using var ms = new MemoryStream(PayloadCodec.Encode(m.Content, cfg.Get("contentMode", "text")));
+        using var ms = new MemoryStream(PayloadCodec.Encode(FileBody.Of(ctx, m), cfg.Get("contentMode", "text")));
         var req = new PutObjectRequest { BucketName = cfg.Require("bucket"), Key = key, InputStream = ms };
         if (cfg.Get("kmsKeyId").Length > 0) { req.ServerSideEncryptionMethod = ServerSideEncryptionMethod.AWSKMS; req.ServerSideEncryptionKeyManagementServiceKeyId = cfg.Get("kmsKeyId"); }
         else req.ServerSideEncryptionMethod = ServerSideEncryptionMethod.AES256;

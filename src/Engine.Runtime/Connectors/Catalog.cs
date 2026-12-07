@@ -10,6 +10,7 @@ public static class ConnectorCatalog
     private static readonly FieldDef Poll = new("pollSeconds", "Check every (seconds)", "number", false, "5", "0 = only when started by a schedule or the Run now button.");
     private static readonly FieldDef Cron = new("cron", "Or check at these times (schedule)", "text", false, null, "Example: 0 6 * * 1-5 = 06:00 on weekdays. Overrides the interval.");
     private static readonly FieldDef Tz = new("timezone", "Time zone for the schedule", "text", false, "UTC", "For example America/New_York.");
+    private static readonly FieldDef FileTpl = new("template", "File content", "textarea", false, null, "Destination only. Empty = the message itself. {{content}} inserts it; {{map.key}} inserts a channel map value (Mirth's ${key}).");
     private static readonly FieldDef Batch = new("batchSplit", "One file holds many messages (batch)", "select", false, "none", "Split each file: lines, hl7 (one per MSH), x12 (one per ST..SE with its envelope), csv (one per row, header repeated), xml (one per element), json (one per array item).", ["none", "lines", "hl7", "x12", "csv", "xml", "json"]);
     private static readonly FieldDef BatchEl = new("batchElement", "XML element that repeats (batch xml)", "text", false, null, "For example Order.");
     private static readonly FieldDef ClientCert = new("clientCertificate", "Client certificate (mutual TLS)", "textarea", false, null, "Only when the partner asks for one: the PFX/PKCS#12 file as Base64 (certutil -encode file.pfx out.txt, or base64 file.pfx).");
@@ -27,7 +28,7 @@ public static class ConnectorCatalog
         [
             new("directory", "Folder", "text", true, "inbox", "Relative to your tenant folder."),
             new("pattern", "File name pattern", "text", false, "*", "For example *.edi or *.csv (source only)."),
-            new("fileName", "Output file name", "text", false, "{{messageId}}.dat", "Destination only. Tokens: {{messageId}} {{timestamp}} {{date}} {{source.filename}} {{map.key}}"),
+            new("fileName", "Output file name", "text", false, "{{messageId}}.dat", "Destination only. Tokens: {{messageId}} {{timestamp}} {{date}} {{source.filename}} {{map.key}}"), FileTpl,
             new("append", "Append to existing file", "bool", false, "false", "Destination only."),
             new("parallelism", "Files at the same time (source)", "number", false, "4", "How many files are processed together. Raise it for high volume."),
             new("keepOrder", "Keep arrival order (source)", "bool", false, "false", "Process one file at a time, oldest first."),
@@ -40,7 +41,7 @@ public static class ConnectorCatalog
             new("privateKey", "Private key (PEM)", "textarea"), new("passphrase", "Key passphrase", "password"),
             new("hostKeySha256", "Host key fingerprint (SHA256)", "text", false, null, "Recommended. Leave empty to trust any host key."),
             new("remoteDirectory", "Remote folder", "text", false, "/"), new("pattern", "File name pattern", "text", false, "*"),
-            new("fileName", "Output file name", "text", false, "{{messageId}}.dat"),
+            new("fileName", "Output file name", "text", false, "{{messageId}}.dat"), FileTpl,
             Poll, Cron, Tz, After, Mode, Batch, BatchEl
         ]),
         new("ftp", "FTP / FTPS", "both", "Poll or upload over FTP, optionally with TLS.",
@@ -50,7 +51,7 @@ public static class ConnectorCatalog
             new("encryption", "Encryption", "select", false, "explicit", null, ["none", "explicit", "implicit"]),
             new("acceptAnyCertificate", "Accept any TLS certificate", "bool", false, "false", "Only for testing."),
             new("remoteDirectory", "Remote folder", "text", false, "/"), new("pattern", "File name pattern", "text", false, "*"),
-            new("fileName", "Output file name", "text", false, "{{messageId}}.dat"),
+            new("fileName", "Output file name", "text", false, "{{messageId}}.dat"), FileTpl,
             Poll, Cron, Tz, After, Mode, Batch, BatchEl
         ]),
         new("http", "HTTP / REST", "both", "Source: receive POSTs on /ingest/{channelId}. Destination: call a URL.",
@@ -104,7 +105,7 @@ public static class ConnectorCatalog
         [
             new("bucket", "Bucket *", "text", true), new("region", "Region", "text", false, "us-east-1"),
             new("prefix", "Folder (prefix) (source)", "text"), new("pattern", "File name pattern (source)", "text", false, "*"),
-            new("key", "Object key (destination)", "text", false, "{{date}}/{{messageId}}.dat"),
+            new("key", "Object key (destination)", "text", false, "{{date}}/{{messageId}}.dat"), FileTpl,
             new("accessKey", "Access key", "text"), new("secretKey", "Secret key", "password"),
             new("endpoint", "Custom endpoint (MinIO/LocalStack)", "text"), new("kmsKeyId", "KMS key id (encryption)", "text"),
             Poll, Cron, Tz, After, Mode, Batch, BatchEl
@@ -209,7 +210,7 @@ public static class ConnectorCatalog
         new("script", "Script only", "destination", "Delivers nothing. The destination script does the work, for example routing to other channels.", []),
         new("channel", "Channel Writer", "destination", "Hands the message to another deployed channel of your tenant (its source must be a Channel Reader or any source). The delivery succeeds only when the other channel accepted the message.",
         [
-            new("targetChannel", "Channel name *", "text", true, null, "The channel that receives the message."),
+            new("targetChannel", "Channel", "text", false, null, "The channel that receives the message. None = this destination sends nothing itself; its script routes with router.routeMessage (Mirth's \"None\")."),
             new("template", "Message to send", "textarea", false, null, "Empty = the message itself. {{content}} inserts it; other tokens such as {{messageId}} and {{map.key}} work too."),
             new("passMaps", "Pass the channel map on", "bool", false, "true", "Values set with channelMap.put(...) arrive in the other channel's source map as map.<key>."),
         ])

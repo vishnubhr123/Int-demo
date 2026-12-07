@@ -13,7 +13,7 @@ public sealed record ConnectionStatus(Guid TenantId, Guid ChannelId, string Chan
 /// Checks every switched-on channel's network connectors on a timer, so a broken SFTP password or a firewall change
 /// shows up (and alerts) before messages start to pile up. Results are kept in memory on each engine node.
 /// </summary>
-public sealed class ConnectivityMonitor(ChannelRepo channels, EngineOptions options, ILogger<ConnectivityMonitor> log) : BackgroundService
+public sealed class ConnectivityMonitor(ChannelRepo channels, EngineOptions options, ILogger<ConnectivityMonitor> log, ConfigRepo? configValues = null) : BackgroundService
 {
     private static readonly HashSet<string> Network = new(StringComparer.OrdinalIgnoreCase)
         { "sftp", "ftp", "ftps", "http", "api", "soap", "fhir", "mllp", "kafka", "db", "postgres", "smtp", "email", "s3", "dicom", "jms" };
@@ -46,6 +46,10 @@ public sealed class ConnectivityMonitor(ChannelRepo channels, EngineOptions opti
             if (Network.Contains(cfg.Source.Type) && cfg.Source.Type.ToLowerInvariant() is not ("http" or "mllp" or "dicom" or "soap")) work.Add((row, "Source", "source", cfg.Source));
             foreach (var d in cfg.Destinations.Where(d => d.Enabled && Network.Contains(d.Type))) work.Add((row, d.Name, "destination", d));
         }
+        // {{cfg.KEY}} settings are filled from each tenant's Configuration page, as the channel does when it starts
+        var values = new Dictionary<Guid, IReadOnlyDictionary<string, string>>();
+        if (configValues is not null) foreach (var t in work.Select(w => w.Row.TenantId).Distinct()) values[t] = await configValues.MapAsync(t, ct);
+        work = work.Select(w => values.TryGetValue(w.Row.TenantId, out var v) ? (w.Row, w.Name, w.Role, CfgTokens.Apply(w.Cfg, v)) : w).ToList();
         var seen = work.Select(w => (w.Row.Id, w.Name)).ToHashSet();
         await Parallel.ForEachAsync(work, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (w, token) =>
         {

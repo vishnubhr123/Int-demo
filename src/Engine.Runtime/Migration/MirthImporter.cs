@@ -250,6 +250,11 @@ public static class MirthImporter
                 FileLike(d, p!, false, r);
                 d.Settings["fileName"] = MirthTokens(T(p!, "outputPattern"));
                 if (T(p!, "outputAppend") == "true") d.Settings["append"] = "true";
+                {
+                    // the File Writer template (for example ${outInvoice}) is what Mirth writes; ${message.encodedData} alone is the message itself
+                    var tpl = T(p!, "template").Trim();
+                    if (tpl.Length > 0 && tpl != "${message.encodedData}") d.Settings["template"] = MirthTokens(tpl);
+                }
                 break;
             case "HttpDispatcherProperties":
                 d.Type = "http";
@@ -287,9 +292,10 @@ public static class MirthImporter
                     var target = T(p!, "channelId");
                     if (target is "none" or "")
                     {
-                        // a Channel Writer without a fixed target is driven by router.routeMessage in its script
-                        d.Type = "script";
-                        r.Warnings.Add($"Destination \"{d.Name}\" is a Channel Writer with no fixed target. Its script decides where messages go (router.routeMessage).");
+                        // Mirth's "None": stays a Channel Writer without a target; the scripts route with router.routeMessage
+                        d.Type = "channel";
+                        d.Settings["targetChannel"] = "";
+                        r.Warnings.Add($"Destination \"{d.Name}\" is a Channel Writer with no fixed target (None). Its script decides where messages go (router.routeMessage).");
                     }
                     else
                     {

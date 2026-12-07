@@ -70,7 +70,17 @@ function ConnectorForm({ defs, role, value, onChange, channelId, name, destNames
   const def = list.find(d => d.type === value.type) ?? defs.find(d => d.type === value.type)
   const usesCerts = !!def?.fields.some(f => f.key === 'clientCertificateName')
   const certs = useAsync(() => usesCerts ? api<CertLite[]>('/api/certificates') : Promise.resolve([] as CertLite[]), [usesCerts])
+  const picksChannel = role === 'destination' && !!def?.fields.some(f => f.key === 'targetChannel')
+  const others = useAsync(() => picksChannel ? api<{ id: string; name: string }[]>('/api/channels') : Promise.resolve([] as { id: string; name: string }[]), [picksChannel])
   const special = (key: string, v: string, set: (nv: string) => void) => {
+    if (key === 'targetChannel' && picksChannel) {
+      const names = (others.data ?? []).filter(c => c.id !== channelId).map(c => c.name).sort((a, b) => a.localeCompare(b))
+      return <select value={v} onChange={e => set(e.target.value)} aria-label="Channel">
+        <option value="">None (the script routes with router.routeMessage)</option>
+        {names.map(n => <option key={n} value={n}>{n}</option>)}
+        {v && !names.includes(v) && <option value={v}>{v} (not found)</option>}
+      </select>
+    }
     if (key === 'respondFrom' && role === 'source')
       return <select value={v || 'auto'} onChange={e => set(e.target.value)} aria-label="Reply with">
         <option value="auto">The usual reply (message id or ACK)</option>
