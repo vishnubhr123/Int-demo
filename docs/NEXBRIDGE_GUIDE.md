@@ -36,6 +36,7 @@ This document describes what the tool does and what it is built with. For the st
 | DICOM listener (C-STORE) | DICOM sender |
 | Channel Reader (from other channels) | Another channel |
 | Script (JavaScript Reader) | Script only (JavaScript Writer) |
+| AS2 Listener (`/as2/{channel}`) | AS2 Sender |
 | | E-mail (SMTP) |
 
 Every network connector has a **Test connection** button that explains failures in plain words ("refused the password", "nothing is listening on that port").
@@ -94,7 +95,7 @@ Per channel you can set:
 - **Configuration values**: values a channel read from Mirth properties (hosts, folders, passwords) are listed, so they can be entered on the Configuration page.
 - **Switched off where needed**: anything that cannot run (for example Java file classes or Apache POI) is imported switched off, with the original code kept in comments.
 - **Shadow check**: run a recorded input through a NexBridge mapping and compare the result with the output Mirth produced.
-- **Result on 64 real exports** (dry run): no channel blocked, 4 scripts switched off. See `MIRTH_SAMPLE_ANALYSIS.md`.
+- **Result on 375 production channel exports** (dry run; no production system touched): all 375 load and run once their configuration values are entered, and the 65 shared code templates run as they are. Two real channels (an inbound file reader and an inbound vendor channel) also ran end to end against local test systems.
 
 ### 2.6 Operations
 
@@ -107,9 +108,17 @@ Per channel you can set:
 
 **Messages**
 
-- Search by channel, status, date and text.
-- See the raw and transformed content, each delivery and its errors.
-- Reprocess or resend one message, or many at once.
+- Search by channel, status, date and text; reprocess or resend one message, or many at once.
+- **Message browser** (like Mirth's Channel Messages): each message has a Source row and one row per destination, with status, received and sent times and errors.
+  - Opens on **today**. Other ranges: last hour, 24 hours, 7 or 30 days, any time or custom dates. Several statuses at once, text search, page size, refresh every 10 seconds.
+  - Source: **Raw**, **Transformed**, **Response** (the acknowledgment sent back), **Maps** and **Errors**.
+  - Destination: **Sent** (exactly what was delivered), **Response** (what the other system answered), **Maps** (the channel map) and **Errors**.
+  - **Format** shows X12 and EDIFACT one segment per line, HL7 by segment, and XML and JSON indented. Line numbers, wrap lines, highlighted search text, Copy and Download.
+- **Send message** (Mirth's Send Message), from the channel editor, the Dashboard, the Messages page or the Message browser:
+  - paste your own message, or pick one or more files (each file becomes one message)
+  - add source map values such as `originalFilename`
+  - send it up to 100 times, then open the result in the Message browser
+  - it goes through the preprocessor, filter, transformer and destinations as if the source had received it, and is marked as sent by hand
 
 **Monitoring**
 
@@ -128,9 +137,29 @@ Alert rules notify by **Microsoft Teams** (formatted card), Slack, other webhook
 - a channel is not running
 - a system cannot be reached
 
-**Schedules**
+**Schedules and polling**
 
-Run a polling channel at set times (cron), in the right time zone.
+- Every polling source (folder, SFTP, FTP, database, e-mail, S3, API, JavaScript Reader) checks for data **by itself**: every few seconds, or at set times (cron) in a chosen time zone. "Check for data now" only makes it check at once.
+- **Only on some days or hours**: days of the week (for example 1-5), one day of the month, and an hours window that may pass midnight. Outside the window only "Check for data now" and schedules read data.
+- **Check as soon as the channel starts**, or wait for the first scheduled time (Mirth's "poll on start").
+- Mirth's advanced polling settings (inactive days, day of month, hours window) are imported, so weekly and monthly jobs stay weekly and monthly. Mirth's fixed times are imported in UTC; set the Mirth server's time zone on the source.
+- The Schedules page starts any channel at set times, in addition to its own polling.
+
+**AS2 and EDI acknowledgments**
+
+- **AS2** (RFC 4130), as used by retailers and EDI networks:
+  - AS2 Listener source at `/as2/{channel}` and AS2 Sender destination.
+  - Signs (SHA-256, 384, 512 or SHA-1), encrypts (AES-128, 192, 256 or 3DES) and optionally compresses.
+  - Receipts (MDN): synchronous or asynchronous, signed or not. The Sender checks the receipt's signature and that its MIC matches what was sent; a refusal or a wrong MIC fails the delivery, which is retried.
+  - The Listener refuses unknown AS2 IDs, unsigned or unencrypted messages (each can be allowed), answers a partner who resends the same message without processing it twice, and gives the reason in the receipt (for example `decryption-failed`).
+  - Certificates come from the Certificates page: ours as a PFX with its key, the partner's as a PEM. Replacing a certificate restarts the channels that use it.
+  - Tested in both directions against `pyas2lib`, an independent AS2 implementation.
+- **AS2 receipts** page: every AS2 message sent or received, with its receipt status, detail and MIC, and a link to the message.
+- **997 / 999 tracking** page (reconciliation, as in IBM Sterling, Cleo and webMethods):
+  - every X12 group a destination sends is recorded (sender, receiver, group type, control number, number of transaction sets)
+  - the partner's 997 or 999 is matched when it arrives on any channel
+  - counts of overdue, waiting, rejected and accepted groups, with the AK3/IK3 segment errors of a rejection
+  - overdue means no acknowledgment after 1 to 72 hours (you choose)
 
 **Configuration**
 
@@ -198,8 +227,10 @@ Per-tenant values that differ between test and production:
   - Polling sources hold a lease, so one server reads each source, and another takes over within about 40 seconds if that server stops.
   - Listeners run on every server.
 - **No duplicates after a crash**: a file read twice after a crash is recognised by its fingerprint and becomes one message.
-- **Large messages**: bodies over 512 KB are stored compressed outside the database, and the largest accepted message is 200 MB. Only a few large messages are processed at once, to protect memory.
+- **Large messages**: bodies over 512 KB are stored compressed outside the database. The largest accepted message is set by `Engine__MaxMessageBytes` (`appsettings.json` ships with 25 MB; raise it, for example to 200 MB, where large files are expected). Only a few large messages are processed at once, to protect memory.
 - **Measured on one laptop**:
+  - one server: 3,000 small X12 files in 17 seconds (about 10,700 per minute); one file with 5,000 invoices split into 5,000 messages in 62 seconds; single files of 10, 50 and 100 MB in 5.5, 7.0 and 7.5 seconds (about 800 MB of memory at the peak)
+  - 100,000 files a day is about 70 a minute, well below these rates
   - two servers processed 1,000 files once each in 38 seconds (about 1,580 per minute)
   - with the reading server killed mid-run, 2,000 files were still processed once each
   - one server, HTTP in and file out: about 250 messages per second
@@ -285,8 +316,9 @@ NexBridge server (ASP.NET Core, .NET 10)          ← one or many identical serv
 
 | Kind | Tool | Size |
 |---|---|---|
-| Unit and API integration | xUnit, ASP.NET Core test host; each run creates its own PostgreSQL database | 142 tests |
-| Browser | Puppeteer with Microsoft Edge (`web/e2e/run.mjs`) | full walk-through including phone layout |
+| Unit and API integration | xUnit, ASP.NET Core test host; each run creates its own PostgreSQL database | 236 tests |
+| Browser | Puppeteer with Microsoft Edge (`run.mjs`, `browser.mjs`, `layout.mjs` in `web/e2e`) | 108-step walk-through; Message browser and Send message; every page checked on desktop, tablet and phone |
+| AS2 | `pyas2lib` (an independent AS2 implementation) | both directions; synchronous and asynchronous receipts |
 | Load | `web/e2e/load.mjs` | HTTP in, file out |
 | Two servers | `web/e2e/cluster.mjs` | files processed exactly once, failover |
 
@@ -335,6 +367,14 @@ Server settings such as the environment name, auto logout, login notice and SMTP
 
 ## 4. Recently added
 
+- **AS2** Listener and Sender with synchronous and asynchronous receipts, and the **AS2 receipts** page.
+- **997 / 999 tracking**: X12 groups sent and the partner's acknowledgment for each; overdue, waiting, rejected and accepted.
+- **Message browser** and the **Send message** dialog (also in the channel editor).
+- Polling on days of the week, a day of the month and an hours window; poll on start; imported from Mirth.
+- Channel Writer destinations pick the target channel from a list; "None" stays a Channel Writer whose script routes messages, as in Mirth.
+- File, SFTP, FTP and S3 destinations have a "File content" template (Mirth's File Writer template), so `${outInvoice}` and similar work.
+- Connection checks fill in configuration values (`{{cfg.NAME}}`), so they no longer report false failures.
+
 - JMS Listener and Sender (ActiveMQ, Artemis, Amazon MQ over OpenWire).
 - Document Writer: PDF or RTF files from a text template.
 - Formats: HL7 v3 / CDA, NCPDP D.0, fixed-width text (field layout editor in the Mapping Studio).
@@ -348,3 +388,35 @@ Server settings such as the environment name, auto logout, login notice and SMTP
 Not yet built: per-user background colour, DICOM query/retrieve, pictures of compressed DICOM images.
 
 Not yet run against real AWS (EKS, Aurora, EFS, S3, Bedrock) or against real partner systems. See `STATUS.md` for the full list.
+
+---
+
+## 5. Compared with similar products
+
+This is a short comparison with integration engines and B2B/EDI platforms in the same space. It is based on the vendors' public documentation, not on hands-on tests of those products. "Not checked" means it was not confirmed for this guide.
+
+| Area | Mirth Connect (NextGen) | Rhapsody, Cloverleaf, Corepoint (healthcare engines) | IBM Sterling B2B, Cleo, webMethods (B2B/EDI) | NexBridge today |
+|---|---|---|---|---|
+| Channels, connectors, scripting | Yes, JavaScript and Java | Yes | Yes | Yes; runs Mirth JavaScript; 375 of 375 real exports load |
+| HL7, FHIR, X12, EDIFACT | Yes (some via extensions) | Strong HL7/FHIR | Strong X12/EDIFACT | Yes |
+| AS2 | Not built in | Not checked | Yes | Yes, tested against an independent AS2 library |
+| 997/999 reconciliation and overdue report | No built-in report | Not checked | Yes | **Yes (new)** |
+| Message browser, send by hand | Yes | Yes | Yes | Yes |
+| No-code mapping | Mapper / Message Builder | Strong graphical mapper | Graphical maps | Mapping Studio (drag and drop, about 55 steps) |
+| No-code filter rules | Rule Builder | Yes | Yes | Not yet (filters are JavaScript) |
+| Trading partner onboarding, profiles | No | Not checked | Yes | Partners and vendor profiles, test-to-production with approval |
+| Multi-tenant, single sign-on, audit | Partly | Not checked | Yes | Yes (row-level security per tenant, OIDC, LDAP, audit log) |
+| Several servers, failover | Commercial extension | Yes | Yes | Yes (shared PostgreSQL), tested on one laptop |
+| Business tracking (PO, invoice, ship notice) | No | Not checked | Yes | Find a document, held documents |
+| Implementation-guide checks (837, 270/271 and others) | Not checked | Not checked | Yes | Generic for those sets; full schemas for 11 common sets |
+| Hosted service, 24/7 monitoring by the vendor | Not checked | Yes (Rhapsody AMS) | Yes | No (you run it) |
+
+Sources: [IBM Sterling: EDI overdue acknowledgment check](https://www.ibm.com/docs/en/b2b-integrator/5.2.0?topic=801-edi-overdue-acknowledgment-check-service), [IBM webMethods: functional acknowledgment reconciliation](https://www.ibm.com/docs/en/SSQX2X8/eeo-doc/edi_install_and_ug/to-reonciling_fas.html), [Cleo Integration Cloud](https://www.cleo.com/cleo-integration-cloud), [Rhapsody Integration Engine](https://rhapsody.health/solutions/integration/rhapsody/). Content was rephrased for compliance with licensing restrictions.
+
+**Worth adding next**, in order of value for EDI work:
+
+1. An alert when a 997 is overdue or a 999 rejects a group (the data is already collected).
+2. A no-code filter rule builder (field, condition, value; and / or).
+3. Full implementation-guide checks for 837, 270/271, 276/277 and 846.
+4. Trading partner certificate expiry warnings in alerts (the Certificates page already shows the days left).
+5. Message export and import (Mirth's Export Results), to move test messages between environments.

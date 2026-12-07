@@ -332,6 +332,9 @@ public sealed class ChannelRuntime : IAsyncDisposable
             try { r = await ProcessAsync(m, originalId, ct); }
             finally { LargeGate(_options).Release(); }
         }
+        // 997 / 999 from a partner: match it to the groups we sent
+        if (X12AckTracking.Store is { } acks && m.Content.AsSpan().TrimStart().StartsWith("ISA") && m.Content.Contains("FA", StringComparison.Ordinal))
+            await acks.RecordAckAsync(TenantId, ChannelId, r.MessageId, m.Content, ct);
         // reprocessing from the console never waits for a response
         return originalId is null ? await WithResponseAsync(r, ct) : r;
     }

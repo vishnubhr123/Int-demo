@@ -245,6 +245,10 @@ public sealed class EngineManager(
         {
             // one commit for the whole batch of successes, even when the server is stopping
             await messages.MarkSentBatchAsync(delivered, CancellationToken.None);
+            // 997 / 999 reconciliation: remember the X12 groups that went out
+            if (X12AckTracking.Store is { } acks)
+                foreach (var d in delivered.Where(d => d.Payload.AsSpan().TrimStart().StartsWith("ISA")))
+                    await acks.RecordSentAsync(d.TenantId, d.ChannelId, d.MessageId, d.DestinationName, d.Payload, CancellationToken.None);
         }
         return due.Count;
     }

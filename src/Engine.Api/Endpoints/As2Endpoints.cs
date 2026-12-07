@@ -116,6 +116,19 @@ public static class As2Endpoints
         }).RequireAuthorization(Policies.Viewer);
     }
 
+    /// <summary>997 / 999 reconciliation: X12 groups we sent and the partner's acknowledgment for each.</summary>
+    public static void MapAcks(WebApplication app)
+    {
+        app.MapGet("/api/x12/acks", async (string? state, int? hours, int? limit, HttpContext http, X12AckRepo repo, ChannelAccessRepo access, CancellationToken ct) =>
+        {
+            var h = Math.Clamp(hours ?? 24, 1, 24 * 60);
+            var denied = await access.DeniedAsync(http);
+            var rows = (await repo.ListAsync(http.TenantId(), state ?? "all", h, limit ?? 300, ct)).Where(r => denied.CanView(r.ChannelId)).ToList();
+            var counts = await repo.CountsAsync(http.TenantId(), h, ct);
+            return Results.Ok(new { hours = h, counts, items = rows });
+        }).RequireAuthorization(Policies.Viewer);
+    }
+
     private static async Task PostAsyncMdn(string url, Dictionary<string, string> headers, As2.Mdn mdn, EngineOptions opts, ILogger log)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https"))

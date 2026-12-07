@@ -127,6 +127,21 @@ try {
   const rcpt = await page.$$eval('[data-testid="as2-receipts"] tbody tr', r => r.map(x => x.textContent))
   check(rcpt.length > 0, `AS2 receipts page shows ${rcpt.length} row(s)`)
   await page.screenshot({ path: path.join(SHOTS, 'as2-receipts.png') })
+
+  // 9) 997 / 999 tracking: a sent X12 group waits, then the partner's 997 marks it accepted
+  const ctl = String(Date.now() % 100000000)
+  const isa = (a, b) => `ISA*00*          *00*          *ZZ*${a.padEnd(15)}*ZZ*${b.padEnd(15)}*261207*1200*U*00401*000000001*0*T*>~`
+  await fetch(`${BASE}/ingest/${cid}`, { method: 'POST', headers: { 'X-Api-Key': 'e2e-browser-key' }, body: isa('E2EUS', 'E2EPTR') + `GS*IN*E2EUS*E2EPTR*20261207*1200*${ctl}*X*004010~ST*810*0001~BIG*20261207*INV-ACK~SE*3*0001~GE*1*${ctl}~IEA*1*000000001~` })
+  await sleep(4000)
+  const find = async () => ((await call('GET', '/api/x12/acks?state=all')).body?.items ?? []).find(r => r.sender === 'E2EUS' && r.control === ctl)
+  check((await find())?.ackStatus == null && !!(await find()), 'sent X12 group is recorded and waiting for its 997')
+  await fetch(`${BASE}/ingest/${cid}`, { method: 'POST', headers: { 'X-Api-Key': 'e2e-browser-key' }, body: isa('E2EPTR', 'E2EUS') + `GS*FA*E2EPTR*E2EUS*20261207*1300*9*X*004010~ST*997*0001~AK1*IN*${ctl}~AK9*A*1*1*1~SE*4*0001~GE*1*9~IEA*1*000000002~` })
+  await sleep(3000)
+  check((await find())?.ackStatus === 'A', 'the partner\'s 997 marks the group accepted')
+  await page.goto(`${BASE}/x12-acks`, { waitUntil: 'networkidle0' })
+  await page.waitForSelector('[data-testid="x12-acks"]')
+  check(await page.$('[data-testid="ack-overdue"]') !== null && (await page.$$('[data-testid="x12-acks"] tbody tr')).length > 0, '997 tracking page shows the counts and the groups')
+  await page.screenshot({ path: path.join(SHOTS, 'x12-acks.png') })
 } finally {
   await browser.close()
   await call('POST', `/api/channels/${cid}/undeploy`)

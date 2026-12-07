@@ -501,6 +501,27 @@ public static class Migrator
             unique (tenant_id, direction, as2_message_id)
         );
         create index if not exists ix_as2_receipts_channel on as2_receipts (tenant_id, channel_id, created_at desc);
+        create table if not exists x12_acks (
+            id uuid primary key default gen_random_uuid(),
+            tenant_id uuid not null references tenants(id),
+            channel_id uuid not null,
+            message_id uuid not null,
+            destination text not null,
+            functional_id text not null,
+            sender text not null,
+            receiver text not null,
+            control text not null,
+            transaction_count int not null default 0,
+            sent_at timestamptz not null default now(),
+            ack_status text null,
+            ack_kind text null,
+            ack_at timestamptz null,
+            ack_message_id uuid null,
+            ack_detail text not null default '',
+            unique (tenant_id, message_id, destination, sender, receiver, functional_id, control)
+        );
+        create index if not exists ix_x12_acks_match on x12_acks (tenant_id, sender, receiver, functional_id, control);
+        create index if not exists ix_x12_acks_waiting on x12_acks (tenant_id, sent_at) where ack_status is null;
         alter table users add column if not exists ui_color text not null default '';
         create or replace function app_tenant() returns uuid language sql stable as
             $$ select nullif(current_setting('app.tenant_id', true), '')::uuid $$;
@@ -510,7 +531,7 @@ public static class Migrator
         do $$
         declare t text;
         begin
-            foreach t in array array['users','channels','channel_versions','messages','message_content','message_destinations','audit_log','mappings','mapping_versions','mapping_tests','control_numbers','alert_rules','alert_events','schedules','code_templates','channel_access','partner_profiles','config_values','vendor_profiles','vendor_profile_versions','golden_files','documents','flows','flow_promotions','message_attachments','alert_groups','certificates','fhir_resources','as2_receipts'] loop
+            foreach t in array array['users','channels','channel_versions','messages','message_content','message_destinations','audit_log','mappings','mapping_versions','mapping_tests','control_numbers','alert_rules','alert_events','schedules','code_templates','channel_access','partner_profiles','config_values','vendor_profiles','vendor_profile_versions','golden_files','documents','flows','flow_promotions','message_attachments','alert_groups','certificates','fhir_resources','as2_receipts','x12_acks'] loop
                 execute format('alter table %I enable row level security', t);
                 execute format('alter table %I force row level security', t);
                 execute format('drop policy if exists tenant_isolation on %I', t);

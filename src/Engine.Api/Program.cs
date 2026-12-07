@@ -125,6 +125,7 @@ ConfigEndpoints.Map(app);
 OpsEndpoints.Map(app);
 ExtrasEndpoints.Map(app);
 As2Endpoints.Map(app);
+As2Endpoints.MapAcks(app);
 app.MapFallbackToFile("index.html").AllowAnonymous();
 
 app.Run();

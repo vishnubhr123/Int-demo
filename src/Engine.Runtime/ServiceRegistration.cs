@@ -49,6 +49,8 @@ public static class ServiceRegistration
         // AS2 receipts: the store is set before the engine starts the channels
         s.AddSingleton<As2ReceiptRepo>().AddSingleton<global::Engine.Runtime.Connectors.IAs2ReceiptStore, global::Engine.Runtime.Connectors.As2ReceiptStore>();
         s.AddHostedService<global::Engine.Runtime.Connectors.As2StoreInit>();
+        // 997 / 999 reconciliation
+        s.AddSingleton<X12AckRepo>().AddSingleton<IX12AckStore, X12AckStore>().AddHostedService<X12AckInit>();
         s.AddSingleton<EngineManager>();
         s.AddSingleton<IChannelRouter>(sp => sp.GetRequiredService<EngineManager>());
         s.AddHostedService(sp => sp.GetRequiredService<EngineManager>());
