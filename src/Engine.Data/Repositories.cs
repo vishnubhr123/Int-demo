@@ -94,6 +94,21 @@ public sealed class DestinationRow
     public DateTime? SentAt { get; set; }
     /// <summary>What the destination's system answered (after the response transformer).</summary>
     public string? Response { get; set; }
+    /// <summary>The channel map when the destination was queued (JSON).</summary>
+    public string? Map { get; set; }
+    public DateTime? CreatedAt { get; set; }
+}
+/// <summary>One connector row of a message in the message browser (no content).</summary>
+public sealed class ConnectorSummary
+{
+    public Guid Id { get; set; }
+    public Guid MessageId { get; set; }
+    public string DestinationName { get; set; } = "";
+    public string Status { get; set; } = "";
+    public int Attempts { get; set; }
+    public string? LastError { get; set; }
+    public DateTime? SentAt { get; set; }
+    public DateTime? CreatedAt { get; set; }
 }
 
 public sealed class DueDestination
@@ -399,13 +414,23 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
         await batch.ExecuteNonQueryAsync(ct);   // one round trip, one implicit transaction
     }
 
+    /// <summary>The destination rows (no content) of the given messages, for the message browser.</summary>
+    public async Task<List<ConnectorSummary>> ConnectorsAsync(Guid tenantId, IReadOnlyCollection<Guid> messageIds, CancellationToken ct = default)
+    {
+        if (messageIds.Count == 0) return [];
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return (await c.QueryAsync<ConnectorSummary>(
+            "select id, message_id, destination_name, status, attempts, last_error, sent_at, created_at from message_destinations where message_id = any(@ids) order by message_id, seq, created_at",
+            new { ids = messageIds.ToArray() })).ToList();
+    }
     public async Task<(List<MessageRow> Items, long Total)> SearchAsync(Guid tenantId, MessageQuery q, CancellationToken ct = default)
     {
         var where = new List<string> { "1=1" };
         var p = new DynamicParameters();
         if (q.ChannelId is { } ch) { where.Add("m.channel_id=@ch"); p.Add("ch", ch); }
         if (q.ExcludeChannels is { Length: > 0 } ex) { where.Add("not (m.channel_id = any(@ex))"); p.Add("ex", ex); }
-        if (!string.IsNullOrWhiteSpace(q.Status)) { where.Add("m.status=@st"); p.Add("st", q.Status.ToUpperInvariant()); }
+        // one status or a comma list (RECEIVED,ERROR)
+        if (!string.IsNullOrWhiteSpace(q.Status)) { where.Add("m.status = any(@st)"); p.Add("st", q.Status.ToUpperInvariant().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)); }
         if (q.From is { } f) { where.Add("m.received_at>=@f"); p.Add("f", f); }
         if (!string.IsNullOrWhiteSpace(q.MetaKey) && !string.IsNullOrWhiteSpace(q.MetaValue))
         {
@@ -465,7 +490,7 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
         foreach (var x in await c.QueryAsync<(string Kind, string Content)>("select kind, content from message_content where message_id=@id", new { id }))
             content[x.Kind] = await Blob.UnpackAsync(blobs, tenantId, x.Content, ct);
         var dests = (await c.QueryAsync<DestinationRow>(
-            "select id, destination_name, status, attempts, next_attempt_at, last_error, payload, sent_at, response from message_destinations where message_id=@id order by seq, created_at", new { id })).ToList();
+            "select id, destination_name, status, attempts, next_attempt_at, last_error, payload, sent_at, response, map::text as map, created_at from message_destinations where message_id=@id order by seq, created_at", new { id })).ToList();
         foreach (var d in dests)
         {
             d.Payload = await Blob.UnpackAsync(blobs, tenantId, d.Payload, ct);

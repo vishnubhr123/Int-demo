@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import type { ColDef } from 'ag-grid-community'
 import { api, authHeaders, type Channel } from '../api'
 import { useAuth } from '../auth'
@@ -9,6 +9,7 @@ import { Drawer } from '../components/Drawer'
 import { Icon } from '../components/Icon'
 import { StatusTag } from '../components/Tag'
 import { Tabs } from '../components/Tabs'
+import { SendMessageModal } from '../components/SendMessageModal'
 import { toast } from '../components/Toast'
 import { ErrorText, PageHead, fmt, useAsync } from '../ui'
 
@@ -49,6 +50,8 @@ export function Messages() {
   const [metaKey, setMetaKey] = useState('')
   const [metaValue, setMetaValue] = useState('')
   const [metaSearch, setMetaSearch] = useState('')
+  const [sending, setSending] = useState(false)
+  const nav = useNavigate()
   const channels = useAsync(() => api<Channel[]>('/api/channels'), [])
   const channelId = params.get('channelId') ?? ''
   const counts = useAsync(() => api<Counts>(`/api/messages/counts${channelId ? `?channelId=${channelId}` : ''}`), [channelId, reload], 8000)
@@ -98,6 +101,8 @@ export function Messages() {
     <>
       <PageHead title="Messages">
         {channelId && <button onClick={() => { const p = new URLSearchParams(params); p.delete('channelId'); setParams(p) }}>Showing one channel · show all ×</button>}
+        {can('Editor') && <button className="primary" onClick={() => setSending(true)}>Send message</button>}
+        <button onClick={() => nav(`/message-browser${channelId ? `?channelId=${channelId}` : ''}`)} title="Each message with its connectors and their raw, sent and response content">Browser view</button>
         <button onClick={() => setReload(x => x + 1)}><Icon name="refresh" size={15} /> Refresh</button>
         <button onClick={exportPage}><Icon name="download" size={15} /> Export CSV</button>
       </PageHead>
@@ -124,6 +129,7 @@ export function Messages() {
         ]}
         empty={{ title: 'No messages match', text: 'Change the tab or the filters.' }} />
       {open && <MessageDrawer id={open} onClose={() => setOpen(null)} onChange={() => setReload(x => x + 1)} />}
+      {sending && <SendMessageModal channelId={channelId || undefined} onClose={() => { setSending(false); setReload(x => x + 1) }} onOpen={(id, ch) => nav(`/message-browser?channelId=${ch}&open=${id}`)} />}
     </>
   )
 }

@@ -1,0 +1,117 @@
+// Browser check of the Message browser and the Send message dialog. Start the API first: http://localhost:5229
+// Creates its own test channel (HTTP source -> file destination), sends an X12 message by hand and reads every view.
+import puppeteer from 'puppeteer-core'
+import fs from 'node:fs'
+import path from 'node:path'
+const BASE = process.env.BASE_URL ?? 'http://localhost:5229'
+const EDGE = [process.env.EDGE_PATH, 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe', '/usr/bin/microsoft-edge'].find(p => p && fs.existsSync(p))
+const SHOTS = path.resolve('..', '..', 'e2e-shots')
+fs.mkdirSync(SHOTS, { recursive: true })
+let failures = 0
+const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); if (!ok) failures++ }
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+
+async function login(email, passwords) {
+  for (const p of passwords) {
+    const r = await fetch(`${BASE}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password: p }) })
+    if (r.ok) return (await r.json()).token
+  }
+  throw new Error('login failed for ' + email)
+}
+const token = await login('admin@acme.local', ['E2e!Strong#Pass99', 'Acme!Strong#Pass1'])
+const call = async (method, url, body) => {
+  const r = await fetch(BASE + url, { method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined })
+  const t = await r.text()
+  return { status: r.status, body: t ? JSON.parse(t) : null }
+}
+
+const name = `E2E browser ${Date.now()}`
+const created = await call('POST', '/api/channels', { name, description: 'TEST: message browser check', config: {
+  source: { type: 'http', settings: { apiKey: 'e2e-browser-key' } },
+  transformer: { enabled: true, language: 'javascript', code: "channelMap.put('po', 'PO-E2E-1'); return msg.replace('INV-E2E-1', 'INV-E2E-1-T');" },
+  destinations: [{ name: 'Keep copy', type: 'file', settings: { directory: 'e2e-browser-out', fileName: '{{messageId}}.edi' } }] } })
+check(created.status === 201 || created.status === 200, `test channel created (${created.status})`)
+const cid = created.body.id
+await call('PUT', `/api/channels/${cid}/organize`, { group: 'Mirth test', tags: ['test-only', 'e2e'] })
+const dep = await call('POST', `/api/channels/${cid}/deploy`)
+check(dep.body?.state === 'DEPLOYED', `test channel deployed (${dep.body?.state} ${dep.body?.error ?? ''})`)
+const X12 = 'ISA*00*          *00*          *ZZ*E2ESENDER      *ZZ*E2ERECEIVER    *261207*1200*U*00401*000000001*0*T*>~GS*IN*S*R*20261207*1200*1*X*004010~ST*810*0001~BIG*20261207*INV-E2E-1**PO-E2E-1~SE*3*0001~GE*1*1~IEA*1*000000001~'
+
+const browser = await puppeteer.launch({ executablePath: EDGE, headless: true, args: ['--no-sandbox'], defaultViewport: { width: 1500, height: 1000 } })
+try {
+  const page = await browser.newPage()
+  page.on('pageerror', e => { console.log('PAGE ERROR', e.message); failures++ })
+  await page.goto(BASE + '/login-bootstrap', { waitUntil: 'domcontentloaded' })
+  await page.evaluate(t => localStorage.setItem('nb.token', t), token)
+
+  // 1) Send message dialog: paste, a source map value, send twice
+  await page.goto(`${BASE}/message-browser?channelId=${cid}`, { waitUntil: 'networkidle0' })
+  await page.waitForSelector('[data-testid="mb-filters"]')
+  check(await page.$eval('select[aria-label="When"]', s => s.value) === 'today', 'browser opens on today')
+  await page.click('[data-testid="mb-send"]')
+  await page.waitForSelector('[data-testid="send-message"] textarea')
+  await page.$eval('[data-testid="send-message"] textarea', (el, v) => { const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })) }, X12)
+  await page.evaluate(() => { document.querySelector('[data-testid="send-message"] details').open = true })
+  await page.evaluate(() => [...document.querySelectorAll('[data-testid="send-message"] button')].find(b => b.textContent === 'Add value').click())
+  await page.type('input[aria-label="Source map name"]', 'originalFilename')
+  await page.type('input[aria-label="Source map value"]', 'e2e-invoice.edi')
+  await page.$eval('input[aria-label="Times"]', el => { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(el, '2'); el.dispatchEvent(new Event('input', { bubbles: true })) })
+  await page.screenshot({ path: path.join(SHOTS, 'mb-send-dialog.png') })
+  await page.evaluate(() => [...document.querySelectorAll('[data-testid="send-message"] button')].find(b => b.textContent === 'Process message').click())
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="send-results"] tbody tr').length === 2, { timeout: 15000 })
+  const results = await page.$$eval('[data-testid="send-results"] tbody tr', rs => rs.map(r => r.textContent))
+  check(results.every(r => /RECEIVED|QUEUED|SENT|PROCESSED/i.test(r)), `two messages sent by hand (${results.join(' | ')})`)
+  await page.evaluate(() => [...document.querySelectorAll('[data-testid="send-results"] button')].find(b => b.textContent === 'View message').click())
+  await sleep(2500)
+
+  // 2) list: source row and destination row per message
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="mb-list"] tr.mb-src').length >= 2, { timeout: 15000 })
+  const srcRows = await page.$$eval('[data-testid="mb-list"] tr.mb-src', r => r.length)
+  const dstRows = await page.$$eval('[data-testid="mb-list"] tr.mb-dst', r => r.map(x => x.textContent))
+  check(srcRows === 2, `list shows 2 messages (${srcRows})`)
+  check(dstRows.length === 2 && dstRows.every(t => t.includes('Keep copy')), 'each message shows its destination row')
+
+  // 3) source tabs: raw (formatted one segment per line), transformed, maps
+  await page.waitForSelector('[data-testid="mb-detail"] [data-testid="mb-code"]')
+  const rawLines = await page.$$eval('[data-testid="mb-detail"] .mb-line', l => l.length)
+  check(rawLines === 7, `raw X12 shown one segment per line (${rawLines} lines)`)
+  const tab = async label => { await page.evaluate(l => [...document.querySelectorAll('.mb-tabs button')].find(b => b.textContent.startsWith(l)).click(), label); await sleep(300) }
+  await tab('Transformed')
+  check((await page.$eval('[data-testid="mb-detail"]', d => d.textContent)).includes('INV-E2E-1-T'), 'transformed tab shows the changed message')
+  await tab('Maps')
+  const srcMap = await page.$eval('[data-testid="mb-detail"]', d => d.textContent)
+  check(srcMap.includes('originalFilename') && srcMap.includes('e2e-invoice.edi') && srcMap.includes('manual'), 'maps tab shows the source map values given by hand')
+
+  // 4) destination: sent content, channel map, dates
+  await page.evaluate(() => document.querySelector('[data-testid="mb-list"] tr.mb-dst').click())
+  await sleep(1200)
+  const tabs = await page.$$eval('.mb-tabs button', b => b.map(x => x.textContent))
+  check(tabs.join(',').startsWith('Sent,Response,Maps'), `destination tabs: ${tabs.join(', ')}`)
+  check((await page.$eval('[data-testid="mb-detail"]', d => d.textContent)).includes('INV-E2E-1-T'), 'sent tab shows what the destination wrote')
+  await page.screenshot({ path: path.join(SHOTS, 'mb-destination.png') })
+  await tab('Maps')
+  check((await page.$eval('[data-testid="mb-detail"]', d => d.textContent)).includes('PO-E2E-1'), 'destination maps tab shows the channel map')
+
+  // 5) search highlights the text; a status that matches nothing empties the list
+  await page.type('input[aria-label="Text search"]', 'INV-E2E-1')
+  await page.evaluate(() => [...document.querySelectorAll('[data-testid="mb-filters"] button')].find(b => b.textContent === 'Search').click())
+  await sleep(1500)
+  await page.evaluate(() => document.querySelector('[data-testid="mb-list"] tr.mb-src').click())
+  await sleep(1200)
+  await tab('Raw')
+  check(await page.$('[data-testid="mb-detail"] mark') !== null, 'search text is highlighted in the content')
+  await page.screenshot({ path: path.join(SHOTS, 'mb-source.png') })
+  await page.evaluate(() => [...document.querySelectorAll('.mb-statuses label')].find(l => l.textContent.trim() === 'rejected').querySelector('input').click())
+  await sleep(1500)
+  check((await page.$$('[data-testid="mb-list"] tr.mb-src')).length === 0, 'status filter "rejected" shows no messages')
+
+  // 6) the Messages page links here and the Dashboard opens the same dialog
+  await page.goto(`${BASE}/messages?channelId=${cid}`, { waitUntil: 'networkidle0' })
+  check(await page.evaluate(() => [...document.querySelectorAll('button')].some(b => b.textContent === 'Browser view')), 'Messages page has the Browser view button')
+} finally {
+  await browser.close()
+  await call('POST', `/api/channels/${cid}/undeploy`)
+  await call('DELETE', `/api/channels/${cid}`)
+}
+console.log(failures ? `${failures} CHECK(S) FAILED` : 'ALL BROWSER CHECKS PASSED')
+process.exit(failures ? 1 : 0)

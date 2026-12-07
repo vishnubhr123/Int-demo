@@ -17,6 +17,7 @@ const Dashboard = lazy(() => import('./pages/Dashboard').then(m => ({ default: m
 const Mappings = lazy(() => import('./pages/Mappings').then(m => ({ default: m.Mappings })))
 const MappingStudio = lazy(() => import('./pages/MappingStudio').then(m => ({ default: m.MappingStudio })))
 const Messages = lazy(() => import('./pages/Messages').then(m => ({ default: m.Messages })))
+const MessageBrowser = lazy(() => import('./pages/MessageBrowser').then(m => ({ default: m.MessageBrowser })))
 const Alerts = lazy(() => import('./pages/Operations').then(m => ({ default: m.Alerts })))
 const Assistant = lazy(() => import('./pages/Operations').then(m => ({ default: m.Assistant })))
 const ImportMirth = lazy(() => import('./pages/Operations').then(m => ({ default: m.ImportMirth })))
@@ -177,6 +178,7 @@ function Shell() {
           <Item to="/" icon="dashboard" label="Dashboard" end />
           <Item to="/channels" icon="channels" label="Channels" />
           <Item to="/messages" icon="messages" label="Messages" />
+          <Item to="/message-browser" icon="search" label="Message browser" />
           <Item to="/monitoring" icon="health" label="Health" />
           <Item to="/alerts" icon="alerts" label="Alerts" />
           <Item to="/schedules" icon="schedule" label="Schedules" />
@@ -229,6 +231,7 @@ function Shell() {
           <Route path="/channels" element={page(<Channels />, true)} />
           <Route path="/channels/:id" element={page(<ChannelEditor />)} />
           <Route path="/messages" element={page(<Messages />, true)} />
+          <Route path="/message-browser" element={page(<MessageBrowser />, true)} />
           <Route path="/monitoring" element={page(<HealthPage />, true)} />
           <Route path="/mappings" element={page(<Mappings />, true)} />
           <Route path="/mappings/:id" element={page(<MappingStudio />)} />

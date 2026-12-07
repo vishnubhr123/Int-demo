@@ -1,4 +1,4 @@
-﻿using System.Text.RegularExpressions;
+using System.Text.RegularExpressions;
 using Engine.Api.Auth;
 using Engine.Core;
 using Engine.Data;
@@ -6,7 +6,7 @@ using Engine.Runtime.Engine;
 namespace Engine.Api.Endpoints;
 
 public sealed record OrganizeRequest(string? Group, string[]? Tags);
-public sealed record SendMessageRequest(string Content);
+public sealed record SendMessageRequest(string Content, Dictionary<string, string>? SourceMap = null);
 public sealed record TestEmailRequest(string To);
 public sealed record ServerSettingsDto(string? EnvironmentName, string? EnvironmentColor, int AutoLogoutMinutes, string? LoginNotice, bool RequireConsent,
     string? SmtpHost, int SmtpPort, string? SmtpSecurity, string? SmtpUser, string? SmtpPassword, string? SmtpFrom, int SmtpTimeoutSeconds);
@@ -48,7 +48,19 @@ public static class OpsEndpoints
             if (req.Content.Length > o.MaxMessageBytes) return Results.BadRequest(new { error = "The message is too large." });
             var rt = engine.Get(id);
             if (rt is null) return Results.BadRequest(new { error = "Start the channel first." });
-            var res = await rt.ReceiveAsync(new InboundMessage(req.Content, new Dictionary<string, string> { ["source"] = "manual", ["sentBy"] = http.Email() }), ct);
+            // optional source map values (Mirth's Send Message dialog), for scripts and filters that read sourceMap
+            var map = new Dictionary<string, string>();
+            foreach (var (k, v) in req.SourceMap ?? [])
+            {
+                if (map.Count >= 20) return Results.BadRequest(new { error = "At most 20 source map values." });
+                var key = (k ?? "").Trim();
+                if (key.Length == 0) continue;
+                if (!System.Text.RegularExpressions.Regex.IsMatch(key, @"^[A-Za-z_][\w.\-]{0,63}$")) return Results.BadRequest(new { error = $"Source map name '{key}': letters, digits, '.', '-' and '_' (max 64)." });
+                if ((v ?? "").Length > 4000) return Results.BadRequest(new { error = $"Source map value '{key}' is longer than 4,000 characters." });
+                map[key] = v ?? "";
+            }
+            map["source"] = "manual"; map["sentBy"] = http.Email();
+            var res = await rt.ReceiveAsync(new InboundMessage(req.Content, map), ct);
             await audit.WriteAsync(http.TenantId(), http.UserId(), http.Email(), "message.sent-by-hand", "channel", id.ToString(), new { res.MessageId }, http.Ip());
             return Results.Ok(new { res.MessageId, res.Status, res.Error });
         });

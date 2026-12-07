@@ -221,13 +221,19 @@ public static class EngineEndpoints
         // ---- messages ----
         var mg = app.MapGroup("/api/messages").RequireAuthorization(Policies.Viewer);
 
-        mg.MapGet("", async (HttpContext http, MessageRepo repo, ChannelAccessRepo access, Guid? channelId, string? status, string? q, DateTime? from, DateTime? to, int? limit, int? offset, string? sort, bool? desc, string? metaKey, string? metaValue) =>
+        mg.MapGet("", async (HttpContext http, MessageRepo repo, ChannelAccessRepo access, Guid? channelId, string? status, string? q, DateTime? from, DateTime? to, int? limit, int? offset, string? sort, bool? desc, string? metaKey, string? metaValue, bool? connectors) =>
         {
             var (items, total) = await repo.SearchAsync(http.TenantId(), new MessageQuery
             {
                 ChannelId = channelId, Status = status, Text = q, From = from?.ToUniversalTime(), To = to?.ToUniversalTime(),
                 Limit = limit ?? 50, Offset = offset ?? 0, Sort = sort, Desc = desc ?? true, ExcludeChannels = (await access.DeniedAsync(http)).View, MetaKey = metaKey, MetaValue = metaValue
             });
+            // message browser: each message with its destination rows (status, dates, errors; no content)
+            if (connectors == true)
+            {
+                var rows = (await repo.ConnectorsAsync(http.TenantId(), items.Select(i => i.Id).ToList())).GroupBy(r => r.MessageId).ToDictionary(g => g.Key, g => g.ToList());
+                return Results.Ok(new { total, items, connectors = items.ToDictionary(i => i.Id, i => rows.GetValueOrDefault(i.Id) ?? []) });
+            }
             return Results.Ok(new { total, items });
         });
 

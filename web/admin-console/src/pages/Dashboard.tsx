@@ -6,10 +6,11 @@ import { useAuth } from '../auth'
 import { dateCol, linkCol, numCol, plainCol, tagCol } from '../components/grid/columns'
 import { LpGrid } from '../components/grid/LpGrid'
 import { Icon } from '../components/Icon'
+import { SendMessageModal } from '../components/SendMessageModal'
 import { Tabs } from '../components/Tabs'
 import { Tag, TONE } from '../components/Tag'
 import { toast } from '../components/Toast'
-import { ErrorText, Modal, PageHead, fmt, useAsync } from '../ui'
+import { PageHead, fmt, useAsync } from '../ui'
 
 interface Conn { name?: string; type: string; status: string }
 interface Row {
@@ -28,31 +29,6 @@ function statusTone(s: string) {
   if (/Paused|Standby/.test(s)) return TONE.warning
   if (/Failed|Stopped/.test(s)) return TONE.muted
   return TONE.success
-}
-
-function SendMessage({ row, onClose }: { row: Row; onClose: () => void }) {
-  const [text, setText] = useState('')
-  const [res, setRes] = useState<{ messageId: string; status: string; error?: string } | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const nav = useNavigate()
-  async function send() {
-    setError(null); setRes(null)
-    try { setRes(await api(`/api/channels/${row.id}/send`, { body: { content: text } })) } catch (e) { setError((e as Error).message) }
-  }
-  return (
-    <Modal title={`Send a message to ${row.name}`} onClose={onClose} wide>
-      <div className="stack" data-testid="send-message">
-        <p className="muted small">The message goes through the channel's filter, transformer and destinations as if the source had received it.</p>
-        <textarea className="code" rows={12} value={text} onChange={e => setText(e.target.value)} placeholder="Paste an HL7, X12, XML, JSON or CSV message" spellCheck={false} />
-        <div className="row">
-          <input type="file" onChange={async e => { const f = e.target.files?.[0]; if (f) setText(await f.text()) }} />
-          <button className="primary" disabled={!text} onClick={send}>Process message</button>
-        </div>
-        <ErrorText error={error} />
-        {res && <div className={res.error ? 'error' : 'notice'}>Message {res.status.toLowerCase()}{res.error ? `: ${res.error}` : ''}. <button className="lp-link" onClick={() => nav(`/messages?channelId=${row.id}`)}>View messages</button></div>}
-      </div>
-    </Modal>
-  )
 }
 
 interface LogLine { at: string; level: string; category: string; text: string }
@@ -168,7 +144,7 @@ export function Dashboard() {
         ]}
         empty={{ title: 'No channels here', text: 'Create a channel on the Channels page.' }} />
       <LogPanel />
-      {sendTo && <SendMessage row={sendTo} onClose={() => { setSendTo(null); reload() }} />}
+      {sendTo && <SendMessageModal channelId={sendTo.id} channelName={sendTo.name} onClose={() => { setSendTo(null); reload() }} onOpen={(id, ch) => nav(`/message-browser?channelId=${ch}&open=${id}`)} />}
     </div>
   )
 }
