@@ -11,7 +11,8 @@ export interface Me {
   mustChangePassword: boolean
 }
 
-export interface Script { language: string; code: string; enabled: boolean; inType?: string; outType?: string; inSeparators?: string; outSeparators?: string; outTemplate?: string }
+export interface FilterRule { operator: 'AND' | 'OR'; field: string; condition: string; values: string[]; ignoreCase: boolean; name: string; enabled: boolean }
+export interface Script { language: string; code: string; enabled: boolean; inType?: string; outType?: string; inSeparators?: string; outSeparators?: string; outTemplate?: string; rules?: FilterRule[] | null }
 export interface MappingRef { mappingId: string; enabled: boolean }
 export interface X12Options { enabled: boolean; ackKind: string; rejectInvalid: boolean }
 export interface Connector {

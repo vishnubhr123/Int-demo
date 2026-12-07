@@ -118,6 +118,11 @@ public sealed class EngineManager(
         finally { _deployLock.Release(); }
     }
 
+    /// <summary>True when this node reads the channel's source (holds its lease) and the source checks for data on request.</summary>
+    public bool CanTrigger(Guid channelId) => _running.TryGetValue(channelId, out var rt) && rt.Source is ITriggerable && !rt.Paused && (!rt.NeedsLease || rt.SourceRunning);
+    /// <summary>True while the channel's source is in the middle of a check.</summary>
+    public bool IsBusy(Guid channelId) => _running.TryGetValue(channelId, out var rt) && rt.Source is Connectors.PollingSource p && p.Polling;
+    public bool IsDeployedHere(Guid channelId) => _running.ContainsKey(channelId);
     /// <summary>Asks a polling source (file, SFTP, FTP, DB, API, S3) to check for data now.</summary>
     public bool Trigger(Guid channelId)
     {

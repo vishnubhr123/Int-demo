@@ -17,7 +17,7 @@ export function SendMessageModal({ channelId, channelName, onClose, onOpen }: {
   const running = (channels.data ?? []).filter(c => c.state?.state === 'DEPLOYED')
   const [target, setTarget] = useState(channelId ?? '')
   const [text, setText] = useState('')
-  const [files, setFiles] = useState<{ name: string; text: string }[]>([])
+  const [files, setFiles] = useState<{ name: string; text: string; map?: Record<string, string> }[]>([])
   const [map, setMap] = useState<{ k: string; v: string }[]>([])
   const [times, setTimes] = useState(1)
   const [busy, setBusy] = useState(false)
@@ -29,19 +29,30 @@ export function SendMessageModal({ channelId, channelName, onClose, onOpen }: {
   async function pick(list: FileList | null) {
     if (!list || list.length === 0) return
     const read = await Promise.all(Array.from(list).slice(0, 50).map(async f => ({ name: f.name, text: await f.text() })))
+    // a file from "Export" in the Message browser: each message is sent again with its source map (Mirth's Import Messages)
+    const imported: { name: string; text: string; map?: Record<string, string> }[] = []
+    for (const f of read) {
+      if (!f.name.toLowerCase().endsWith('.json')) continue
+      try {
+        const j = JSON.parse(f.text) as { format?: string; messages?: { id: string; raw?: string | null; sourceMap?: Record<string, string> }[] }
+        if (j.format === 'nexbridge-messages' && Array.isArray(j.messages))
+          for (const m of j.messages) if (m.raw) imported.push({ name: `${f.name} · ${m.id.slice(0, 8)}`, text: m.raw, map: Object.fromEntries(Object.entries(m.sourceMap ?? {}).filter(([k]) => !['source', 'sentBy'].includes(k) && /^[A-Za-z_][\w.\-]{0,63}$/.test(k)).slice(0, 18)) })
+      } catch { /* not an export: sent as it is */ }
+    }
+    if (imported.length) { setFiles(imported.slice(0, 1000)); setText(''); return }
     if (read.length === 1) { setText(read[0].text); setFiles([]) } else { setFiles(read); setText('') }
   }
 
   async function send() {
     setError(null); setSent([]); setBusy(true)
     const sourceMap = Object.fromEntries(map.filter(r => r.k.trim()).map(r => [r.k.trim(), r.v]))
-    const items = files.length ? files : [{ name: 'message', text }]
+    const items: { name: string; text: string; map?: Record<string, string> }[] = files.length ? files : [{ name: 'message', text }]
     const out: Sent[] = []
     try {
       for (const it of items) {
         for (let i = 0; i < Math.max(1, Math.min(100, times)); i++) {
           try {
-            const r = await api<SendResult>(`/api/channels/${chosen}/send`, { body: { content: it.text, sourceMap: { ...sourceMap, ...(files.length ? { originalFilename: it.name } : {}) } } })
+            const r = await api<SendResult>(`/api/channels/${chosen}/send`, { body: { content: it.text, sourceMap: { ...(it.map ?? (files.length ? { originalFilename: it.name } : {})), ...sourceMap } } })
             out.push({ name: it.name + (times > 1 ? ` #${i + 1}` : ''), result: r })
           } catch (e) { out.push({ name: it.name, error: (e as Error).message }) }
           setSent([...out])
@@ -72,7 +83,7 @@ export function SendMessageModal({ channelId, channelName, onClose, onOpen }: {
             </div>
           </>
         ) : (
-          <div className="card small">{files.length} files chosen; each becomes its own message (its name is in the source map as originalFilename). <button className="sm" onClick={() => setFiles([])}>Clear</button>
+          <div className="card small">{files.length} message(s) chosen; each is processed on its own (from a file, its name is in the source map as originalFilename; from an export, its saved source map is used). <button className="sm" onClick={() => setFiles([])}>Clear</button>
             <ul>{files.slice(0, 8).map(f => <li key={f.name}>{f.name} · {f.text.length.toLocaleString()} characters</li>)}{files.length > 8 && <li>…</li>}</ul>
           </div>
         )}

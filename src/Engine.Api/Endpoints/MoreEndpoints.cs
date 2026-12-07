@@ -10,7 +10,7 @@ using Npgsql;
 
 namespace Engine.Api.Endpoints;
 
-public sealed record ScheduleRequest(string Name, Guid? ChannelId, string Cron, string? Timezone, bool Enabled);
+public sealed record ScheduleRequest(string Name, Guid? ChannelId, string Cron, string? Timezone, bool Enabled, bool CatchUp = false);
 public sealed record AlertRequest(string Name, string Kind, Guid? ChannelId, int Threshold, int WindowMinutes, int CooldownMinutes, string? CheckCron, string? Timezone, string? WebhookUrl, string? Emails, bool Enabled, Guid[]? GroupIds = null, int? EscalateMinutes = null, Guid[]? EscalateGroupIds = null);
 public sealed record AlertGroupRequest(string Name, string? Description, string? Emails, string? WebhookUrl);
 public sealed record AckRequest(string? Note);
@@ -39,14 +39,31 @@ public static class MoreEndpoints
 
         // ---------- schedules ----------
         var sg = app.MapGroup("/api/schedules").RequireAuthorization(Policies.Viewer);
-        sg.MapGet("", async (HttpContext http, ScheduleRepo repo) => Results.Ok(await repo.ListAsync(http.TenantId())));
+        sg.MapGet("", async (HttpContext http, ScheduleRepo repo) =>
+        {
+            var list = await repo.ListAsync(http.TenantId());
+            var now = DateTime.UtcNow;
+            foreach (var s in list.Where(s => s.Enabled))
+                if (CronExpression.TryParse(s.Cron, out var cron, out _)) { try { s.NextRunAt = cron!.Next(now, CronExpression.Zone(s.Timezone)); } catch (FormatException) { } }
+            return Results.Ok(list);
+        });
+        sg.MapGet("/{id:guid}/runs", async (Guid id, int? limit, HttpContext http, ScheduleRepo repo) =>
+            (await repo.ListAsync(http.TenantId())).Any(s => s.Id == id) ? Results.Ok(await repo.RunsAsync(http.TenantId(), id, limit ?? 100)) : Results.NotFound());
+        sg.MapPost("/{id:guid}/run", async (Guid id, HttpContext http, ScheduleRepo repo, SchedulerService scheduler, AuditRepo audit, CancellationToken ct) =>
+        {
+            var s = (await repo.ListAsync(http.TenantId())).FirstOrDefault(x => x.Id == id);
+            if (s is null) return Results.NotFound();
+            var result = await scheduler.RunNowAsync(s, ct);
+            await audit.WriteAsync(http.TenantId(), http.UserId(), http.Email(), "schedule.run_now", "schedule", id.ToString(), new { result }, http.Ip());
+            return result == "Started" ? Results.Accepted(value: new { result }) : Results.Conflict(new { error = result });
+        }).RequireAuthorization(Policies.Editor);
         sg.MapPost("", async (ScheduleRequest req, HttpContext http, ScheduleRepo repo, ChannelRepo channels, AuditRepo audit) =>
         {
             var tid = http.TenantId();
             if (Validate(req) is { } bad) return bad;
             if (req.ChannelId is not { } chId) return Results.BadRequest(new { error = "Choose the channel this schedule runs." });
             if (await channels.GetAsync(tid, chId) is null) return Results.BadRequest(new { error = "Channel not found." });
-            var row = await repo.SaveAsync(tid, new ScheduleRow { Name = req.Name.Trim(), ChannelId = req.ChannelId!.Value, Cron = req.Cron.Trim(), Timezone = req.Timezone ?? "UTC", Enabled = req.Enabled });
+            var row = await repo.SaveAsync(tid, new ScheduleRow { Name = req.Name.Trim(), ChannelId = req.ChannelId!.Value, Cron = req.Cron.Trim(), Timezone = req.Timezone ?? "UTC", Enabled = req.Enabled, CatchUp = req.CatchUp });
             await audit.WriteAsync(tid, http.UserId(), http.Email(), "schedule.created", "schedule", row.Id.ToString(), new { row.Name, row.Cron }, http.Ip());
             return Results.Created($"/api/schedules/{row.Id}", row);
         }).RequireAuthorization(Policies.Editor);
@@ -56,7 +73,7 @@ public static class MoreEndpoints
             if (Validate(req) is { } bad) return bad;
             if (req.ChannelId is null) return Results.BadRequest(new { error = "Choose the channel this schedule runs." });
             if ((await repo.ListAsync(tid)).All(s => s.Id != id)) return Results.NotFound();
-            var row = await repo.SaveAsync(tid, new ScheduleRow { Id = id, Name = req.Name.Trim(), ChannelId = req.ChannelId!.Value, Cron = req.Cron.Trim(), Timezone = req.Timezone ?? "UTC", Enabled = req.Enabled });
+            var row = await repo.SaveAsync(tid, new ScheduleRow { Id = id, Name = req.Name.Trim(), ChannelId = req.ChannelId!.Value, Cron = req.Cron.Trim(), Timezone = req.Timezone ?? "UTC", Enabled = req.Enabled, CatchUp = req.CatchUp });
             await audit.WriteAsync(tid, http.UserId(), http.Email(), "schedule.updated", "schedule", id.ToString(), new { row.Cron, row.Enabled }, http.Ip());
             return Results.Ok(row);
         }).RequireAuthorization(Policies.Editor);
@@ -89,6 +106,9 @@ public static class MoreEndpoints
             new { kind = AlertKinds.ConnectionDown, label = "A system cannot be reached", help = "Fires when the regular connection check cannot reach a source or destination (SFTP, HTTP, database, MLLP and others) N times in a row." },
             new { kind = AlertKinds.HeldDocuments, label = "Documents are held too long", help = "Fires when N or more documents have been held (vendor profile check) for longer than X minutes. See Held documents." },
             new { kind = AlertKinds.SloBreach, label = "A flow misses its service level", help = "Fires when a flow of the Integration Portal misses one of its service levels (on-time delivery, failed messages, held documents resolved in time)." },
+            new { kind = AlertKinds.X12Ack, label = "A 997 or 999 is overdue or rejects a group", help = "Fires when X12 groups sent have no 997/999 after the window (minutes), or the partner rejected them. Limit = number of groups." },
+            new { kind = AlertKinds.CertExpiring, label = "A certificate expires soon", help = "Fires when a certificate on the Certificates page (AS2, TLS) expires within the window, counted in DAYS here." },
+            new { kind = AlertKinds.ScheduleSkipped, label = "A scheduled run was skipped", help = "Fires when a schedule could not run its channel (stopped or paused) within the window (minutes)." },
         }));
         ag.MapPost("", async (AlertRequest req, HttpContext http, AlertRepo repo, AuditRepo audit) =>
         {

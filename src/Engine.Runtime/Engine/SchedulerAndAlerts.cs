@@ -13,10 +13,18 @@ using MimeKit;
 
 namespace Engine.Runtime.Engine;
 
-/// <summary>Runs "check for data now" on channels at cron times. Skips a run if the node was down (no catch-up).</summary>
+/// <summary>
+/// Runs "check for data now" on channels at cron times, to the second (it looks every second).
+/// With several servers each due time is claimed once in the database, and only the server that reads the channel's source claims it,
+/// so a run happens exactly once. Every run is recorded (due time, how late, server, result).
+/// A schedule with "catch up" runs once at start-up when its last due time (up to 24 hours ago) was missed while no server was up.
+/// </summary>
 public sealed class SchedulerService(ScheduleRepo schedules, EngineManager engine, ILogger<SchedulerService> log) : BackgroundService
 {
     private readonly ConcurrentDictionary<Guid, (string Cron, string Tz, DateTime Next)> _next = new();
+    /// <summary>Due times this server could not run (another server reads the source, or the channel is stopped), with when to record them as skipped.</summary>
+    private readonly ConcurrentDictionary<(Guid Id, DateTime Due), (ScheduleRow Row, DateTime RecordAt, string Why, string Kind)> _pending = new();
+    private static readonly TimeSpan SkipGrace = TimeSpan.FromSeconds(20);
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -25,7 +33,9 @@ public sealed class SchedulerService(ScheduleRepo schedules, EngineManager engin
             try { await TickAsync(DateTime.UtcNow, ct); }
             catch (OperationCanceledException) { break; }
             catch (Exception ex) { log.LogError(ex, "Scheduler tick failed"); }
-            try { await Task.Delay(TimeSpan.FromSeconds(15), ct); } catch (OperationCanceledException) { break; }
+            // wake at the start of the next second
+            var ms = 1000 - DateTime.UtcNow.Millisecond;
+            try { await Task.Delay(TimeSpan.FromMilliseconds(Math.Clamp(ms, 50, 1000)), ct); } catch (OperationCanceledException) { break; }
         }
     }
 
@@ -42,22 +52,82 @@ public sealed class SchedulerService(ScheduleRepo schedules, EngineManager engin
             catch (FormatException) { continue; }
             if (!_next.TryGetValue(s.Id, out var st) || st.Cron != s.Cron || st.Tz != s.Timezone)
             {
-                var n = cron.Next(nowUtc, tz);
-                if (n is null) continue;
-                _next[s.Id] = (s.Cron, s.Timezone, n.Value);
+                var first = st.Cron is null;
+                if (cron.Next(nowUtc, tz) is not { } n) continue;
+                _next[s.Id] = (s.Cron, s.Timezone, n);
+                // catch up: the last due time before now was not run (no server was up)
+                if (first && s.CatchUp && MissedDue(cron, tz, s, nowUtc) is { } missed)
+                    await RunAsync(s, missed, "missed", nowUtc, ct);
                 continue;
             }
             if (nowUtc < st.Next) continue;
-            var ok = engine.Trigger(s.ChannelId);
-            await schedules.MarkRunAsync(s.TenantId, s.Id, ok ? "Started" : "Skipped: channel is not running or cannot be triggered", ct);
-            log.LogInformation("Schedule {Name} fired for channel {Channel}: {Result}", s.Name, s.ChannelName, ok ? "triggered" : "skipped");
-            var next = cron.Next(nowUtc, tz);
-            if (next is not null) _next[s.Id] = (s.Cron, s.Timezone, next.Value);
+            var due = st.Next;
+            if (cron.Next(nowUtc, tz) is { } next) _next[s.Id] = (s.Cron, s.Timezone, next);
+            await RunAsync(s, due, "scheduled", nowUtc, ct);
+        }
+        // due times nobody here could run: record them as skipped unless the server that reads the source ran them
+        foreach (var (key, p) in _pending.ToArray())
+        {
+            // the channel became ready (the server was still starting it, or this server took over its source): run now, late
+            if (engine.CanTrigger(p.Row.ChannelId))
+            {
+                _pending.TryRemove(key, out _);
+                await StartAsync(p.Row, key.Due, p.Kind, nowUtc, ct);
+                continue;
+            }
+            if (nowUtc < p.RecordAt) continue;
+            _pending.TryRemove(key, out _);
+            if (await schedules.ClaimRunAsync(p.Row.TenantId, key.Id, key.Due, engine.Node, p.Kind, "Skipped: " + p.Why, (long)(nowUtc - key.Due).TotalMilliseconds, ct))
+                log.LogWarning("Schedule {Name} for channel {Channel} skipped: {Why}", p.Row.Name, p.Row.ChannelName, p.Why);
         }
     }
-}
 
-public sealed class AlertOptions
+    /// <summary>The last due time before now that was not run, when it is less than 24 hours old.</summary>
+    public static DateTime? MissedDue(CronExpression cron, TimeZoneInfo tz, ScheduleRow s, DateTime nowUtc)
+    {
+        // a schedule that never ran has nothing to catch up (it was created after its last due time)
+        if (s.LastDueAt is not { } lastDue) return null;
+        var from = lastDue > nowUtc.AddHours(-24) ? lastDue : nowUtc.AddHours(-24);
+        DateTime? last = null;
+        for (var t = cron.Next(from, tz); t is { } x && x <= nowUtc; t = cron.Next(x, tz)) last = x;
+        return last is { } m && (s.LastDueAt is null || m > s.LastDueAt) ? m : null;
+    }
+
+    private async Task RunAsync(ScheduleRow s, DateTime due, string kind, DateTime nowUtc, CancellationToken ct)
+    {
+        if (!engine.CanTrigger(s.ChannelId))
+        {
+            var why = !engine.IsDeployedHere(s.ChannelId) ? "the channel is not running" : "the channel is paused, or its source does not check for data on request";
+            // another server may read this channel's source, or the channel is still starting: wait a little before recording a skip
+            _pending[(s.Id, due)] = (s, nowUtc + (kind == "missed" ? TimeSpan.FromMinutes(2) : SkipGrace), why, kind);
+            return;
+        }
+        await StartAsync(s, due, kind, nowUtc, ct);
+    }
+
+    private async Task StartAsync(ScheduleRow s, DateTime due, string kind, DateTime nowUtc, CancellationToken ct)
+    {
+        var late = (long)Math.Max(0, (nowUtc - due).TotalMilliseconds);
+        var busy = engine.IsBusy(s.ChannelId);
+        var result = (kind == "missed" ? $"Started late: the run due at {due:yyyy-MM-dd HH:mm} UTC was missed while no server was running" : late > 5000 ? $"Started {late / 1000} s late (the channel was not ready at the due time)" : "Started")
+            + (busy ? "; the channel was still busy with its previous check, so it checks again right after" : "");
+        if (!await schedules.ClaimRunAsync(s.TenantId, s.Id, due, engine.Node, kind, result, late, ct)) return;   // another server ran it
+        engine.Trigger(s.ChannelId);
+        log.LogInformation("Schedule {Name} fired for channel {Channel} ({Late} ms after the due time)", s.Name, s.ChannelName, late);
+    }
+
+    /// <summary>Run now, from the Schedules page.</summary>
+    public async Task<string> RunNowAsync(ScheduleRow s, CancellationToken ct)
+    {
+        if (!engine.CanTrigger(s.ChannelId))
+            return engine.IsDeployedHere(s.ChannelId) ? "The channel is paused, its source does not check for data on request, or another server reads it." : "The channel is not running.";
+        var now = DateTime.UtcNow;
+        var busy = engine.IsBusy(s.ChannelId);
+        await schedules.ClaimRunAsync(s.TenantId, s.Id, now, engine.Node, "manual", "Started" + (busy ? "; the channel was still busy, so it checks again right after" : ""), 0, ct);
+        engine.Trigger(s.ChannelId);
+        return "Started";
+    }
+}public sealed class AlertOptions
 {
     public string SmtpHost { get; set; } = "";
     public int SmtpPort { get; set; } = 587;
@@ -78,7 +148,13 @@ public static class AlertKinds
     public const string HeldDocuments = "held-documents";
     /// <summary>A flow of the Integration Portal misses one of its service levels.</summary>
     public const string SloBreach = "slo-breach";
-    public static readonly string[] All = [Errors, NoMessages, StuckQueue, ChannelDown, ConnectionDown, HeldDocuments, SloBreach];
+    /// <summary>X12 groups without a 997/999 after the window, or rejected by the partner.</summary>
+    public const string X12Ack = "x12-ack";
+    /// <summary>Certificates (AS2, TLS) that expire within the window (in days).</summary>
+    public const string CertExpiring = "cert-expiring";
+    /// <summary>Schedule runs that were skipped (channel stopped or paused).</summary>
+    public const string ScheduleSkipped = "schedule-skipped";
+    public static readonly string[] All = [Errors, NoMessages, StuckQueue, ChannelDown, ConnectionDown, HeldDocuments, SloBreach, X12Ack, CertExpiring, ScheduleSkipped];
 }
 
 /// <summary>Evaluates alert rules and notifies by webhook and email. Each rule has a cool-down so it does not repeat every minute.</summary>
@@ -170,6 +246,42 @@ public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineM
                         if (await FlowSlo.MeasureAsync(flows, f, ct) is { Breached: true } rep)
                             breached.Add($"{f.Name}: " + string.Join("; ", rep.Objectives.Where(o => o.State == "breached").Select(o => $"{o.Name} {o.Actual} (target {o.Target})")));
                     return breached.Count > 0 ? "Service level missed. " + string.Join(" | ", breached) : null;
+                }
+            case AlertKinds.X12Ack:
+                {
+                    if (db is null) return null;
+                    await using var c = await db.OpenTenantAsync(r.TenantId, ct);
+                    var (overdue, rejected) = await Dapper.SqlMapper.QuerySingleAsync<(long, long)>(c, """
+                        select count(*) filter (where ack_status is null and sent_at < now() - make_interval(mins => @w)),
+                               count(*) filter (where ack_status in ('R','P') and ack_at > now() - make_interval(mins => @w))
+                        from x12_acks where (@ch::uuid is null or channel_id = @ch)
+                        """, new { w = r.WindowMinutes, ch = r.ChannelId });
+                    if (overdue + rejected < Math.Max(1, r.Threshold)) return null;
+                    var parts = new List<string>();
+                    if (overdue > 0) parts.Add($"{overdue} X12 group(s) sent on {scope} have no 997/999 after {r.WindowMinutes} minutes");
+                    if (rejected > 0) parts.Add($"{rejected} group(s) were rejected or partly accepted by the partner in the last {r.WindowMinutes} minutes");
+                    return string.Join("; ", parts) + ". See 997 tracking.";
+                }
+            case AlertKinds.CertExpiring:
+                {
+                    if (db is null) return null;
+                    await using var c = await db.OpenTenantAsync(r.TenantId, ct);
+                    // the window is in days for this alert (Threshold is unused)
+                    var days = Math.Max(1, r.WindowMinutes);
+                    var names = (await Dapper.SqlMapper.QueryAsync<(string Name, DateTime NotAfter)>(c,
+                        "select name, not_after from certificates where not_after is not null and not_after < now() + make_interval(days => @days) order by not_after", new { days })).ToList();
+                    return names.Count > 0 ? "Certificates that expire within " + days + " days: " + string.Join(", ", names.Select(n => $"{n.Name} ({(n.NotAfter < DateTime.UtcNow ? "expired" : n.NotAfter.ToString("yyyy-MM-dd"))})")) + ". Replace them on the Certificates page and tell the partners." : null;
+                }
+            case AlertKinds.ScheduleSkipped:
+                {
+                    if (db is null) return null;
+                    await using var c = await db.OpenTenantAsync(r.TenantId, ct);
+                    var rows = (await Dapper.SqlMapper.QueryAsync<(string Name, string Result)>(c, """
+                        select s.name, x.result from schedule_runs x join schedules s on s.id = x.schedule_id
+                        where x.result like 'Skipped%' and x.started_at > now() - make_interval(mins => @w) and (@ch::uuid is null or s.channel_id = @ch)
+                        order by x.started_at desc limit 10
+                        """, new { w = r.WindowMinutes, ch = r.ChannelId })).ToList();
+                    return rows.Count >= Math.Max(1, r.Threshold) ? "Scheduled runs were skipped: " + string.Join("; ", rows.Select(x => $"{x.Name}: {x.Result["Skipped: ".Length..]}")) + "." : null;
                 }
             default: return null;
         }

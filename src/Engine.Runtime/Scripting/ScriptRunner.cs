@@ -156,6 +156,8 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
     /// <summary>Returns true when the message should continue, false when it is filtered out.</summary>
     public async Task<bool> FilterAsync(ScriptConfig script, ScriptContext ctx, CancellationToken ct)
     {
+        // Rule Builder: the rules are the filter
+        script = FilterRules.Resolve(script, ctx.Msg);
         var result = await ExecuteAsync(script, ctx, filter: true, ct);
         return result switch
         {

@@ -44,6 +44,7 @@ Every network connector has a **Test connection** button that explains failures 
 Per channel you can set:
 
 - Preprocessor, filter, mapping and transformer. Each destination can also have its own filter, mapping and transformer.
+- **Rule Builder (no code)**, like Mirth's: a filter can be a list of rules in place of a script. Each rule tests a field (X12 `ST.01` or `BIG.02`, HL7 `PID.5.1`, XML or JSON `order/line[1]/sku`, `map:originalFilename`, or the whole message) with equals, does not equal, contains, starts with, matches a pattern, greater or less than, exists, is empty, and their opposites. Several values per rule, ignore case, switch a rule off, and/or (and is checked before or, as in Mirth). Values cannot change the script; a field that is not a path is refused.
 - **Deploy, undeploy and postprocessor scripts**, plus tenant-wide **global scripts**.
 - **Retries** with back-off, and the number of attempts before a delivery is marked failed.
 - **X12 checking**, with automatic 997 or 999 acknowledgments sent back to the partner.
@@ -109,6 +110,7 @@ Per channel you can set:
 **Messages**
 
 - Search by channel, status, date and text; reprocess or resend one message, or many at once.
+- **Export and import** (Mirth's Export Results and Import Messages): Export in the Message browser downloads the messages of the search (up to 200) with their content, source map and what each destination sent and got back. Choosing that file in Send message processes each message again, with its source map, in any channel (for example from test to production, or after a fix).
 - **Message browser** (like Mirth's Channel Messages): each message has a Source row and one row per destination, with status, received and sent times and errors.
   - Opens on **today**. Other ranges: last hour, 24 hours, 7 or 30 days, any time or custom dates. Several statuses at once, text search, page size, refresh every 10 seconds.
   - Source: **Raw**, **Transformed**, **Response** (the acknowledgment sent back), **Maps** and **Errors**.
@@ -131,6 +133,9 @@ Per channel you can set:
 
 Alert rules notify by **Microsoft Teams** (formatted card), Slack, other webhooks or e-mail, with a cool-down so an alert does not repeat every minute. They can fire when:
 
+- a 997 or 999 is overdue, or the partner rejects a group
+- a certificate (AS2, TLS) expires within a number of days
+- a scheduled run was skipped
 - messages fail
 - expected data does not arrive
 - deliveries are stuck
@@ -143,7 +148,13 @@ Alert rules notify by **Microsoft Teams** (formatted card), Slack, other webhook
 - **Only on some days or hours**: days of the week (for example 1-5), one day of the month, and an hours window that may pass midnight. Outside the window only "Check for data now" and schedules read data.
 - **Check as soon as the channel starts**, or wait for the first scheduled time (Mirth's "poll on start").
 - Mirth's advanced polling settings (inactive days, day of month, hours window) are imported, so weekly and monthly jobs stay weekly and monthly. Mirth's fixed times are imported in UTC; set the Mirth server's time zone on the source.
-- The Schedules page starts any channel at set times, in addition to its own polling.
+- The **Schedules** page starts any polling channel at set times, in addition to its own polling:
+  - **on time to the second**: the scheduler looks every second (measured: a run started 5 ms after its due time; a schedule in India time (Asia/Kolkata) and one in UTC fired together at the same moment)
+  - **once with several servers**: each due time is claimed once in the database, by the server that reads the channel's source
+  - **Next run** column, **Run now** and **Run history** (when it was due, how late it started, on which server, how it was started, the result)
+  - a run the channel cannot take (stopped or paused) is retried for 20 seconds, then recorded as **Skipped** with the reason; the "A scheduled run was skipped" alert can tell you
+  - **Catch up** (per schedule): when the server was down at a run time (up to 24 hours ago), the schedule runs once when it starts again. Measured: the server was stopped across 19:16, and at start-up the 19:16 run ran once, marked "Catch-up"; 19:17 then ran on time.
+  - when a run comes while the channel is still busy with the previous check, it checks again right after (no overlap, nothing lost)
 
 **AS2 and EDI acknowledgments**
 
@@ -316,7 +327,7 @@ NexBridge server (ASP.NET Core, .NET 10)          ← one or many identical serv
 
 | Kind | Tool | Size |
 |---|---|---|
-| Unit and API integration | xUnit, ASP.NET Core test host; each run creates its own PostgreSQL database | 236 tests |
+| Unit and API integration | xUnit, ASP.NET Core test host; each run creates its own PostgreSQL database | 241 tests |
 | Browser | Puppeteer with Microsoft Edge (`run.mjs`, `browser.mjs`, `layout.mjs` in `web/e2e`) | 108-step walk-through; Message browser and Send message; every page checked on desktop, tablet and phone |
 | AS2 | `pyas2lib` (an independent AS2 implementation) | both directions; synchronous and asynchronous receipts |
 | Load | `web/e2e/load.mjs` | HTTP in, file out |
@@ -367,6 +378,11 @@ Server settings such as the environment name, auto logout, login notice and SMTP
 
 ## 4. Recently added
 
+- **Scheduler**: on time to the second, once with several servers, Next run, Run now, Run history, skipped runs recorded, catch-up after downtime.
+- **Rule Builder** for filters (no code), like Mirth's.
+- **Message export and import**.
+- New alerts: 997/999 overdue or rejected, certificate expiring, scheduled run skipped.
+
 - **AS2** Listener and Sender with synchronous and asynchronous receipts, and the **AS2 receipts** page.
 - **997 / 999 tracking**: X12 groups sent and the partner's acknowledgment for each; overdue, waiting, rejected and accepted.
 - **Message browser** and the **Send message** dialog (also in the channel editor).
@@ -401,9 +417,11 @@ This is a short comparison with integration engines and B2B/EDI platforms in the
 | HL7, FHIR, X12, EDIFACT | Yes (some via extensions) | Strong HL7/FHIR | Strong X12/EDIFACT | Yes |
 | AS2 | Not built in | Not checked | Yes | Yes, tested against an independent AS2 library |
 | 997/999 reconciliation and overdue report | No built-in report | Not checked | Yes | **Yes (new)** |
-| Message browser, send by hand | Yes | Yes | Yes | Yes |
+| Message browser, send by hand, export / import | Yes | Yes | Yes | Yes |
+| Scheduler: to the second, once on several servers, run history, catch-up | Polling settings | Not checked | Yes | **Yes (new)** |
+| Alerts: overdue 997, certificate expiry, skipped runs | No | Not checked | Yes | **Yes (new)** |
 | No-code mapping | Mapper / Message Builder | Strong graphical mapper | Graphical maps | Mapping Studio (drag and drop, about 55 steps) |
-| No-code filter rules | Rule Builder | Yes | Yes | Not yet (filters are JavaScript) |
+| No-code filter rules | Rule Builder | Yes | Yes | **Yes (new): Rule Builder** |
 | Trading partner onboarding, profiles | No | Not checked | Yes | Partners and vendor profiles, test-to-production with approval |
 | Multi-tenant, single sign-on, audit | Partly | Not checked | Yes | Yes (row-level security per tenant, OIDC, LDAP, audit log) |
 | Several servers, failover | Commercial extension | Yes | Yes | Yes (shared PostgreSQL), tested on one laptop |
@@ -413,10 +431,11 @@ This is a short comparison with integration engines and B2B/EDI platforms in the
 
 Sources: [IBM Sterling: EDI overdue acknowledgment check](https://www.ibm.com/docs/en/b2b-integrator/5.2.0?topic=801-edi-overdue-acknowledgment-check-service), [IBM webMethods: functional acknowledgment reconciliation](https://www.ibm.com/docs/en/SSQX2X8/eeo-doc/edi_install_and_ug/to-reonciling_fas.html), [Cleo Integration Cloud](https://www.cleo.com/cleo-integration-cloud), [Rhapsody Integration Engine](https://rhapsody.health/solutions/integration/rhapsody/). Content was rephrased for compliance with licensing restrictions.
 
-**Worth adding next**, in order of value for EDI work:
+**Added after this comparison:** the 997 overdue / rejected alert, certificate expiry alerts, the Rule Builder, message export and import, and the scheduler improvements above.
 
-1. An alert when a 997 is overdue or a 999 rejects a group (the data is already collected).
-2. A no-code filter rule builder (field, condition, value; and / or).
-3. Full implementation-guide checks for 837, 270/271, 276/277 and 846.
-4. Trading partner certificate expiry warnings in alerts (the Certificates page already shows the days left).
-5. Message export and import (Mirth's Export Results), to move test messages between environments.
+**Still worth adding**, in order of value for EDI work:
+
+1. Full implementation-guide checks for 837, 270/271, 276/277 and 846 (today these sets are checked for structure only).
+2. A partner portal where partners upload files and see their own 997s (Sterling and Cleo have one).
+3. Business process tracking across documents (850 → 855 → 856 → 810 for one PO, with missing steps flagged).
+4. Run now from any server (today Run now must reach the server that reads the channel's source, which is always true with one server).

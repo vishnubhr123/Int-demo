@@ -529,3 +529,11 @@ tr.unexplained td { background: #fff6e5; }
 .x12-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 14px; min-width: 170px; cursor: pointer; text-align: left; flex: 0 1 auto !important; }
 .x12-tile.on { border-color: var(--blue); box-shadow: inset 0 -3px 0 var(--blue); }
 .x12-num { font-size: 22px; font-weight: 800; color: var(--text); } .x12-num.bad { color: var(--bad); } .x12-num.good { color: var(--ok); }
+.rb-rule { display: grid; grid-template-columns: 110px minmax(160px, 1.2fr) 170px minmax(160px, 1.5fr) auto auto auto; gap: 8px; align-items: center; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fbfcfe; }
+.rb-rule.off { opacity: .55; }
+.rb-rule input, .rb-rule select { min-width: 0; width: 100%; }
+.rb-tools { flex-wrap: nowrap; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; background: var(--panel); padding: 5px 12px; min-height: 0; cursor: pointer; color: var(--muted); font-weight: 600; }
+.seg button.on { background: var(--blue); color: #fff; }
+@media (max-width: 900px) { .rb-rule { grid-template-columns: 1fr 1fr; } }

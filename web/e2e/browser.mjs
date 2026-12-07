@@ -142,6 +142,51 @@ try {
   await page.waitForSelector('[data-testid="x12-acks"]')
   check(await page.$('[data-testid="ack-overdue"]') !== null && (await page.$$('[data-testid="x12-acks"] tbody tr')).length > 0, '997 tracking page shows the counts and the groups')
   await page.screenshot({ path: path.join(SHOTS, 'x12-acks.png') })
+
+  // 10) Rule Builder (no code): accept only 810 invoices; an 850 order is filtered out
+  const ch = (await call('GET', `/api/channels/${cid}`)).body
+  ch.config.filter = { language: 'mirth', code: '', enabled: true, rules: [{ operator: 'AND', field: 'ST.01', condition: 'equals', values: ['810'], ignoreCase: false, name: '', enabled: true }] }
+  const saved = await call('PUT', `/api/channels/${cid}`, { name: ch.name, description: ch.description, config: ch.config })
+  check(saved.status === 200, `filter rules saved (${saved.status} ${JSON.stringify(saved.body?.error ?? '')})`)
+  await call('POST', `/api/channels/${cid}/deploy`)
+  await sleep(1500)
+  const r810 = await call('POST', `/api/channels/${cid}/send`, { content: X12.replace('INV-E2E-1', 'INV-RULE-810') })
+  const r850 = await call('POST', `/api/channels/${cid}/send`, { content: X12.replace('ST*810', 'ST*850').replace('INV-E2E-1', 'INV-RULE-850') })
+  check(r810.body?.status !== 'FILTERED' && r850.body?.status === 'FILTERED', `rule ST.01 equals 810: 810 passes (${r810.body?.status}), 850 is filtered (${r850.body?.status})`)
+  const bad = await call('PUT', `/api/channels/${cid}`, { name: ch.name, description: ch.description, config: { ...ch.config, filter: { ...ch.config.filter, rules: [{ operator: 'AND', field: 'x"];alert(1)//', condition: 'exists', values: [], ignoreCase: false, name: '', enabled: true }] } } })
+  check(bad.status === 400, 'a field path that is not a path is refused')
+  await page.goto(`${BASE}/channels/${cid}`, { waitUntil: 'networkidle0' })
+  await page.evaluate(() => [...document.querySelectorAll('[role="tab"], .tabs button, a')].find(b => b.textContent.trim() === 'Filter & transform')?.click())
+  await sleep(800)
+  check(await page.$('[data-testid="rule-builder"]') !== null, 'the channel editor shows the Rule Builder with the saved rule')
+  await page.screenshot({ path: path.join(SHOTS, 'rule-builder.png') })
+
+  // 11) Schedules: next run time, Run now and run history
+  const sch = await call('POST', '/api/schedules', { name: `E2E schedule ${Date.now()}`, channelId: cid, cron: '0 6 * * 1-5', timezone: 'Asia/Kolkata', enabled: true, catchUp: true })
+  check(sch.status === 201 && sch.body?.catchUp === true, 'schedule with catch-up created')
+  const listed = (await call('GET', '/api/schedules')).body.find(x => x.id === sch.body.id)
+  check(!!listed?.nextRunAt, `next run time shown (${listed?.nextRunAt})`)
+  const runNow = await call('POST', `/api/schedules/${sch.body.id}/run`)
+  check(runNow.status === 409, `Run now on an HTTP channel explains that it cannot check for data (${runNow.status})`)
+  await page.goto(`${BASE}/schedules`, { waitUntil: 'networkidle0' })
+  await page.screenshot({ path: path.join(SHOTS, 'schedules.png') })
+  await call('DELETE', `/api/schedules/${sch.body.id}`)
+
+  // 12) export the messages of a search and import them again through Send message
+  const exp = await fetch(`${BASE}/api/messages/export?channelId=${cid}&q=INV-RULE-810`, { headers: { Authorization: `Bearer ${token}` } })
+  const file = await exp.json()
+  check(file.format === 'nexbridge-messages' && file.count === 1 && file.messages[0].raw.includes('INV-RULE-810'), `export has the message with its content (${file.count})`)
+  const tmp = path.join(SHOTS, 'export-for-import.json'); fs.writeFileSync(tmp, JSON.stringify(file))
+  await page.goto(`${BASE}/message-browser?channelId=${cid}`, { waitUntil: 'networkidle0' })
+  await page.click('[data-testid="mb-send"]')
+  await page.waitForSelector('[data-testid="send-message"] input[type="file"]')
+  const input = await page.$('[data-testid="send-message"] input[type="file"]'); await input.uploadFile(tmp)
+  await sleep(800)
+  await page.evaluate(() => [...document.querySelectorAll('[data-testid="send-message"] button')].find(b => b.textContent === 'Process message').click())
+  await page.waitForSelector('[data-testid="send-results"] tbody tr', { timeout: 15000 })
+  const again = await call('GET', `/api/messages?channelId=${cid}&q=INV-RULE-810`)
+  check(again.body?.total === 2, `imported message processed again (${again.body?.total} copies)`)
+  fs.unlinkSync(tmp)
 } finally {
   await browser.close()
   await call('POST', `/api/channels/${cid}/undeploy`)

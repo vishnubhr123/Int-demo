@@ -240,6 +240,23 @@ public sealed class ScheduleRow
     public DateTime? LastRunAt { get; set; }
     public string? LastStatus { get; set; }
     public string? ChannelName { get; set; }
+    /// <summary>Run once at start-up when a time was missed while no server was running (within 24 hours).</summary>
+    public bool CatchUp { get; set; }
+    public DateTime? LastDueAt { get; set; }
+    /// <summary>Filled by the API, not stored.</summary>
+    public DateTime? NextRunAt { get; set; }
+}
+public sealed class ScheduleRunRow
+{
+    public Guid Id { get; set; }
+    public Guid ScheduleId { get; set; }
+    public DateTime DueAt { get; set; }
+    public DateTime StartedAt { get; set; }
+    public string Node { get; set; } = "";
+    /// <summary>scheduled, missed (catch-up) or manual (Run now).</summary>
+    public string Kind { get; set; } = "";
+    public string Result { get; set; } = "";
+    public long LateMs { get; set; }
 }
 
 public sealed class AlertRepo(Db db)
@@ -360,7 +377,7 @@ public sealed class AlertRepo(Db db)
 
 public sealed class ScheduleRepo(Db db)
 {
-    private const string Cols = "s.id, s.tenant_id, s.name, s.channel_id, s.cron, s.timezone, s.enabled, s.last_run_at, s.last_status, c.name as channel_name";
+    private const string Cols = "s.id, s.tenant_id, s.name, s.channel_id, s.cron, s.timezone, s.enabled, s.last_run_at, s.last_status, c.name as channel_name, s.catch_up, s.last_due_at";
 
     public async Task<List<ScheduleRow>> ListAsync(Guid tenantId, CancellationToken ct = default)
     {
@@ -379,10 +396,10 @@ public sealed class ScheduleRepo(Db db)
         await using var c = await db.OpenTenantAsync(tenantId, ct);
         var id = s.Id;
         if (id == Guid.Empty)
-            id = await c.ExecuteScalarAsync<Guid>("insert into schedules(tenant_id, name, channel_id, cron, timezone, enabled) values (@tenantId, @Name, @ChannelId, @Cron, @Timezone, @Enabled) returning id",
-                new { tenantId, s.Name, s.ChannelId, s.Cron, s.Timezone, s.Enabled });
+            id = await c.ExecuteScalarAsync<Guid>("insert into schedules(tenant_id, name, channel_id, cron, timezone, enabled, catch_up) values (@tenantId, @Name, @ChannelId, @Cron, @Timezone, @Enabled, @CatchUp) returning id",
+                new { tenantId, s.Name, s.ChannelId, s.Cron, s.Timezone, s.Enabled, s.CatchUp });
         else
-            await c.ExecuteAsync("update schedules set name=@Name, channel_id=@ChannelId, cron=@Cron, timezone=@Timezone, enabled=@Enabled where id=@Id", s);
+            await c.ExecuteAsync("update schedules set name=@Name, channel_id=@ChannelId, cron=@Cron, timezone=@Timezone, enabled=@Enabled, catch_up=@CatchUp where id=@Id", s);
         return await c.QuerySingleAsync<ScheduleRow>($"select {Cols} from schedules s join channels c on c.id = s.channel_id where s.id=@id", new { id });
     }
 
@@ -392,6 +409,31 @@ public sealed class ScheduleRepo(Db db)
         return await c.ExecuteAsync("delete from schedules where id=@id", new { id }) > 0;
     }
 
+    /// <summary>
+    /// Claims one run of a schedule. With several servers only the first claim of a due time wins, so a run happens once.
+    /// Returns false when another server already claimed it.
+    /// </summary>
+    public async Task<bool> ClaimRunAsync(Guid tenantId, Guid scheduleId, DateTime dueAt, string node, string kind, string result, long lateMs, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        var n = await c.ExecuteAsync("""
+            insert into schedule_runs(tenant_id, schedule_id, due_at, node, kind, result, late_ms)
+            select @tenantId, @scheduleId, @dueAt, @node, @kind, @result, @lateMs where exists (select 1 from schedules where id = @scheduleId)
+            on conflict (schedule_id, due_at) do nothing
+            """, new { tenantId, scheduleId, dueAt, node, kind, result, lateMs });
+        if (n == 0) return false;
+        await c.ExecuteAsync("update schedules set last_run_at=now(), last_status=@status, last_due_at=greatest(coalesce(last_due_at, @dueAt), @dueAt) where id=@scheduleId",
+            new { scheduleId, dueAt, status = result.StartsWith("Started", StringComparison.Ordinal) ? "Started" : result });
+        // keep the last 500 runs per schedule
+        await c.ExecuteAsync("delete from schedule_runs where schedule_id=@scheduleId and id not in (select id from schedule_runs where schedule_id=@scheduleId order by due_at desc limit 500)", new { scheduleId });
+        return true;
+    }
+    public async Task<List<ScheduleRunRow>> RunsAsync(Guid tenantId, Guid scheduleId, int limit, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return (await c.QueryAsync<ScheduleRunRow>("select id, schedule_id, due_at, started_at, node, kind, result, late_ms from schedule_runs where schedule_id=@scheduleId order by due_at desc limit @limit",
+            new { scheduleId, limit = Math.Clamp(limit, 1, 500) })).ToList();
+    }
     public async Task MarkRunAsync(Guid tenantId, Guid id, string status, CancellationToken ct = default)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);

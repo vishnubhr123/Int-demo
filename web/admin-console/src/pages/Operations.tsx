@@ -7,10 +7,11 @@ import { LpGrid } from '../components/grid/LpGrid'
 import { Icon } from '../components/Icon'
 import { Tabs } from '../components/Tabs'
 import { toast } from '../components/Toast'
-import { Badge, ErrorText, Field, Modal, PageHead, useAsync } from '../ui'
+import { Badge, ErrorText, Field, Modal, PageHead, fmt, useAsync } from '../ui'
 
 // ====================== schedules ======================
-interface Schedule { id: string; name: string; channelId: string; channelName: string; cron: string; timezone: string; enabled: boolean; lastRunAt?: string; lastStatus?: string }
+interface Schedule { id: string; name: string; channelId: string; channelName: string; cron: string; timezone: string; enabled: boolean; catchUp?: boolean; lastRunAt?: string; lastStatus?: string; nextRunAt?: string | null }
+interface ScheduleRun { id: string; dueAt: string; startedAt: string; node: string; kind: string; result: string; lateMs: number }
 
 const CRON_HINTS: [string, string][] = [
   ['Every 15 minutes', '*/15 * * * *'], ['Every hour', '0 * * * *'], ['Every day at 06:00', '0 6 * * *'],
@@ -22,11 +23,16 @@ export function Schedules() {
   const { data, error, reload, loading } = useAsync(() => api<Schedule[]>('/api/schedules'), [], 10000)
   const [editing, setEditing] = useState<Partial<Schedule> | null>(null)
   const [filters, setFilters] = useState(true)
+  const [history, setHistory] = useState<Schedule | null>(null)
+  async function runNow(s: Schedule) {
+    try { await api(`/api/schedules/${s.id}/run`, { method: 'POST' }); toast.success(`${s.channelName} is checking for data now.`); reload() } catch (e) { toast.error((e as Error).message) }
+  }
   const cols = useMemo<ColDef<Schedule>[]>(() => [
     linkCol<Schedule>({ colId: 'name', headerName: 'Name', field: 'name', onOpen: r => can('Editor') && setEditing(r) }),
     textCol<Schedule>({ colId: 'channel', headerName: 'Channel', field: 'channelName' }),
     plainCol<Schedule>({ colId: 'when', headerName: 'When', valueGetter: p => (p.data ? `${p.data.cron}  ${p.data.timezone}` : '') }),
     tagCol<Schedule>({ colId: 'status', headerName: 'Status', valueGetter: p => (p.data?.enabled ? 'ACTIVE' : 'DISABLED'), options: ['ACTIVE', 'DISABLED'] }),
+    dateCol<Schedule>({ colId: 'next', headerName: 'Next run', field: 'nextRunAt' }),
     dateCol<Schedule>({ colId: 'last', headerName: 'Last run', field: 'lastRunAt' }),
     plainCol<Schedule>({ colId: 'result', headerName: 'Result', field: 'lastStatus' }),
   ], [can])
@@ -39,12 +45,43 @@ export function Schedules() {
       <LpGrid<Schedule> columns={cols} rows={data ?? []} rowId={r => r.id} loading={loading} showFilters={filters} storageKey="schedules"
         onRowClick={r => can('Editor') && setEditing(r)}
         rowActions={can('Editor') ? (() => [
+          { label: 'Run now', icon: 'play', onClick: x => runNow(x) },
+          { label: 'Run history', icon: 'audit', onClick: x => setHistory(x) },
           { label: 'Edit', icon: 'schedule', onClick: x => setEditing(x) },
           { label: 'Delete', danger: true, onClick: async x => { if (confirm('Delete this schedule?')) { await api(`/api/schedules/${x.id}`, { method: 'DELETE' }); toast.success('Schedule deleted.'); reload() } } },
         ]) : undefined}
         empty={{ title: 'No schedules yet', text: 'Use a schedule to fetch partner files at fixed times.' }} />
+      {history && <RunHistory s={history} onClose={() => setHistory(null)} />}
       {editing && <ScheduleForm initial={editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); toast.success('Schedule saved.'); reload() }} />}
     </>
+  )
+}
+/** Every run of a schedule: when it was due, how late it started, on which server, and what happened. */
+function RunHistory({ s, onClose }: { s: Schedule; onClose: () => void }) {
+  const runs = useAsync(() => api<ScheduleRun[]>(`/api/schedules/${s.id}/runs?limit=200`), [s.id], 10000)
+  const late = (ms: number) => (ms < 1000 ? 'on time' : ms < 60000 ? `${Math.round(ms / 1000)} s late` : `${Math.round(ms / 60000)} min late`)
+  return (
+    <Modal title={`Runs of ${s.name}`} onClose={onClose} wide>
+      <p className="small muted">{s.channelName} · {s.cron} ({s.timezone}). {s.nextRunAt ? `Next run ${fmt(s.nextRunAt)}.` : ''}</p>
+      <ErrorText error={runs.error} />
+      <div className="table-scroll" style={{ maxHeight: 480 }} data-testid="schedule-runs">
+        <table className="dense">
+          <thead><tr><th>Due</th><th>Started</th><th>Timing</th><th>How</th><th>Server</th><th>Result</th></tr></thead>
+          <tbody>
+            {(runs.data ?? []).map(r => (
+              <tr key={r.id}>
+                <td className="small">{fmt(r.dueAt)}</td><td className="small">{fmt(r.startedAt)}</td>
+                <td className="small">{r.kind === 'manual' ? '' : late(r.lateMs)}</td>
+                <td className="small">{r.kind === 'manual' ? 'Run now' : r.kind === 'missed' ? 'Catch-up' : 'Scheduled'}</td>
+                <td className="small muted">{r.node}</td>
+                <td className={`small ${r.result.startsWith('Skipped') ? 'bad-text' : ''}`}>{r.result}</td>
+              </tr>
+            ))}
+            {runs.data && runs.data.length === 0 && <tr><td colSpan={6} className="mb-empty">No runs yet.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </Modal>
   )
 }
 function ScheduleForm({ initial, onClose, onDone }: { initial: Partial<Schedule>; onClose: () => void; onDone: () => void }) {
@@ -77,6 +114,7 @@ function ScheduleForm({ initial, onClose, onDone }: { initial: Partial<Schedule>
         <div className="row">{CRON_HINTS.map(([l, c]) => <button type="button" key={c} className="mini" onClick={() => setF({ ...f, cron: c })}>{l}</button>)}</div>
         <Field label="Time zone" help="For example UTC, America/New_York, Europe/London."><input value={f.timezone} onChange={e => setF({ ...f, timezone: e.target.value })} /></Field>
         <label className="check"><input type="checkbox" checked={f.enabled} onChange={e => setF({ ...f, enabled: e.target.checked })} /> Switched on</label>
+        <label className="check" title="For daily or weekly jobs that must not be lost"><input type="checkbox" checked={!!f.catchUp} onChange={e => setF({ ...f, catchUp: e.target.checked })} /> Catch up: when the server was down at a run time (up to 24 hours ago), run once when it starts</label>
         <button type="button" onClick={check}>Show the next 5 run times</button>
         {preview && <ul className="small">{preview.map((p, i) => <li key={i}>{p.local}</li>)}</ul>}
         <ErrorText error={error} />

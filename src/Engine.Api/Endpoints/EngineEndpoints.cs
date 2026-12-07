@@ -15,7 +15,7 @@ public sealed record ImportChannelRequest(string? Format, int? Version, string? 
 public sealed record BulkIds(List<Guid>? Ids);
 public sealed record AccessRequest(List<AccessEntry>? Entries);
 public sealed record CodeTemplateRequest(string Name, string? Description, string Code, bool Enabled);
-public sealed record TestScriptRequest(string Language, string Kind, string Code, string Input, Dictionary<string, string>? SourceMap);
+public sealed record TestScriptRequest(string Language, string Kind, string Code, string Input, Dictionary<string, string>? SourceMap, string? InType = null, List<FilterRule>? Rules = null);
 
 public static class EngineEndpoints
 {
@@ -237,6 +237,34 @@ public static class EngineEndpoints
             return Results.Ok(new { total, items });
         });
 
+        // Mirth "Export Results": the messages of a search with their content, as a file that "Send message" can import again
+        mg.MapGet("/export", async (HttpContext http, MessageRepo repo, ChannelAccessRepo access, AuditRepo audit, Guid? channelId, string? status, string? q, DateTime? from, DateTime? to, int? limit, CancellationToken ct) =>
+        {
+            var tid = http.TenantId();
+            var denied = await access.DeniedAsync(http);
+            var (items, total) = await repo.SearchAsync(tid, new MessageQuery
+            {
+                ChannelId = channelId, Status = status, Text = q, From = from?.ToUniversalTime(), To = to?.ToUniversalTime(),
+                Limit = Math.Clamp(limit ?? 200, 1, 200), Offset = 0, Sort = "received", Desc = true, ExcludeChannels = denied.View
+            }, ct);
+            var list = new List<object>();
+            foreach (var m in items)
+            {
+                var (row, content, dests) = await repo.GetAsync(tid, m.Id, ct);
+                if (row is null) continue;
+                list.Add(new
+                {
+                    id = row.Id, channel = row.ChannelName, receivedAt = row.ReceivedAt, status = row.Status, error = row.Error,
+                    sourceMap = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(row.SourceMap) ?? new(),
+                    raw = content.GetValueOrDefault("raw"), transformed = content.GetValueOrDefault("transformed"),
+                    destinations = dests.Select(d => new { name = d.DestinationName, status = d.Status, sent = d.Payload, response = d.Response, error = d.LastError, sentAt = d.SentAt })
+                });
+            }
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), "message.exported", "message", channelId?.ToString() ?? "", new { count = list.Count }, http.Ip());
+            http.Response.Headers.ContentDisposition = $"attachment; filename=\"messages-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json\"";
+            return Results.Json(new { format = "nexbridge-messages", version = 1, exportedAt = DateTime.UtcNow, total, count = list.Count, messages = list });
+        }).RequireAuthorization(Policies.Editor);
+
         mg.MapGet("/counts", async (HttpContext http, MessageRepo repo, ChannelAccessRepo access, Guid? channelId) =>
         {
             var c = await repo.StatusCountsAsync(http.TenantId(), channelId, (await access.DeniedAsync(http)).View);
@@ -360,7 +388,8 @@ public static class EngineEndpoints
             if ((req.Input?.Length ?? 0) > 1_000_000) return Results.BadRequest(new { error = "Input too large for the tester (1 MB)." });
             var ctx = new ScriptContext { Msg = req.Input ?? "", Library = await library.GetAsync(http.TenantId(), ct) };
             foreach (var kv in req.SourceMap ?? new()) ctx.SourceMap[kv.Key] = kv.Value;
-            var script = new ScriptConfig { Language = req.Language, Code = req.Code };
+            var script = new ScriptConfig { Language = req.Language, Code = req.Code, InType = req.InType ?? "", Rules = req.Rules };
+            if (Engine.Runtime.Scripting.FilterRules.Validate(req.Rules) is { } badRules) return Results.BadRequest(new { error = badRules });
             try
             {
                 if (req.Kind == "filter")
@@ -487,7 +516,10 @@ public static class EngineEndpoints
         if (req.Config is null) return Results.BadRequest(new { error = "Config is required." });
         var errors = req.Config.Validate();
         foreach (var s in req.Config.AllScripts())
+        {
             if (s.Code.Length > 200_000) errors.Add("A script is larger than 200 KB.");
+            if (Engine.Runtime.Scripting.FilterRules.Validate(s.Rules) is { } bad) errors.Add("Filter rules: " + bad);
+        }
         if (req.Config.InvoiceRule is { Enabled: true } ir && ir.Rule != "auto" && !string.IsNullOrWhiteSpace(ir.Rule) && !NbOncare.InvoiceRules.TryParse(ir.Rule, out _))
             errors.Add($"There is no invoice rule called '{ir.Rule}'.");
         if (errors.Count > 0) return Results.BadRequest(new { error = string.Join(" ", errors), errors });

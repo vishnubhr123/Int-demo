@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { api, type Channel } from '../api'
+import { api, authHeaders, type Channel } from '../api'
 import { useAuth } from '../auth'
 import { ContentView } from '../components/MessageContent'
 import { SendMessageModal } from '../components/SendMessageModal'
@@ -76,6 +76,18 @@ export function MessageBrowser() {
   function reset() { setRange('today'); setFrom(''); setTo(''); setText(''); setStatuses([]); setPage(0); setQuery(x => x + 1); setSel(null) }
   const toggleStatus = (s: string) => setStatuses(v => (v.includes(s) ? v.filter(x => x !== s) : [...v, s]))
 
+  async function exportResults() {
+    setErr(null)
+    try {
+      const q = new URLSearchParams(qs); q.delete('connectors'); q.delete('offset'); q.set('limit', '200')
+      const res = await fetch(`/api/messages/export?${q}`, { headers: authHeaders() })
+      if (!res.ok) throw new Error(`Export failed (${res.status}).`)
+      const blob = await res.blob()
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `messages-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}.json`; a.click()
+      setTimeout(() => URL.revokeObjectURL(a.href), 30000)
+      toast.success(`Exported ${Math.min(total, 200)} message(s). Import them with Send message.`)
+    } catch (e) { setErr((e as Error).message) }
+  }
   async function reprocess(id: string) {
     setErr(null)
     try { const r = await api<{ messageId: string }>(`/api/messages/${id}/reprocess`, { method: 'POST' }); toast.success('Reprocessed. Showing the new message.'); setSel({ messageId: r.messageId, conn: 'source' }); list.reload() } catch (e) { setErr((e as Error).message) }
@@ -90,6 +102,7 @@ export function MessageBrowser() {
     <>
       <PageHead title={channelName ? `Channel messages · ${channelName}` : 'Message browser'}>
         {can('Editor') && <button className="primary" onClick={() => setSending(true)} data-testid="mb-send">Send message</button>}
+        {can('Editor') && <button onClick={exportResults} title="Download the messages of this search (up to 200) with their content; Send message can import the file again">Export</button>}
         <button onClick={() => { list.reload(); detail.reload() }}>Refresh</button>
         <button onClick={() => nav(`/messages${channelId ? `?channelId=${channelId}` : ''}`)}>Table view</button>
       </PageHead>

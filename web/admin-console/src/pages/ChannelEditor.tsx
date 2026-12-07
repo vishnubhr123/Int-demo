@@ -4,6 +4,7 @@ import { ApiError, api, authHeaders, emptyConfig, type AttachmentOptions, type M
 import { useAuth } from '../auth'
 import { toast } from '../components/Toast'
 import { SendMessageModal } from '../components/SendMessageModal'
+import { RuleBuilder } from '../components/RuleBuilder'
 import { Badge, ErrorText, Field, Modal, fmt, useAsync } from '../ui'
 import { diffLines } from './Profiles'
 
@@ -136,8 +137,23 @@ function ScriptEditor({ title, help, value, onChange, kind, snippets, canCs }: {
 }) {
   const [testing, setTesting] = useState(false)
   const s = value ?? { language: 'javascript', code: '', enabled: true }
+  const rulesMode = kind === 'filter' && s.rules != null
   return (
     <div className="card">
+      {kind === 'filter' && (
+        <div className="seg" role="tablist" aria-label="How the filter is made" style={{ marginBottom: 8 }}>
+          <button type="button" className={rulesMode ? 'on' : ''} onClick={() => onChange({ ...s, rules: s.rules ?? [], code: s.code })} data-testid="filter-rules-mode">Rules (no code)</button>
+          <button type="button" className={!rulesMode ? 'on' : ''} onClick={() => onChange(s.code.trim() ? { ...s, rules: null } : null)}>Script</button>
+        </div>
+      )}
+      {rulesMode ? (
+        <>
+          <div><strong>{title}</strong><div className="small muted">Accept only the messages that match these rules. Fields: X12 like BIG.02 or ST.01, HL7 like PID.5.1, XML or JSON like order/id, map:name for a map value.</div></div>
+          <RuleBuilder rules={s.rules ?? []} onChange={r => onChange({ ...s, rules: r, language: 'mirth', code: '' })} />
+          <div className="row"><button type="button" onClick={() => setTesting(true)} disabled={(s.rules ?? []).length === 0}>Test with sample data</button></div>
+          {testing && <ScriptTester script={s} kind={kind} onClose={() => setTesting(false)} />}
+        </>
+      ) : <>
       <div className="row between">
         <div><strong>{title}</strong><div className="small muted">{help}</div></div>
         <div className="row">
@@ -164,6 +180,7 @@ function ScriptEditor({ title, help, value, onChange, kind, snippets, canCs }: {
         onChange={e => onChange(e.target.value.trim() ? { ...s, code: e.target.value } : null)} />
       <div className="row"><button type="button" onClick={() => setTesting(true)} disabled={!s.code.trim()}>Test with sample data</button></div>
       {testing && <ScriptTester script={s} kind={kind} onClose={() => setTesting(false)} />}
+      </>}
     </div>
   )
 }
@@ -176,7 +193,7 @@ function ScriptTester({ script, kind, onClose }: { script: Script; kind: 'filter
   async function run() {
     setError(null); setResult(null)
     try {
-      setResult(await api('/api/scripts/test', { body: { language: script.language, kind, code: script.code, input, sourceMap: { filename } } }))
+      setResult(await api('/api/scripts/test', { body: { language: script.language, kind, code: script.code, input, sourceMap: { filename }, inType: script.inType, rules: script.rules ?? null } }))
     } catch (e) { setError((e as Error).message) }
   }
   return (

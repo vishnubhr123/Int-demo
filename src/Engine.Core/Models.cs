@@ -51,6 +51,28 @@ public sealed class ScriptConfig
     public string OutSeparators { get; set; } = "";
     /// <summary>Mirth outbound template: tmp starts as this message.</summary>
     public string OutTemplate { get; set; } = "";
+    /// <summary>
+    /// Rule Builder (no code): when the list is not empty this filter is these rules, and Code is generated from them.
+    /// Each rule is joined to the one before with its Operator (AND binds before OR, as in Mirth).
+    /// </summary>
+    public List<FilterRule>? Rules { get; set; }
+}
+public sealed class FilterRule
+{
+    /// <summary>AND or OR (ignored on the first rule).</summary>
+    public string Operator { get; set; } = "AND";
+    /// <summary>
+    /// What to test: a field path (BIG.02 or ST.01 for X12, PID.5.1 for HL7, order/id for XML and JSON), map:key for a map value
+    /// (channel map, then source map, then configuration), or empty for the whole message.
+    /// </summary>
+    public string Field { get; set; } = "";
+    /// <summary>exists, notExists, equals, notEquals, contains, notContains, startsWith, matches, greaterThan, lessThan, empty, notEmpty.</summary>
+    public string Condition { get; set; } = "equals";
+    /// <summary>Compared values; any one of them matches (equals, contains, startsWith, matches).</summary>
+    public List<string> Values { get; set; } = [];
+    public bool IgnoreCase { get; set; }
+    public string Name { get; set; } = "";
+    public bool Enabled { get; set; } = true;
 }
 
 public sealed class MappingRef
