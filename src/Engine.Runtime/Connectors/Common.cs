@@ -51,6 +51,10 @@ public abstract class PollingSource(ConnectorContext ctx) : ISourceConnector, IT
             tz = CronExpression.Zone(cfg.Get("timezone"));
         }
         var interval = seconds <= 0 ? (TimeSpan?)null : TimeSpan.FromSeconds(Math.Max(1, seconds));
+        if (string.IsNullOrWhiteSpace(cfg.Get("cron")) && !string.IsNullOrWhiteSpace(cfg.Get("timezone"))) tz = CronExpression.Zone(cfg.Get("timezone"));
+        // pollOnStart: check at once when the channel starts (default for an interval) or wait for the first interval / schedule time
+        var onStart = cfg.Get("pollOnStart") is { Length: > 0 } os ? os.Equals("true", StringComparison.OrdinalIgnoreCase) : cron is null && interval is not null;
+        var window = PollWindow.From(cfg);
         _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = _cts.Token;
         _loop = Task.Run(async () =>
@@ -58,19 +62,22 @@ public abstract class PollingSource(ConnectorContext ctx) : ISourceConnector, IT
             var firstRun = true;
             while (!token.IsCancellationRequested)
             {
-                if (!firstRun || cron is not null || interval is null)
+                var triggered = false;
+                if (!(firstRun && onStart))
                 {
                     TimeSpan? wait = cron is not null
                         ? (cron.Next(DateTime.UtcNow, tz) is { } n ? n - DateTime.UtcNow : null)
                         : interval;
                     try
                     {
-                        if (wait is null) await _trigger.WaitAsync(token);
-                        else await _trigger.WaitAsync(wait.Value < TimeSpan.Zero ? TimeSpan.Zero : wait.Value, token);
+                        if (wait is null) { await _trigger.WaitAsync(token); triggered = true; }
+                        else triggered = await _trigger.WaitAsync(wait.Value < TimeSpan.Zero ? TimeSpan.Zero : wait.Value, token);
                     }
                     catch (OperationCanceledException) { break; }
                 }
                 firstRun = false;
+                // outside the active days / hours only "Run now" and schedules (a trigger) check for data
+                if (!triggered && !window.IsActive(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, tz))) continue;
                 Polling = true;
                 try { await PollAsync(sink, token); }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }

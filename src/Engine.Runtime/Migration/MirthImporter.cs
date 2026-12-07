@@ -218,16 +218,47 @@ public static class MirthImporter
     {
         var poll = p.Element("pollConnectorProperties");
         if (poll is null) return;
+        // advanced settings: inactiveDays has 8 flags, [1..7] = Sunday..Saturday, true = no polling that day; or one day of the month
+        var adv = poll.Element("pollConnectorPropertiesAdvanced");
+        string? days = null, dom = null, from = null, to = null;
+        if (adv is not null)
+        {
+            if (T(adv, "weekly") == "false") dom = T(adv, "dayOfMonth") is { Length: > 0 } d ? d : null;
+            else
+            {
+                var flags = adv.Element("inactiveDays")?.Elements("boolean").Select(b => b.Value == "true").ToList() ?? [];
+                if (flags.Count >= 8)
+                {
+                    var active = Enumerable.Range(1, 7).Where(i => !flags[i]).Select(i => (i - 1).ToString()).ToList();
+                    if (active.Count is > 0 and < 7) days = string.Join(",", active);
+                }
+            }
+            if (T(adv, "allDay") == "false")
+            {
+                static string Hm(string h, string m) => $"{(int.TryParse(h, out var x) ? x : 0):00}:{(int.TryParse(m, out var y) ? y : 0):00}";
+                from = Hm(T(adv, "startingHour"), T(adv, "startingMinute"));
+                to = Hm(T(adv, "endingHour"), T(adv, "endingMinute"));
+            }
+        }
+        if (T(poll, "pollOnStart") is "true" or "false") cfg.Settings["pollOnStart"] = T(poll, "pollOnStart");
         switch (T(poll, "pollingType"))
         {
             case "INTERVAL":
                 var ms = long.TryParse(T(poll, "pollingFrequency"), out var f) ? f : 5000;
                 cfg.Settings["pollSeconds"] = Math.Max(1, ms / 1000).ToString();
+                if (days is not null) cfg.Settings["activeDays"] = days;
+                if (dom is not null) cfg.Settings["activeDayOfMonth"] = dom;
+                if (from is not null) { cfg.Settings["activeFrom"] = from; cfg.Settings["activeTo"] = to!; }
+                if (days is not null || dom is not null || from is not null)
+                {
+                    cfg.Settings["timezone"] = "UTC";
+                    r.Warnings.Add("Polling is limited to certain days or hours; they are read in UTC. Set the Mirth server's time zone on the source.");
+                }
                 break;
             case "TIME":
-                cfg.Settings["cron"] = $"{T(poll, "pollingMinute")} {T(poll, "pollingHour")} * * *";
+                cfg.Settings["cron"] = $"{T(poll, "pollingMinute")} {T(poll, "pollingHour")} {dom ?? "*"} * {(dom is null ? days ?? "*" : "*")}";
                 cfg.Settings["timezone"] = "UTC";
-                r.Warnings.Add("Polling time was converted to a daily schedule in UTC. Set the correct time zone on the source.");
+                r.Warnings.Add("Polling time was converted to a schedule in UTC. Set the Mirth server's time zone on the source.");
                 break;
             case "CRON":
                 var jobs = poll.Descendants("string").Select(s => s.Value).Where(s => s.Length > 0).ToList();

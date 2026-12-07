@@ -20,6 +20,11 @@ public static class ConnectorCatalog
     private static readonly FieldDef StoreCa = new("trustedCaName", "Trusted CA from the store", "text", false, null, "The name of a CA certificate on the Certificates page.");
     private static readonly FieldDef RespondFrom = new("respondFrom", "Reply to the caller with (source)", "text", false, "auto", "auto = the usual reply (message id, ACK). Or the name of a destination: the caller waits and gets what that destination's system answered (Mirth: Respond from).");
     private static readonly FieldDef RespondWait = new("responseTimeoutSeconds", "Wait for that reply (seconds)", "number", false, "30");
+    private static readonly FieldDef OnStart = new("pollOnStart", "Check as soon as the channel starts", "select", false, null, "Empty = yes for an interval, no for a schedule.", ["", "true", "false"]);
+    private static readonly FieldDef Days = new("activeDays", "Only on these days", "text", false, null, "Days of the week, for example 1-5 (Monday to Friday) or tue,thu. 0 = Sunday. Empty = every day.");
+    private static readonly FieldDef Dom = new("activeDayOfMonth", "Only on this day of the month", "number", false, null, "1-31; 31 means the last day in shorter months. Empty = any day.");
+    private static readonly FieldDef From = new("activeFrom", "Only from (HH:mm)", "text", false, null, "With 'Only until': checks happen only in this window (it may pass midnight). Empty = all day.");
+    private static readonly FieldDef To = new("activeTo", "Only until (HH:mm)", "text", false, null, "End of the window (not included).");
     private static readonly FieldDef After = new("afterRead", "After reading", "select", false, "move", "move = keep a copy in a 'processed' folder.", ["move", "delete"]);
 
     public static readonly ConnectorDef[] All =
@@ -32,7 +37,7 @@ public static class ConnectorCatalog
             new("append", "Append to existing file", "bool", false, "false", "Destination only."),
             new("parallelism", "Files at the same time (source)", "number", false, "4", "How many files are processed together. Raise it for high volume."),
             new("keepOrder", "Keep arrival order (source)", "bool", false, "false", "Process one file at a time, oldest first."),
-            Poll, Cron, Tz, After, Mode, Batch, BatchEl
+            Poll, Cron, Tz, OnStart, Days, Dom, From, To, After, Mode, Batch, BatchEl
         ]),
         new("sftp", "SFTP", "both", "Poll or upload over SSH.",
         [
@@ -42,7 +47,7 @@ public static class ConnectorCatalog
             new("hostKeySha256", "Host key fingerprint (SHA256)", "text", false, null, "Recommended. Leave empty to trust any host key."),
             new("remoteDirectory", "Remote folder", "text", false, "/"), new("pattern", "File name pattern", "text", false, "*"),
             new("fileName", "Output file name", "text", false, "{{messageId}}.dat"), FileTpl,
-            Poll, Cron, Tz, After, Mode, Batch, BatchEl
+            Poll, Cron, Tz, OnStart, Days, Dom, From, To, After, Mode, Batch, BatchEl
         ]),
         new("ftp", "FTP / FTPS", "both", "Poll or upload over FTP, optionally with TLS.",
         [
@@ -52,7 +57,7 @@ public static class ConnectorCatalog
             new("acceptAnyCertificate", "Accept any TLS certificate", "bool", false, "false", "Only for testing."),
             new("remoteDirectory", "Remote folder", "text", false, "/"), new("pattern", "File name pattern", "text", false, "*"),
             new("fileName", "Output file name", "text", false, "{{messageId}}.dat"), FileTpl,
-            Poll, Cron, Tz, After, Mode, Batch, BatchEl
+            Poll, Cron, Tz, OnStart, Days, Dom, From, To, After, Mode, Batch, BatchEl
         ]),
         new("http", "HTTP / REST", "both", "Source: receive POSTs on /ingest/{channelId}. Destination: call a URL.",
         [
@@ -99,7 +104,7 @@ public static class ConnectorCatalog
             new("username", "Username", "text"), new("password", "Password", "password"), new("token", "Bearer token", "password"),
             new("apiKeyHeader", "API key header name", "text", false, "X-Api-Key"), new("apiKey", "API key", "password"),
             new("headers", "Extra headers", "textarea", false, null, "One per line: Name: value"),
-            new("timeoutSeconds", "Timeout (seconds)", "number", false, "30"), Poll, Cron, Tz, StoreCert, StoreCa, ClientCert, ClientCertPw, TrustedCa
+            new("timeoutSeconds", "Timeout (seconds)", "number", false, "30"), Poll, Cron, Tz, OnStart, Days, Dom, From, To, StoreCert, StoreCa, ClientCert, ClientCertPw, TrustedCa
         ]),
         new("s3", "Amazon S3", "both", "Poll a bucket or write objects. Leave keys empty on AWS to use the server role.",
         [
@@ -108,7 +113,7 @@ public static class ConnectorCatalog
             new("key", "Object key (destination)", "text", false, "{{date}}/{{messageId}}.dat"), FileTpl,
             new("accessKey", "Access key", "text"), new("secretKey", "Secret key", "password"),
             new("endpoint", "Custom endpoint (MinIO/LocalStack)", "text"), new("kmsKeyId", "KMS key id (encryption)", "text"),
-            Poll, Cron, Tz, After, Mode, Batch, BatchEl
+            Poll, Cron, Tz, OnStart, Days, Dom, From, To, After, Mode, Batch, BatchEl
         ]),
         new("smtp", "Email (SMTP)", "destination", "Sends the message as an email, optionally as an attachment.",
         [
@@ -146,7 +151,7 @@ public static class ConnectorCatalog
         new("soap", "Web Service Listener (SOAP)", "source", "Receives SOAP calls on /ws/{channel id}; the WSDL is at /ws/{channel id}?wsdl. Callers send the API key in X-Api-Key, or as the password with Basic authentication.",
             [new("apiKey", "API key", "password", true), new("operation", "Operation name", "text", false, "acceptMessage", "The method callers invoke."), new("passEnvelope", "Pass the whole envelope", "bool", false, "false", "Off: the message is the content of the SOAP Body."), RespondFrom, RespondWait]),
         new("script", "Script (JavaScript Reader)", "source", "Runs a script on a schedule. Each value the script returns becomes a message (for example rows read with DatabaseConnectionFactory).",
-            [new("pollSeconds", "Run every (seconds)", "number", false, "60"), new("cron", "Or run at these times (schedule)", "text", false, null, "Five fields, for example 0 6 * * 1-5"), new("timezone", "Time zone", "text", false, "UTC")]),
+            [new("pollSeconds", "Run every (seconds)", "number", false, "60"), new("cron", "Or run at these times (schedule)", "text", false, null, "Five fields, for example 0 6 * * 1-5"), new("timezone", "Time zone", "text", false, "UTC"), OnStart, Days, Dom, From, To]),
         new("jms", "JMS (ActiveMQ / Amazon MQ)", "both", "Reads from or sends to a JMS queue or topic over OpenWire (ActiveMQ Classic, Artemis, Amazon MQ). Source messages are acknowledged after they are stored.",
         [
             new("brokerUri", "Broker address *", "text", true, "tcp://localhost:61616", "tcp://host:61616, ssl://host:61617 or failover:(tcp://a:61616,tcp://b:61616)"),
@@ -182,7 +187,7 @@ public static class ConnectorCatalog
             new("afterRead", "After reading", "select", false, "markRead", null, ["markRead", "move", "delete"]),
             new("moveTo", "Move to folder", "text", false, "Processed"),
             new("maxPerPoll", "Mails per check", "number", false, "50"),
-            Poll, Cron, Tz
+            Poll, Cron, Tz, OnStart, Days, Dom, From, To
         ]),
         new("fhir", "FHIR Listener", "source", "Receives FHIR R4 resources: POST /fhir/{channel id}/{type} creates, PUT /fhir/{channel id}/{type}/{id} updates, POST /fhir/{channel id}/Bundle takes a bundle, GET /fhir/{channel id}/metadata describes the server. Errors are returned as OperationOutcome.",
         [
