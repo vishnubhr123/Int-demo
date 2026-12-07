@@ -249,6 +249,25 @@ public class MirthJavaShimTests
     }
 
     [Fact]
+    public async Task Preprocessor_that_changes_the_message_variable_keeps_its_change()
+    {
+        const string xml = """
+            <channel><id>c4</id><name>Pre</name><enabled>true</enabled>
+              <preprocessingScript>// Modify the message variable below to pre process data
+            message = message.replace(/[\x00-\x08]|[\x0B-\x0C]|[\x0E-\x1F]/g, '');
+            return message;</preprocessingScript>
+              <sourceConnector><transportName>Channel Reader</transportName><properties class="com.mirth.connect.connectors.vm.VmReceiverProperties"/></sourceConnector>
+              <destinationConnectors><connector><name>d</name><enabled>true</enabled><transportName>Channel Writer</transportName><properties class="com.mirth.connect.connectors.vm.VmDispatcherProperties"><channelId>none</channelId></properties></connector></destinationConnectors>
+            </channel>
+            """;
+        var r = MirthImporter.Import(xml).Single();
+        var pre = r.Config.Preprocessor!;
+        Assert.True(pre.Enabled);
+        var ctx = new ScriptContext { Msg = "ISA*00\u0001*X~\u0007" };
+        Assert.Equal("ISA*00*X~", await Runner().TransformAsync(pre, ctx, default));
+    }
+
+    [Fact]
     public void Importer_maps_mysql_and_oracle_jdbc_addresses_of_database_connectors()
     {
         const string xml = """

@@ -17,9 +17,13 @@ public sealed class ScriptDb(EngineOptions options, CancellationToken ct) : IDis
     public ScriptHttp? Http { get; set; }
     public const int MaxRows = 10_000;
 
+    private int _opened;
+    /// <summary>At most 10 connections open at the same time and 500 per run (Mirth scripts often open and close one per line item).</summary>
     public ScriptDbConnection Open(string driver, string url, string user, string password)
     {
-        if (_open.Count >= 5) throw new InvalidOperationException("A script may open at most 5 database connections.");
+        _open.RemoveAll(c => c.State == System.Data.ConnectionState.Closed);
+        if (_open.Count >= 10) throw new InvalidOperationException("A script may have at most 10 database connections open at the same time. Close connections when done (dbConn.close()).");
+        if (++_opened > 500) throw new InvalidOperationException("A script may open at most 500 database connections per run.");
         var (kind, cs) = Jdbc.ToConnectionString(driver, url, user, password);
         var cfg = new ConnectorConfig { Type = "db", Settings = new() { ["dbType"] = kind, ["connectionString"] = cs } };
         var conn = Db.OpenAsync(cfg, options, ct).GetAwaiter().GetResult();

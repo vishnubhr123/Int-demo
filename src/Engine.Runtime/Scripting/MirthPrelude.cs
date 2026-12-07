@@ -54,6 +54,7 @@ public static class MirthPrelude
               hasComplexContent:function(){ return items.some(function(x){return x.c.length>0;}); },
               contains:function(v){ return str(items)===String(v); },
               nodeKind:function(){ return 'element'; }, parent:function(){ return items.length&&items[0].p?L([items[0].p]):undefined; },
+            childIndex:function(){ return items.length&&items[0].p?items[0].p.c.indexOf(items[0]):-1; },
               normalize:function(){ return proxy; }, setName:function(n){ for(var i=0;i<items.length;i++) items[i].n=String(n); },
               namespace:function(){ return ''; }, addNamespace:function(){ return proxy; }, setNamespace:function(){ return proxy; }
             };
@@ -70,7 +71,11 @@ public static class MirthPrelude
               },
               set:function(t,k,v){
                 if(typeof k==='symbol') return true;
-                if(/^\d+$/.test(k)){ var i=Number(k); var node=items[i]; if(!node){ var base=ensure()[0]; var par=base.p; while(flatKids([par],base.n).length<=i){ var n=new Node(base.n); n.p=par; par.c.push(n); node=n; } } assign(node,v); return true; }
+                if(/^\d+$/.test(k)){ var i=Number(k); var node=items[i];
+                  // x.a[i] = v: creates a, and siblings up to index i, as E4X does (ensure() may already have created the first one)
+                  if(!node){ var base=ensure()[0]; node=items[i]; if(!node){ var par=base.p;
+                    if(!par) node=base; else { while(flatKids([par],base.n).length<=i){ var n=new Node(base.n); n.p=par; par.c.push(n); } node=flatKids([par],base.n)[i]; } } }
+                  assign(node,v); return true; }
                 if(k.charAt(0)==='@'){ var ps=ensure(); for(var j=0;j<ps.length;j++) ps[j].a[k.slice(1)]=String(v); return true; }
                 var p=ensure()[0]; var ex=p.c.filter(function(c){return c.n===k;})[0];
                 if(ex) assign(ex,v); else { var nn=new Node(k); nn.p=p; p.c.push(nn); assign(nn,v); }
@@ -93,6 +98,8 @@ public static class MirthPrelude
             toTree:function(v){ if(!isList(v)) return JSON.stringify({n:'raw',t:String(v)}); return JSON.stringify(toObj(v.__items[0])); },
             each:function(v){ if(isList(v)) return v.__items.map(function(i){return L([i]);}); if(Array.isArray(v)) return v; if(v&&typeof v==='object'){ if(typeof v.hasNext==='function'){ var a=[]; while(v.hasNext()) a.push(v.next()); return a; } return Object.keys(v).map(function(k){return v[k];}); } return []; },
             lit:function(v){ if(isList(v)) return v.toXMLString(); return esc(v===null||v===undefined?'':v); },
+            // E4X "a += b": an XML or XMLList on the left gets b appended as elements (an empty new XMLList() included); anything else is ordinary +
+            plus:function(a,b){ if(isList(a)&&isList(b)) return L(a.__items.concat(b.__items)); if(isList(a)&&(b===undefined||b===null)) return a; return a+b; },
             isList:isList
           };
         })();
@@ -314,9 +321,27 @@ public static class MirthPrelude
         s = Regex.Replace(s, @"\.\.([A-Za-z_][\w\-]*)", ".descendants('$1')");
         // Java/E4X length() (on strings, XML lists, StringBuilder) becomes a call that works on any of them
         s = Regex.Replace(s, @"\.length\s*\(\s*\)", ".__len()");
+        s = RewritePlusAssign(s);
         s = RewriteForEach(s);
         return s;
     }
+
+    private static readonly Regex PlusAssign = new(@"(?m)(?:^|(?<=[;{}]))(?<ind>[ \t]*)(?<lhs>(?<![\w$.\]])[A-Za-z_$][\w$]*(?:\s*\[[^\]\n]+\]|\.[A-Za-z_$][\w$]*)*)\s*\+=\s*(?<rhs>[^\n;]+?)\s*;(?<tail>)", RegexOptions.Compiled);
+
+    /// <summary>
+    /// E4X list building: "group += element;" appends elements to an XMLList. A whole-line "a += b;" becomes "a = __X.plus(a, b);",
+    /// which is ordinary + for numbers and text. Lines whose right side has quotes, brackets or ; that do not pair up are left alone.
+    /// </summary>
+    private static string RewritePlusAssign(string s) => PlusAssign.Replace(s, m =>
+    {
+        var rhs = m.Groups["rhs"].Value;
+        var noStr = Regex.Replace(rhs, @"'(?:[^'\\]|\\.)*'|""(?:[^""\\]|\\.)*""", "0");
+        if (noStr.Contains('\'') || noStr.Contains('"') || noStr.Contains('`') || noStr.Contains(';') || noStr.Contains("//") || noStr.Contains("/*")
+            || noStr.Count(c => c == '(') != noStr.Count(c => c == ')') || noStr.Count(c => c == '[') != noStr.Count(c => c == ']')
+            || noStr.Count(c => c == '{') != noStr.Count(c => c == '}')) return m.Value;
+        var lhs = m.Groups["lhs"].Value;
+        return $"{m.Groups["ind"].Value}{lhs} = __X.plus({lhs}, ({rhs}));{m.Groups["tail"].Value}";
+    });
 
     private static int CountOr(string s)
     {

@@ -131,7 +131,8 @@ public static class MirthImporter
         (r.Config.Filter, r.Config.Transformer) = ConvertScripts(src, "source", r);
 
         if (ScriptOf(ch.Element("preprocessingScript")?.Value) is { } pre)
-            r.Config.Preprocessor = Port("preprocessor", pre, r, Types.Raw);
+            // Mirth's preprocessor works on a variable named "message" (the raw text) and returns it
+            r.Config.Preprocessor = Port("preprocessor", Regex.IsMatch(pre, @"\bmessage\b") ? "var message = String(msg);\n" + pre : pre, r, Types.Raw);
         if (ScriptOf(ch.Element("postprocessingScript")?.Value) is { } post)
             r.Config.Postprocessor = Port("postprocessor", post, r, Types.Raw, isTransformer: true);
         if (ScriptOf(ch.Element("deployScript")?.Value) is { } dep)
@@ -544,8 +545,8 @@ public static class MirthImporter
     private static ScriptConfig? Port(string what, string code, MirthImportResult r, Types types, bool filter = false, bool isTransformer = false)
     {
         if (string.IsNullOrWhiteSpace(code)) return null;
-        // Mirth's "return message;" in preprocessors maps to returning msg
-        var text = Regex.Replace(code, @"\breturn\s+message\s*;", "return msg;");
+        // Mirth's "return message;" in preprocessors maps to returning msg, unless the script works on a "message" variable
+        var text = code.Contains("var message = String(msg);") ? code : Regex.Replace(code, @"\breturn\s+message\s*;", "return msg;");
         var needsPort = E4X.Matches(text).Select(m => m.Value.Trim()).Distinct().ToList();
         var mirthStyle = needsPort.Count > 0 || MirthOnly.IsMatch(text) || isTransformer;
         if (!mirthStyle) return new ScriptConfig { Language = "javascript", Code = text, Enabled = true };
