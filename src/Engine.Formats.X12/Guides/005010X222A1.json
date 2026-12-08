@@ -1,0 +1,239 @@
+{
+  "guide": "005010X222A1",
+  "standard": "X12",
+  "version": "2026.1",
+  "set": "837",
+  "functionalId": "HC",
+  "title": "Health Care Claim: Professional (837P)",
+  "status": "active",
+  "source": "NexBridge starter pack, authored from public CMS and payer companion-guide material and public code values. It is not the ASC X12 TR3 text; load licensed guide data for full coverage.",
+  "coverage": {
+    "covered": [
+      "loop structure for submitter, receiver, billing and pay-to provider, subscriber, payer, patient, claim, referring/rendering/service facility providers, service lines and line rendering provider",
+      "HL hierarchy 20 > 22 > 23 with numbering, parents and child codes",
+      "qualifiers that start loops (NM101, HL03) and identify segments",
+      "required and not-used segments and elements in those loops",
+      "common code values: BHT, NM1 entity and id qualifiers, SBR payer responsibility and claim filing, CLM place of service format, facility code qualifier, claim frequency, yes/no indicators, HI diagnosis qualifiers, SV1 procedure qualifiers and units, DTP formats",
+      "NPI check digits on provider identifiers",
+      "billing provider ZIP+4 and tax id format",
+      "situational rules: patient loop only when the subscriber is not the patient, subscriber demographics and address when the subscriber is the patient, payer claim control number for replacement and void claims, line date of service"
+    ],
+    "notCovered": [
+      "other-subscriber (2320/2330) loops beyond their presence",
+      "ambulance, chiropractic, vision, drug (LIN/CTP) and attachment (PWK) detail rules",
+      "ICD-10-CM and CPT/HCPCS code validity (external code lists; ICD-10 is checked only when installed)",
+      "payer-specific companion-guide edits (add them as an overlay)",
+      "balancing rules (CLM02 = sum of SV102)"
+    ]
+  },
+  "segmentDefs": {
+    "NM1": { "name": "Individual or Organizational Name", "elements": 12 },
+    "PER": { "name": "Administrative Communications Contact", "elements": 9 },
+    "REF": { "name": "Reference Information", "elements": 4 },
+    "N4": { "name": "Geographic Location", "elements": 7 },
+    "DMG": { "name": "Demographic Information", "elements": 11 },
+    "BHT": { "name": "Beginning of Hierarchical Transaction", "elements": 6 },
+    "PRV": { "name": "Provider Information", "elements": 6 },
+    "SBR": { "name": "Subscriber Information", "elements": 9 },
+    "PAT": { "name": "Patient Information", "elements": 9 },
+    "CLM": { "name": "Claim Information", "elements": 20 },
+    "HI": { "name": "Health Care Information Codes", "elements": 12 },
+    "SV1": { "name": "Professional Service", "elements": 21 },
+    "OI": { "name": "Other Health Insurance Information", "elements": 6 }
+  },
+  "codeLists": {
+    "ENTITY_TYPE": ["1", "2"],
+    "PAYER_RESPONSIBILITY": ["A", "B", "C", "D", "E", "F", "G", "H", "P", "S", "T", "U"],
+    "CLAIM_FILING": ["11", "12", "13", "14", "15", "16", "17", "AM", "BL", "CH", "CI", "DS", "FI", "HM", "LM", "MA", "MB", "MC", "OF", "TV", "VA", "WC", "ZZ"],
+    "CLAIM_FREQUENCY": ["1", "6", "7", "8"],
+    "YES_NO": ["Y", "N"],
+    "PATIENT_RELATIONSHIP": ["01", "19", "20", "21", "39", "40", "53", "G8"],
+    "DIAG_PRINCIPAL": ["ABK", "BK"],
+    "DIAG_OTHER": ["ABF", "BF"],
+    "PROC_QUALIFIER": ["ER", "HC", "IV", "WK"],
+    "UNIT": ["MJ", "UN"],
+    "GENDER": ["F", "M", "U"],
+    "DATE_FORMAT": ["D8", "RD8"]
+  },
+  "externalCodeLists": ["ICD10CM", "CPT_HCPCS"],
+  "loopTemplates": {
+    "CLAIM": {
+      "loop": "2300", "name": "Claim Information", "usage": "S", "max": 100,
+      "items": [
+        { "seg": "CLM", "usage": "R", "elements": [
+          { "pos": 1, "ref": 1028, "name": "Patient Control Number", "usage": "R", "maxLength": 38 },
+          { "pos": 2, "ref": 782, "name": "Total Claim Charge Amount", "usage": "R", "check": "amount" },
+          { "pos": 5, "sub": 1, "ref": 1331, "name": "Place of Service Code", "usage": "R", "pattern": "\\d{2}" },
+          { "pos": 5, "sub": 2, "ref": 1332, "name": "Facility Code Qualifier", "usage": "R", "codes": ["B"] },
+          { "pos": 5, "sub": 3, "ref": 1325, "name": "Claim Frequency Type Code", "usage": "R", "codeList": "CLAIM_FREQUENCY" },
+          { "pos": 6, "ref": 1073, "name": "Provider Signature Indicator", "usage": "R", "codeList": "YES_NO" },
+          { "pos": 7, "ref": 1359, "name": "Assignment or Plan Participation Code", "usage": "R", "codes": ["A", "B", "C"] },
+          { "pos": 8, "ref": 1073, "name": "Benefits Assignment Certification", "usage": "R", "codes": ["N", "W", "Y"] },
+          { "pos": 9, "ref": 1363, "name": "Release of Information Code", "usage": "R", "codes": ["I", "Y"] } ] },
+        { "seg": "DTP", "usage": "S", "max": 20, "elements": [ { "pos": 2, "ref": 1250, "usage": "R", "codeList": "DATE_FORMAT" } ] },
+        { "seg": "PWK", "usage": "S", "max": 10 },
+        { "seg": "AMT", "usage": "S", "max": 1 },
+        { "seg": "REF", "usage": "S", "max": 1, "variant": { "REF01": ["F8"] }, "name": "Payer Claim Control Number", "elements": [ { "pos": 2, "ref": 127, "usage": "R" } ] },
+        { "seg": "REF", "usage": "S", "max": 14, "name": "Other claim references", "elements": [ { "pos": 2, "ref": 127, "usage": "R" } ] },
+        { "seg": "NTE", "usage": "S", "max": 1 },
+        { "seg": "HI", "usage": "R", "max": 1, "name": "Health Care Diagnosis Code", "elements": [
+          { "pos": 1, "sub": 1, "ref": 1270, "name": "Diagnosis Type Code", "usage": "R", "codeList": "DIAG_PRINCIPAL" },
+          { "pos": 1, "sub": 2, "ref": 1271, "name": "Diagnosis Code", "usage": "R", "codeList": "ICD10CM" },
+          { "pos": 2, "sub": 1, "ref": 1270, "usage": "S", "codeList": "DIAG_OTHER" } ] },
+        { "seg": "HI", "usage": "S", "max": 3, "name": "Other health care codes" },
+        { "loop": "2310A", "name": "Referring Provider Name", "usage": "S", "max": 2, "items": [
+          { "seg": "NM1", "usage": "R", "variant": { "NM101": ["DN", "P3"] }, "elements": [ { "pos": 2, "usage": "R", "codes": ["1"] }, { "pos": 9, "ref": 67, "usage": "S", "check": "npi" } ], "syntax": ["P0809"] },
+          { "seg": "REF", "usage": "S", "max": 3 } ] },
+        { "loop": "2310B", "name": "Rendering Provider Name", "usage": "S", "items": [
+          { "seg": "NM1", "usage": "R", "variant": { "NM101": ["82"] }, "elements": [ { "pos": 2, "usage": "R", "codeList": "ENTITY_TYPE" }, { "pos": 9, "ref": 67, "usage": "S", "check": "npi" } ], "syntax": ["P0809"] },
+          { "seg": "PRV", "usage": "S" },
+          { "seg": "REF", "usage": "S", "max": 4 } ] },
+        { "loop": "2310C", "name": "Service Facility Location Name", "usage": "S", "items": [
+          { "seg": "NM1", "usage": "R", "variant": { "NM101": ["77"] }, "elements": [ { "pos": 2, "usage": "R", "codes": ["2"] }, { "pos": 9, "ref": 67, "usage": "S", "check": "npi" } ], "syntax": ["P0809"] },
+          { "seg": "N3", "usage": "R" },
+          { "seg": "N4", "usage": "R" },
+          { "seg": "REF", "usage": "S", "max": 3 } ] },
+        { "loop": "2320", "name": "Other Subscriber Information", "usage": "S", "max": 10, "items": [
+          { "seg": "SBR", "usage": "R", "elements": [ { "pos": 1, "usage": "R", "codeList": "PAYER_RESPONSIBILITY" } ] },
+          { "seg": "CAS", "usage": "S", "max": 5 },
+          { "seg": "AMT", "usage": "S", "max": 3 },
+          { "seg": "OI", "usage": "R" },
+          { "seg": "NM1", "usage": "R", "variant": { "NM101": ["IL"] } },
+          { "seg": "N3", "usage": "S" },
+          { "seg": "N4", "usage": "S" },
+          { "seg": "REF", "usage": "S", "max": 3 },
+          { "seg": "NM1", "usage": "R", "variant": { "NM101": ["PR"] }, "name": "Other Payer Name" },
+          { "seg": "DTP", "usage": "S" },
+          { "seg": "REF", "usage": "S", "max": 6, "name": "Other Payer references" } ] },
+        { "loop": "2400", "name": "Service Line Number", "usage": "R", "max": 50, "items": [
+          { "seg": "LX", "usage": "R", "elements": [ { "pos": 1, "ref": 554, "usage": "R", "pattern": "[1-9]\\d{0,5}" } ] },
+          { "seg": "SV1", "usage": "R", "elements": [
+            { "pos": 1, "sub": 1, "ref": 235, "name": "Product or Service ID Qualifier", "usage": "R", "codeList": "PROC_QUALIFIER" },
+            { "pos": 1, "sub": 2, "ref": 234, "name": "Procedure Code", "usage": "R", "codeList": "CPT_HCPCS" },
+            { "pos": 2, "ref": 782, "name": "Line Item Charge Amount", "usage": "R", "check": "amount" },
+            { "pos": 3, "ref": 355, "name": "Unit or Basis for Measurement Code", "usage": "R", "codeList": "UNIT" },
+            { "pos": 4, "ref": 380, "name": "Service Unit Count", "usage": "R", "pattern": "\\d{1,8}(\\.\\d{1,3})?" },
+            { "pos": 7, "sub": 1, "ref": 1328, "name": "Diagnosis Code Pointer", "usage": "R", "pattern": "([1-9]|1[0-2])" } ] },
+          { "seg": "DTP", "usage": "R", "variant": { "DTP01": ["472"] }, "name": "Date - Service Date", "elements": [ { "pos": 2, "ref": 1250, "usage": "R", "codeList": "DATE_FORMAT" } ] },
+          { "seg": "DTP", "usage": "S", "max": 10, "name": "Other line dates" },
+          { "seg": "REF", "usage": "S", "max": 10 },
+          { "seg": "AMT", "usage": "S", "max": 2 },
+          { "seg": "NTE", "usage": "S", "max": 2 },
+          { "loop": "2420A", "name": "Rendering Provider Name (line)", "usage": "S", "items": [
+            { "seg": "NM1", "usage": "R", "variant": { "NM101": ["82"] }, "elements": [ { "pos": 9, "ref": 67, "usage": "S", "check": "npi" } ], "syntax": ["P0809"] },
+            { "seg": "PRV", "usage": "S" },
+            { "seg": "REF", "usage": "S", "max": 20 } ] } ] }
+      ]
+    }
+  },
+  "items": [
+    { "seg": "BHT", "usage": "R", "elements": [
+      { "pos": 1, "ref": 1005, "name": "Hierarchical Structure Code", "usage": "R", "codes": ["0019"] },
+      { "pos": 2, "ref": 353, "name": "Transaction Set Purpose Code", "usage": "R", "codes": ["00", "18"] },
+      { "pos": 3, "ref": 127, "name": "Originator Application Transaction Identifier", "usage": "R" },
+      { "pos": 4, "ref": 373, "name": "Transaction Set Creation Date", "usage": "R", "check": "date" },
+      { "pos": 5, "ref": 337, "name": "Transaction Set Creation Time", "usage": "R" },
+      { "pos": 6, "ref": 640, "name": "Claim or Encounter Identifier", "usage": "R", "codes": ["31", "CH", "RP"] } ] },
+    { "loop": "1000A", "name": "Submitter Name", "usage": "R", "items": [
+      { "seg": "NM1", "usage": "R", "variant": { "NM101": ["41"] }, "elements": [
+        { "pos": 2, "ref": 1065, "usage": "R", "codeList": "ENTITY_TYPE" },
+        { "pos": 3, "ref": 1035, "name": "Submitter Last or Organization Name", "usage": "R" },
+        { "pos": 8, "ref": 66, "usage": "R", "codes": ["46"] },
+        { "pos": 9, "ref": 67, "name": "Submitter Identifier", "usage": "R" } ] },
+      { "seg": "PER", "usage": "R", "max": 2, "elements": [ { "pos": 1, "ref": 366, "usage": "R", "codes": ["IC"] } ], "syntax": ["P0304", "P0506", "P0708"] } ] },
+    { "loop": "1000B", "name": "Receiver Name", "usage": "R", "items": [
+      { "seg": "NM1", "usage": "R", "variant": { "NM101": ["40"] }, "elements": [
+        { "pos": 2, "ref": 1065, "usage": "R", "codes": ["2"] },
+        { "pos": 8, "ref": 66, "usage": "R", "codes": ["46"] },
+        { "pos": 9, "ref": 67, "usage": "R" } ] } ] },
+    { "loop": "2000A", "name": "Billing Provider Hierarchical Level", "usage": "R", "max": "unbounded", "hl": { "level": "20", "parents": [] }, "items": [
+      { "seg": "HL", "usage": "R", "variant": { "HL03": ["20"] }, "elements": [ { "pos": 2, "usage": "N" }, { "pos": 4, "usage": "R", "codes": ["1"] } ] },
+      { "seg": "PRV", "usage": "S", "elements": [ { "pos": 1, "usage": "R", "codes": ["BI"] } ] },
+      { "seg": "CUR", "usage": "S" },
+      { "loop": "2010AA", "name": "Billing Provider Name", "usage": "R", "items": [
+        { "seg": "NM1", "usage": "R", "variant": { "NM101": ["85"] }, "elements": [
+          { "pos": 2, "ref": 1065, "usage": "R", "codeList": "ENTITY_TYPE" },
+          { "pos": 3, "ref": 1035, "usage": "R" },
+          { "pos": 8, "ref": 66, "usage": "R", "codes": ["XX"] },
+          { "pos": 9, "ref": 67, "name": "Billing Provider Identifier", "usage": "R", "check": "npi" } ] },
+        { "seg": "N3", "usage": "R" },
+        { "seg": "N4", "usage": "R", "elements": [
+          { "pos": 1, "ref": 19, "usage": "R" }, { "pos": 2, "ref": 156, "usage": "R", "pattern": "[A-Z]{2}" },
+          { "pos": 3, "ref": 116, "name": "Billing provider ZIP code (ZIP+4)", "usage": "R", "pattern": "\\d{9}" } ] },
+        { "seg": "REF", "usage": "R", "variant": { "REF01": ["EI", "SY"] }, "name": "Billing Provider Tax Identification", "elements": [ { "pos": 2, "ref": 127, "usage": "R", "pattern": "\\d{9}" } ] },
+        { "seg": "REF", "usage": "S", "max": 2, "variant": { "REF01": ["0B", "1G"] }, "name": "Billing provider UPIN / license" },
+        { "seg": "PER", "usage": "S", "max": 2 } ] },
+      { "loop": "2010AB", "name": "Pay-to Address Name", "usage": "S", "items": [
+        { "seg": "NM1", "usage": "R", "variant": { "NM101": ["87"] } },
+        { "seg": "N3", "usage": "R" },
+        { "seg": "N4", "usage": "R" } ] },
+      { "loop": "2010AC", "name": "Pay-to Plan Name", "usage": "S", "items": [
+        { "seg": "NM1", "usage": "R", "variant": { "NM101": ["PE"] } },
+        { "seg": "N3", "usage": "R" },
+        { "seg": "N4", "usage": "R" },
+        { "seg": "REF", "usage": "S", "max": 2 } ] },
+      { "loop": "2000B", "name": "Subscriber Hierarchical Level", "usage": "R", "max": "unbounded", "hl": { "level": "22", "parents": ["20"] }, "items": [
+        { "seg": "HL", "usage": "R", "variant": { "HL03": ["22"] }, "elements": [ { "pos": 2, "usage": "R" }, { "pos": 4, "usage": "R", "codes": ["0", "1"] } ] },
+        { "seg": "SBR", "usage": "R", "elements": [
+          { "pos": 1, "ref": 1138, "name": "Payer Responsibility Sequence Number Code", "usage": "R", "codeList": "PAYER_RESPONSIBILITY" },
+          { "pos": 2, "ref": 1069, "name": "Individual Relationship Code", "usage": "S", "codes": ["18"] },
+          { "pos": 9, "ref": 1032, "name": "Claim Filing Indicator Code", "usage": "R", "codeList": "CLAIM_FILING" } ] },
+        { "seg": "PAT", "usage": "S" },
+        { "loop": "2010BA", "name": "Subscriber Name", "usage": "R", "items": [
+          { "seg": "NM1", "usage": "R", "variant": { "NM101": ["IL"] }, "elements": [
+            { "pos": 2, "ref": 1065, "usage": "R", "codeList": "ENTITY_TYPE" },
+            { "pos": 3, "ref": 1035, "usage": "R" },
+            { "pos": 8, "ref": 66, "usage": "S", "codes": ["II", "MI"] } ], "syntax": ["P0809"] },
+          { "seg": "N3", "usage": "S" },
+          { "seg": "N4", "usage": "S" },
+          { "seg": "DMG", "usage": "S", "elements": [
+            { "pos": 1, "usage": "R", "codes": ["D8"] }, { "pos": 2, "ref": 1251, "usage": "R", "check": "date" }, { "pos": 3, "ref": 1068, "usage": "R", "codeList": "GENDER" } ] },
+          { "seg": "REF", "usage": "S", "max": 2 },
+          { "seg": "PER", "usage": "S" } ] },
+        { "loop": "2010BB", "name": "Payer Name", "usage": "R", "items": [
+          { "seg": "NM1", "usage": "R", "variant": { "NM101": ["PR"] }, "elements": [
+            { "pos": 2, "usage": "R", "codes": ["2"] }, { "pos": 3, "usage": "R" }, { "pos": 8, "ref": 66, "usage": "R", "codes": ["PI", "XV"] }, { "pos": 9, "ref": 67, "usage": "R" } ] },
+          { "seg": "N3", "usage": "S" },
+          { "seg": "N4", "usage": "S" },
+          { "seg": "REF", "usage": "S", "max": 5 } ] },
+        { "use": "CLAIM", "usage": "S" },
+        { "loop": "2000C", "name": "Patient Hierarchical Level", "usage": "S", "max": "unbounded", "hl": { "level": "23", "parents": ["22"] }, "items": [
+          { "seg": "HL", "usage": "R", "variant": { "HL03": ["23"] }, "elements": [ { "pos": 2, "usage": "R" }, { "pos": 4, "usage": "R", "codes": ["0"] } ] },
+          { "seg": "PAT", "usage": "R", "elements": [ { "pos": 1, "ref": 1069, "name": "Individual Relationship Code", "usage": "R", "codeList": "PATIENT_RELATIONSHIP" } ] },
+          { "loop": "2010CA", "name": "Patient Name", "usage": "R", "items": [
+            { "seg": "NM1", "usage": "R", "variant": { "NM101": ["QC"] }, "elements": [ { "pos": 2, "usage": "R", "codes": ["1"] }, { "pos": 3, "usage": "R" }, { "pos": 8, "usage": "N" }, { "pos": 9, "usage": "N" } ] },
+            { "seg": "N3", "usage": "R" },
+            { "seg": "N4", "usage": "R" },
+            { "seg": "DMG", "usage": "R", "elements": [
+              { "pos": 1, "usage": "R", "codes": ["D8"] }, { "pos": 2, "usage": "R", "check": "date" }, { "pos": 3, "usage": "R", "codeList": "GENDER" } ] },
+            { "seg": "REF", "usage": "S", "max": 2 },
+            { "seg": "PER", "usage": "S" } ] },
+          { "use": "CLAIM", "usage": "R" } ] } ] } ] }
+  ],
+  "rules": [
+    { "id": "X222.2000C.not-when-self", "path": "2000A/2000B/2000C", "usage": "N",
+      "when": { "element": "SBR02", "eq": "18" },
+      "text": "The patient loop (2000C) is sent only when the patient is not the subscriber (SBR02 is not 18)." },
+    { "id": "X222.2000B.claim-when-self", "path": "2000A/2000B/2300", "usage": "R",
+      "when": { "element": "SBR02", "eq": "18" },
+      "text": "When the subscriber is the patient (SBR02 = 18), the claim (2300) follows the subscriber loop." },
+    { "id": "X222.2000B.PAT.not-when-self", "path": "2000A/2000B/PAT", "usage": "N",
+      "when": { "element": "SBR02", "eq": "18" },
+      "text": "PAT in the subscriber loop is not sent when the subscriber is the patient." },
+    { "id": "X222.2010BA.N3", "path": "2000A/2000B/2010BA/N3", "usage": "R",
+      "when": { "element": "SBR02", "eq": "18" },
+      "text": "The subscriber address is required when the subscriber is the patient." },
+    { "id": "X222.2010BA.N4", "path": "2000A/2000B/2010BA/N4", "usage": "R",
+      "when": { "element": "SBR02", "eq": "18" },
+      "text": "The subscriber city, state and ZIP are required when the subscriber is the patient." },
+    { "id": "X222.2010BA.DMG", "path": "2000A/2000B/2010BA/DMG", "usage": "R",
+      "when": { "element": "SBR02", "eq": "18" },
+      "text": "The subscriber's birth date and gender are required when the subscriber is the patient." },
+    { "id": "X222.2010BA.NM109", "path": "2000A/2000B/2010BA/NM1/09", "usage": "R",
+      "when": { "segmentPresent": "SBR" },
+      "text": "The subscriber's member identifier is required." },
+    { "id": "X222.2300.REF.F8", "path": "2000A/2000B/2300/REF", "usage": "R",
+      "when": { "element": "CLM05-3", "in": ["7", "8"] },
+      "text": "A replacement (7) or void (8) claim needs the payer claim control number (REF*F8)." }
+  ]
+}

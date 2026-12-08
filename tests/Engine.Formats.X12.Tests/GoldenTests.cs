@@ -89,4 +89,18 @@ internal static class Oracle
         Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir, $"{name}.{kind}.x12"), content);
     }
+    /// <summary>A claim and our verdict, for tests/oracle/claims_oracle.py.</summary>
+    public static void WriteClaim(string name, string content, List<X12Issue> errors)
+    {
+        var dir = Environment.GetEnvironmentVariable("NB_ORACLE_OUT");
+        if (string.IsNullOrEmpty(dir)) return;
+        var claims = Path.Combine(dir, "claims");
+        Directory.CreateDirectory(claims);
+        File.WriteAllText(Path.Combine(claims, name + ".837"), content);
+        File.WriteAllText(Path.Combine(claims, name + ".ours.json"), System.Text.Json.JsonSerializer.Serialize(new
+        {
+            ok = errors.Count == 0,
+            issues = errors.Select(e => $"{e.LoopPath} {e.ImplementationCode ?? e.Code.ToString()}: {e.Message}")
+        }));
+    }
 }
