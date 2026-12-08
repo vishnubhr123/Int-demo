@@ -1,3 +1,4 @@
+using Engine.Formats.X12.Guides;
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
@@ -540,21 +541,40 @@ public sealed class ChannelRuntime : IAsyncDisposable
         catch (X12ParseException ex) { return (null, "Not a valid X12 file: " + ex.Message); }
 
         var schemas = X12Schemas.Default;
-        var validation = X12Validator.Validate(ics, schemas);
+        // base checks (envelopes, structure, element syntax), then the implementation guide when the channel names one
+        var perInterchange = ics.Select(ic => (Ic: ic, V: X12Validator.Validate(ic, schemas))).ToList();
+        var used = new SortedSet<string>(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(x12.Guide))
+            foreach (var (ic, v) in perInterchange)
+                IgValidator.Validate(ic, v, (g, t) =>
+                {
+                    var pack = x12.Guide.Equals("auto", StringComparison.OrdinalIgnoreCase)
+                        ? GuideRegistry.Default.ForTransaction(t.SetId, t.St.E(3), g.Gs.E(8))
+                        : GuideRegistry.Default.Resolve(x12.Guide) is { } p && p.Set == t.SetId ? p : null;
+                    if (pack is null) return null;
+                    lock (used) used.Add(pack.Id);
+                    return CompiledGuides.GetOrAdd(pack.Id, _ => new CompiledGuide(pack));
+                });
+        var validation = new X12ValidationResult();
+        foreach (var (_, v) in perInterchange) validation.Issues.AddRange(v.Issues);
         var lines = X12Ack.Describe(validation);
+        if (!string.IsNullOrWhiteSpace(x12.Guide))
+            lines.Insert(0, used.Count > 0 ? "Checked against implementation guide " + string.Join(", ", used) + "." : $"No implementation guide matched ({x12.Guide}); base X12 checks only.");
         if (lines.Count > 0) extra["validation"] = string.Join("\n", lines);
+        var ackKind = x12.AckKind == "auto"
+            ? (ics.SelectMany(i => i.Groups).Any(g => g.Gs.E(8).StartsWith("005010X", StringComparison.Ordinal)) ? "999" : "997")
+            : x12.AckKind;
 
         string? ack = null;
-        if (x12.AckKind is "997" or "999")
+        if (ackKind is "997" or "999")
         {
             var first = await _controls.AllocateAsync(TenantId, "x12-ack", ics.Count * 20, ct);
             var q = new Queue<int>();
             for (var i = 0; i < ics.Count * 20; i++) q.Enqueue(ControlNumberRepo.Wrap(first + i));
             var sb = new StringBuilder();
-            foreach (var ic in ics)
+            foreach (var (ic, sub) in perInterchange)
             {
-                var sub = X12Validator.Validate(ic, schemas);
-                sb.Append(X12Ack.Build(ic, sub, schemas, () => q.Dequeue(), new AckOptions { Kind = x12.AckKind }));
+                sb.Append(X12Ack.Build(ic, sub, schemas, () => q.Dequeue(), new AckOptions { Kind = ackKind }));
                 if (ics.Count > 1) sb.Append('\n');
             }
             ack = sb.ToString();
@@ -567,6 +587,8 @@ public sealed class ChannelRuntime : IAsyncDisposable
         return (ack, null);
     }
 
+    /// <summary>Compiled implementation guides, shared by all channels (a pack version never changes once loaded).</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CompiledGuide> CompiledGuides = new(StringComparer.Ordinal);
     private static string MapToJson(Dictionary<string, object?> map)
         => JsonSerializer.Serialize(map.ToDictionary(k => k.Key, k => k.Value?.ToString() ?? ""));
 

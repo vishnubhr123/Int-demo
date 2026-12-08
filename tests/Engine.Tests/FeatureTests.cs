@@ -312,6 +312,56 @@ public partial class ApiIntegrationTests
     // ---------- X12 receive, validate, acknowledge ----------
 
     [Fact]
+    public async Task Channel_with_an_implementation_guide_rejects_a_bad_837P_with_a_999_and_a_channel_without_one_is_unchanged()
+    {
+        var t = await NewTenantAsync();
+        object Spec(string name, string guide, string ack) => new
+        {
+            name = UniqueName(name),
+            config = new
+            {
+                source = new { type = "channel", settings = new Dictionary<string, string>() },
+                x12 = new { enabled = true, ackKind = ack, rejectInvalid = true, guide },
+                destinations = new object[] { new { name = "keep", type = "file", settings = new Dictionary<string, string> { ["directory"] = "ig-out", ["fileName"] = "{{messageId}}.edi" } } }
+            }
+        };
+        var withGuide = await CreateAndDeploy(t, Spec("ig-auto", "auto", "auto"));
+        var without = await CreateAndDeploy(t, Spec("ig-none", "", "999"));
+        // made-up claim: valid structure, but the billing provider NPI has a wrong check digit and the tax id is missing
+        const string claim = "ISA*00*          *00*          *ZZ*TGJ23          *ZZ*66783JJT       *260102*1200*^*00501*000000001*0*T*:~GS*HC*TGJ23*66783JJT*20260102*1200*1*X*005010X222A1~ST*837*0001*005010X222A1~"
+            + "BHT*0019*00*0123*20260102*1200*CH~NM1*41*2*TEST SUBMITTER*****46*TGJ23~PER*IC*JERRY*TE*3055552222~NM1*40*2*TEST RECEIVER*****46*66783JJT~HL*1**20*1~NM1*85*2*TEST CLINIC*****XX*1234567890~N3*123 MAIN ST~N4*ANYTOWN*PA*174091234~"
+            + "HL*2*1*22*0~SBR*P*18*******CI~NM1*IL*1*DOE*JANE****MI*M12345~N3*456 OAK ST~N4*ANYTOWN*PA*174091234~DMG*D8*19800101*F~NM1*PR*2*TEST PAYER*****PI*12345~CLM*PCN001*100***11:B:1*Y*A*Y*Y~HI*ABK:J449~LX*1~SV1*HC:99213*100*UN*1***1~DTP*472*D8*20260101~SE*22*0001~GE*1*1~IEA*1*000000001~";
+        async Task<JsonElement> Send(Guid id)
+        {
+            var r = await Post(t.Http, $"/api/channels/{id}/send", new { content = claim });
+            var mid = r.GetProperty("messageId").GetGuid();
+            return await Body(await t.Http.GetAsync($"/api/messages/{mid}"));
+        }
+        var a = await Send(withGuide);
+        Assert.Equal("ERROR", a.GetProperty("message").GetProperty("status").GetString());
+        var ack = a.GetProperty("ack").GetString()!;
+        Assert.Contains("ST*999*0001*005010X231A1~", ack);           // automatic: a HIPAA 5010 file gets a 999
+        Assert.Contains("IK4*9*67*I12*1234567890~", ack);             // bad NPI, element reference 67
+        Assert.Contains("IK5*R*I5~", ack);
+        var validation = a.GetProperty("validation").GetString()!;
+        Assert.Contains("Checked against implementation guide 005010X222A1@2026.1.", validation);
+        Assert.Contains("[loop 2000A/2010AA/REF", validation);        // the missing tax id, with its loop
+
+        var b = await Send(without);
+        Assert.NotEqual("ERROR", b.GetProperty("message").GetProperty("status").GetString());   // base checks only, as before
+        Assert.Contains("IK5*A~", b.GetProperty("ack").GetString());
+        Assert.DoesNotContain("I12", b.GetProperty("ack").GetString());
+
+        // the guides API lists the pack and the channel that uses it, and checks a pasted file
+        var guides = await Body(await t.Http.GetAsync("/api/x12/guides"));
+        var p837 = guides.EnumerateArray().Single(g => g.GetProperty("guide").GetString() == "005010X222A1");
+        Assert.Contains(p837.GetProperty("channels").EnumerateArray(), c => c.GetString()!.Contains("ig-auto"));
+        var check = await Post(t.Http, "/api/x12/guides/validate", new { content = claim, guide = "auto" });
+        Assert.False(check.GetProperty("ok").GetBoolean());
+        Assert.Contains(check.GetProperty("issues").EnumerateArray(), i => i.GetProperty("loopId").GetString() == "2010AA" && i.GetProperty("implementationCode").GetString() == "I12");
+    }
+
+    [Fact]
     public async Task X12_channel_validates_and_sends_997_back_and_stops_bad_files()
     {
         var t = await NewTenantAsync();

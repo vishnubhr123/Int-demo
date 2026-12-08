@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ApiError, api, authHeaders, emptyConfig, type AttachmentOptions, type MetadataColumn, type Channel, type ChannelConfig, type Connector, type ConnectorDef, type InvoiceRuleInfo, type InvoiceRuleRef, type MappingRef, type MappingSummary, type Script } from '../api'
+import { ApiError, api, authHeaders, emptyConfig, type GuideSummary, type AttachmentOptions, type MetadataColumn, type Channel, type ChannelConfig, type Connector, type ConnectorDef, type InvoiceRuleInfo, type InvoiceRuleRef, type MappingRef, type MappingSummary, type Script } from '../api'
 import { useAuth } from '../auth'
 import { toast } from '../components/Toast'
 import { SendMessageModal } from '../components/SendMessageModal'
@@ -372,6 +372,7 @@ export function ChannelEditor() {
   const [dirty, setDirty] = useState(false)
   const [generating, setGenerating] = useState(false)
   const [sendingOwn, setSendingOwn] = useState(false)
+  const guides = useAsync(() => api<GuideSummary[]>('/api/x12/guides'), [])
 
   useEffect(() => {
     if (isNew) return
@@ -470,7 +471,14 @@ export function ChannelEditor() {
               <strong>X12 EDI handling</strong>
               <label className="check"><input type="checkbox" checked={!!config.x12?.enabled} onChange={e => edit(c => ({ ...c, x12: { enabled: e.target.checked, ackKind: c.x12?.ackKind ?? '997', rejectInvalid: c.x12?.rejectInvalid ?? true } }))} /> Incoming messages are X12 files: check them and prepare an acknowledgment</label>
               {config.x12?.enabled && <div className="grid2">
-                <Field label="Acknowledgment"><select value={config.x12.ackKind} onChange={e => edit(c => ({ ...c, x12: { ...c.x12!, ackKind: e.target.value } }))}><option value="997">997 Functional acknowledgment</option><option value="999">999 Implementation acknowledgment</option><option value="none">None (check only)</option></select></Field>
+                <Field label="Acknowledgment"><select value={config.x12.ackKind} onChange={e => edit(c => ({ ...c, x12: { ...c.x12!, ackKind: e.target.value } }))}><option value="auto">Automatic (999 for HIPAA 5010 files, else 997)</option><option value="997">997 Functional acknowledgment</option><option value="999">999 Implementation acknowledgment</option><option value="none">None (check only)</option></select></Field>
+            <Field label="Implementation guide" help="Checks loops, qualifiers, code values and situational rules of the guide, and reports them in the 999 (IK3/IK4). None = base X12 checks only.">
+              <select value={config.x12.guide ?? ''} onChange={e => edit(c => ({ ...c, x12: { ...c.x12!, guide: e.target.value } }))} aria-label="Implementation guide" data-testid="x12-guide">
+                <option value="">None (base X12 checks)</option>
+                <option value="auto">Automatic (from ST03 / GS08)</option>
+                {(guides.data ?? []).filter(g => g.status === 'active').map(g => <option key={g.id} value={g.guide}>{g.guide} · {g.title}</option>)}
+              </select>
+            </Field>
                 <label className="check"><input type="checkbox" checked={config.x12.rejectInvalid} onChange={e => edit(c => ({ ...c, x12: { ...c.x12!, rejectInvalid: e.target.checked } }))} /> Stop files that have errors (and send a rejecting acknowledgment)</label>
               </div>}
               {config.x12?.enabled && <p className="small muted">On the Destinations tab, tick &quot;Sends the acknowledgment&quot; on the destination that should receive the 997/999 (usually back to the partner).</p>}

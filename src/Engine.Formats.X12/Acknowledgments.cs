@@ -119,5 +119,6 @@ public static class X12Ack
     /// <summary>Plain-language list of what is wrong, for support staff.</summary>
     public static List<string> Describe(X12ValidationResult v)
         => v.Issues.Select(i => $"{(i.IsError ? "Error" : "Warning")}{(i.SetId is null ? "" : $" in {i.SetId} {i.TransactionControl}")}: {i.Message}"
-                                + (i.SegmentPosition > 0 ? $" (segment #{i.SegmentPosition}{(i.SegmentId.Length > 0 ? " " + i.SegmentId : "")})" : "")).ToList();
+                                + (i.SegmentPosition > 0 ? $" (segment #{i.SegmentPosition}{(i.SegmentId.Length > 0 ? " " + i.SegmentId : "")})" : "")
+                                + (string.IsNullOrEmpty(i.LoopPath) ? "" : $" [loop {i.LoopPath}{(i.RuleId is null ? "" : ", rule " + i.RuleId)}{(i.Source == "overlay" ? ", partner overlay" : "")}]")).ToList();
 }

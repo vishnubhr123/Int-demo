@@ -187,6 +187,28 @@ try {
   const again = await call('GET', `/api/messages?channelId=${cid}&q=INV-RULE-810`)
   check(again.body?.total === 2, `imported message processed again (${again.body?.total} copies)`)
   fs.unlinkSync(tmp)
+
+  // 13) EDI guides: the 837P pack is listed, a made-up claim with a bad NPI is caught with its loop, and the 999 is shown
+  await page.goto(`${BASE}/guides`, { waitUntil: 'networkidle0' })
+  await page.waitForSelector('[data-testid="guides-list"] tbody tr')
+  check((await page.$eval('[data-testid="guides-list"]', t => t.textContent)).includes('005010X222A1'), 'Guides page lists the 837P guide')
+  await page.evaluate(() => [...document.querySelectorAll('[data-testid="guides-list"] button')].find(b => b.textContent === 'Details').click())
+  await page.waitForSelector('[data-testid="guide-detail"] .gt-row')
+  check((await page.$eval('[data-testid="guide-detail"]', d => d.textContent)).includes('2010AA'), 'guide detail shows the loop tree')
+  const badClaim = 'ISA*00*          *00*          *ZZ*TGJ23          *ZZ*66783JJT       *260102*1200*^*00501*000000001*0*T*:~GS*HC*TGJ23*66783JJT*20260102*1200*1*X*005010X222A1~ST*837*0001*005010X222A1~BHT*0019*00*0123*20260102*1200*CH~NM1*41*2*TEST SUBMITTER*****46*TGJ23~PER*IC*JERRY*TE*3055552222~NM1*40*2*TEST RECEIVER*****46*66783JJT~HL*1**20*1~NM1*85*2*TEST CLINIC*****XX*1234567890~N3*123 MAIN ST~N4*ANYTOWN*PA*174091234~REF*EI*123456789~HL*2*1*22*0~SBR*P*18*******CI~NM1*IL*1*DOE*JANE****MI*M12345~N3*456 OAK ST~N4*ANYTOWN*PA*174091234~DMG*D8*19800101*F~NM1*PR*2*TEST PAYER*****PI*12345~CLM*PCN001*100***11:B:1*Y*A*Y*Y~HI*ABK:J449~LX*1~SV1*HC:99213*100*UN*1***1~DTP*472*D8*20260101~SE*23*0001~GE*1*1~IEA*1*000000001~'
+  await page.$eval('[data-testid="guide-check"] textarea', (el, v) => { const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })) }, badClaim)
+  await page.evaluate(() => [...document.querySelectorAll('[data-testid="guide-check"] button')].find(b => b.textContent === 'Check').click())
+  await page.waitForSelector('[data-testid="guide-verdict"]', { timeout: 15000 })
+  const issuesText = await page.$eval('[data-testid="guide-issues"]', t => t.textContent)
+  check(issuesText.includes('2000A/2010AA/NM1') && issuesText.includes('I12') && issuesText.includes('NPI'), 'checking a claim shows the bad NPI with its loop and code')
+  check((await page.$eval('[data-testid="guide-check"]', d => d.textContent)).includes('IK4*9*67*I12*1234567890'), 'the 999 it would send is shown')
+  await page.screenshot({ path: path.join(SHOTS, 'guides.png'), fullPage: true })
+  await page.goto(`${BASE}/channels/${cid}`, { waitUntil: 'networkidle0' })
+  await page.evaluate(() => [...document.querySelectorAll('[role="tab"], .tabs button, a')].find(b => b.textContent.trim() === 'Filter & transform')?.click())
+  await sleep(600)
+  await page.evaluate(() => [...document.querySelectorAll('label')].find(l => l.textContent.includes('Incoming messages are X12 files'))?.querySelector('input')?.click())
+  await sleep(400)
+  check(await page.$('[data-testid="x12-guide"]') !== null && (await page.$eval('[data-testid="x12-guide"]', s => s.textContent)).includes('005010X222A1'), 'the channel editor offers the implementation guides')
 } finally {
   await browser.close()
   await call('POST', `/api/channels/${cid}/undeploy`)

@@ -107,8 +107,10 @@ public sealed class InvoiceRuleRef
 public sealed class X12Options
 {
     public bool Enabled { get; set; }
-    /// <summary>none, 997 or 999</summary>
+    /// <summary>none, 997, 999 or auto (999 for HIPAA 005010X files, else 997)</summary>
     public string AckKind { get; set; } = "997";
+    /// <summary>Implementation guide: empty = base X12 checks only (as before), auto = from ST03/GS08, or a guide id such as 005010X222A1 (optionally @version).</summary>
+    public string Guide { get; set; } = "";
     /// <summary>When true a file with validation errors is stopped (status ERROR) and a rejecting acknowledgment is produced.</summary>
     public bool RejectInvalid { get; set; } = true;
 }

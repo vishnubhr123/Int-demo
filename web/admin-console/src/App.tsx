@@ -17,6 +17,7 @@ const Dashboard = lazy(() => import('./pages/Dashboard').then(m => ({ default: m
 const Mappings = lazy(() => import('./pages/Mappings').then(m => ({ default: m.Mappings })))
 const MappingStudio = lazy(() => import('./pages/MappingStudio').then(m => ({ default: m.MappingStudio })))
 const Messages = lazy(() => import('./pages/Messages').then(m => ({ default: m.Messages })))
+const Guides = lazy(() => import('./pages/Guides').then(m => ({ default: m.Guides })))
 const X12Acks = lazy(() => import('./pages/X12Acks').then(m => ({ default: m.X12Acks })))
 const As2Receipts = lazy(() => import('./pages/As2Receipts').then(m => ({ default: m.As2Receipts })))
 const MessageBrowser = lazy(() => import('./pages/MessageBrowser').then(m => ({ default: m.MessageBrowser })))
@@ -183,6 +184,7 @@ function Shell() {
           <Item to="/message-browser" icon="search" label="Message browser" />
           <Item to="/as2-receipts" icon="shield" label="AS2 receipts" />
           <Item to="/x12-acks" icon="check" label="997 tracking" />
+          <Item to="/guides" icon="code" label="EDI guides" />
           <Item to="/monitoring" icon="health" label="Health" />
           <Item to="/alerts" icon="alerts" label="Alerts" />
           <Item to="/schedules" icon="schedule" label="Schedules" />
@@ -238,6 +240,7 @@ function Shell() {
           <Route path="/message-browser" element={page(<MessageBrowser />, true)} />
           <Route path="/as2-receipts" element={page(<As2Receipts />, true)} />
           <Route path="/x12-acks" element={page(<X12Acks />, true)} />
+          <Route path="/guides" element={page(<Guides />, true)} />
           <Route path="/monitoring" element={page(<HealthPage />, true)} />
           <Route path="/mappings" element={page(<Mappings />, true)} />
           <Route path="/mappings/:id" element={page(<MappingStudio />)} />

@@ -14,7 +14,8 @@ export interface Me {
 export interface FilterRule { operator: 'AND' | 'OR'; field: string; condition: string; values: string[]; ignoreCase: boolean; name: string; enabled: boolean }
 export interface Script { language: string; code: string; enabled: boolean; inType?: string; outType?: string; inSeparators?: string; outSeparators?: string; outTemplate?: string; rules?: FilterRule[] | null }
 export interface MappingRef { mappingId: string; enabled: boolean }
-export interface X12Options { enabled: boolean; ackKind: string; rejectInvalid: boolean }
+export interface X12Options { enabled: boolean; ackKind: string; rejectInvalid: boolean; guide?: string }
+export interface GuideSummary { id: string; guide: string; version: string; set: string; functionalId: string; title: string; status: string; source: string; covered: string[]; notCovered: string[]; loops: number; segments: number; rules: number; channels: string[] }
 export interface Connector {
   type: string; settings: Record<string, string>; name?: string; enabled?: boolean
   filter?: Script | null; transformer?: Script | null; mapping?: MappingRef | null; sendsAck?: boolean; waitForPrevious?: boolean
