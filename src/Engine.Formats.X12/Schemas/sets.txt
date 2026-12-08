@@ -307,7 +307,7 @@ REF O 5
 END
 END
 
-SET 835|Health Care Claim Payment/Advice|PR|005010
+SET 835|Health Care Claim Payment/Advice|HP|005010
 BPR M 1
 TRN M 1
 CUR O 1

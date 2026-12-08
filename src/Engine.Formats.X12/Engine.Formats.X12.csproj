@@ -12,5 +12,6 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Schemas\*.txt" />
+    <EmbeddedResource Include="Guides\*.json" />
   </ItemGroup>
 </Project>

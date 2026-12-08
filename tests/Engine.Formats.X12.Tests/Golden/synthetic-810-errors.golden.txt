@@ -1,0 +1,66 @@
+== issues
+Interchange|5|E||||IEA|0|2||IEA02 does not match the ISA13 control number.
+Group|4|E|7|||GE|0|1||GE01 says 2 transaction(s) but 1 found.
+Group|5|E|7|||GE|0|2||GE02 does not match the GS06 group control number.
+Transaction|4|E|7|0001|810|SE|6|1||SE01 says 9 segments but 6 found.
+Transaction|3|E|7|0001|810|SE|6|2||SE02 does not match the ST02 control number.
+Segment|3|E|7|0001|810|TDS|6|0||Mandatory segment TDS is missing.
+Element|4|E|7|0001|810|BIG|2|1|2026013|BIG01 Invoice Date: value is too short (minimum 8).
+Element|8|E|7|0001|810|BIG|2|1|2026013|BIG01 Invoice Date: must be a date as YYYYMMDD.
+Element|6|E|7|0001|810|IT1|3|2|X|IT102 Quantity Invoiced: must be a number.
+Element|6|E|7|0001|810|IT1|4|4|abc|IT104 Unit Price: must be a number.
+Element|7|W|7|0001|810|CTT|5|1||CTT01 says 5 but there are 2 IT1 segment(s).
+== 997
+ISA*00*          *00*          *ZZ*RECEIVER       *ZZ*SENDER         *260102*0304*U*00401*000000101*0*T*>~
+GS*FA*RECEIVER*SENDER*20260102*0304*102*X*004010~
+ST*997*0001~
+AK1*IN*7~
+AK2*810*0001~
+AK3*BIG*2**8~
+AK4*1**4*2026013~
+AK4*1**8*2026013~
+AK3*IT1*3**8~
+AK4*2**6*X~
+AK3*IT1*4**8~
+AK4*4**6*abc~
+AK3*TDS*6**3~
+AK5*R*4*3*5~
+AK9*R*1*1*0*4*5~
+SE*14*0001~
+GE*1*102~
+IEA*1*000000101~
+
+== 999
+ISA*00*          *00*          *ZZ*RECEIVER       *ZZ*SENDER         *260102*0304*^*00501*000000101*0*T*>~
+GS*FA*RECEIVER*SENDER*20260102*0304*102*X*005010X231A1~
+ST*999*0001*005010X231A1~
+AK1*IN*7*004010~
+AK2*810*0001~
+IK3*BIG*2**8~
+IK4*1**4*2026013~
+IK4*1**8*2026013~
+IK3*IT1*3**8~
+IK4*2**6*X~
+IK3*IT1*4**8~
+IK4*4**6*abc~
+IK3*TDS*6**3~
+IK5*R*4*3*5~
+AK9*R*1*1*0*4*5~
+SE*14*0001~
+GE*1*102~
+IEA*1*000000101~
+
+== TA1
+ISA*00*          *00*          *ZZ*RECEIVER       *ZZ*SENDER         *260102*0304*U*00401*000000101*0*T*>~TA1*000000001*260102*0304*R*000~IEA*0*000000101~
+== rebuilt
+ISA*00*          *00*          *ZZ*S              *ZZ*R              *260102*0304*U*00401*000000101*0*P*:~
+GS*IN*S*R*20260102*0304*102*X*004010~
+ST*810*0001~
+BIG*2026013*INV1~
+IT1*1*X*EA*1.5**VC*A~
+IT1*2*1*EA*abc~
+CTT*5~
+SE*6*0001~
+GE*1*102~
+IEA*1*000000101~
+

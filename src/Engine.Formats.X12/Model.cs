@@ -70,6 +70,27 @@ public sealed class X12Issue
     public string? GroupControl { get; set; }
     public string? TransactionControl { get; set; }
     public string? SetId { get; set; }
+    // ---- implementation-guide validation (all optional; empty for the base validator) ----
+    /// <summary>Innermost implementation-guide loop, for example 2010AA (AK303 / IK303).</summary>
+    public string? LoopId { get; set; }
+    /// <summary>Loop path from the transaction root, for example 2000A/2010AA/NM1.</summary>
+    public string? LoopPath { get; set; }
+    public string? RuleId { get; set; }
+    /// <summary>guide@version that produced the issue.</summary>
+    public string? Pack { get; set; }
+    /// <summary>base (the X12 standard), pack (the implementation guide) or overlay (a partner's companion guide).</summary>
+    public string? Source { get; set; }
+    /// <summary>Data element reference number, for example 98 (IK402).</summary>
+    public int ElementRef { get; set; }
+    public int ComponentPosition { get; set; }
+    /// <summary>999 implementation code such as I4, I6, I12; Code keeps the nearest 997 code.</summary>
+    public string? ImplementationCode { get; set; }
+    /// <summary>Situational trigger for CTX: the segment that made the rule apply.</summary>
+    public string? TriggerSegmentId { get; set; }
+    public int TriggerSegmentPosition { get; set; }
+    public string? TriggerLoopId { get; set; }
+    /// <summary>Business unit for CTX, for example CLM01:PCN1.</summary>
+    public string? BusinessUnit { get; set; }
 }
 
 public sealed class X12ParseException(string message) : Exception(message);
