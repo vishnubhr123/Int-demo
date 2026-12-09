@@ -92,7 +92,7 @@ export function HealthPage() {
     numCol<Dest>({ colId: 'avg', headerName: 'Average time', field: 'avgSeconds', width: 130, valueFormatter: p => secs(p.value), filter: false }),
     numCol<Dest>({ colId: 'p95', headerName: '95% within', field: 'p95Seconds', width: 130, valueFormatter: p => secs(p.value), filter: false }),
     numCol<Dest>({ colId: 'oldest', headerName: 'Oldest waiting', field: 'oldestWaitingMinutes', width: 140, valueFormatter: p => (p.value == null ? '' : secs(p.value * 60)), filter: false }),
-    plainCol<Dest>({ colId: 'err', headerName: 'Last error', field: 'lastError', flex: 2, cellClass: 'bad-text' }),
+    plainCol<Dest>({ colId: 'err', headerName: 'Last error', valueGetter: p => (p.data?.lastError ?? '').split('\n')[0], tooltipValueGetter: p => p.data?.lastError ?? '', flex: 2, cellClass: 'bad-text' }),
   ], [nav])
 
   async function checkNow() {

@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Engine.Api\Engine.Api.csproj" />
+    <ProjectReference Include="..\..\tools\nbx\nbx.csproj" />
     <ProjectReference Include="..\..\src\Engine.Runtime\Engine.Runtime.csproj" />
     <ProjectReference Include="..\..\src\Engine.Data\Engine.Data.csproj" />
     <ProjectReference Include="..\..\src\Engine.Formats.X12\Engine.Formats.X12.csproj" />

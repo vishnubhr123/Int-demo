@@ -10,6 +10,9 @@
     <Project Path="src/Engine.Runtime/Engine.Runtime.csproj" />
     <Project Path="src/Engine.Worker/Engine.Worker.csproj" />
   </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/nbx/nbx.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Engine.Formats.X12.Tests/Engine.Formats.X12.Tests.csproj" />
     <Project Path="tests/Engine.Tests/Engine.Tests.csproj" />

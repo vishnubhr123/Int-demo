@@ -3,7 +3,9 @@ using Engine.Data;
 using Engine.Formats.X12;
 using Engine.Formats.X12.Guides;
 namespace Engine.Api.Endpoints;
-public sealed record GuideValidateRequest(string Content, string? Guide, string? AckKind);
+public sealed record GuideValidateRequest(string Content, string? Guide, string? AckKind, Guid? OverlayId = null);
+public sealed record OverlayRequest(string Name, string Guide, string? IsaSender, string? IsaReceiver, string? GsSender, string? GsReceiver, string? As2Id, string Content, bool Enabled = true);
+public sealed record OverlayCheckRequest(string Guide, string Content);
 /// <summary>Implementation guides: list, detail, and checking a file against one (with the 997/999 it would answer).</summary>
 public static class X12GuideEndpoints
 {
@@ -31,12 +33,18 @@ public static class X12GuideEndpoints
             return Results.Ok(GuideRegistry.Default.All.OrderBy(p => p.Set).ThenBy(p => p.Guide).ThenByDescending(p => p.Version, Comparer<string>.Create(GuideRegistry.CompareVersions))
                 .Select(p => Summary(p, uses.Where(u => u.Guide == "auto" || u.Guide == p.Guide || u.Guide == p.Id).Select(u => u.Name + (u.Guide == "auto" ? " (automatic)" : "")))));
         });
-        g.MapGet("/{guide}", (string guide) =>
-            GuideRegistry.Default.Resolve(guide) is { } p
+        g.MapGet("/{guide}", (string guide, string? set) =>
+            GuideRegistry.Default.Resolve(guide, string.IsNullOrWhiteSpace(set) ? null : set) is { } p
                 ? Results.Ok(new { summary = Summary(p, []), codeLists = p.CodeLists.ToDictionary(k => k.Key, k => k.Value.OrderBy(v => v).ToArray()), externalCodeLists = p.ExternalCodeLists, items = p.Items.Select(Tree), rules = p.Rules.Select(r => new { r.Id, r.Path, r.Usage, r.Text }) })
                 : Results.NotFound());
-        g.MapPost("/validate", (GuideValidateRequest req) =>
+        g.MapPost("/validate", async (GuideValidateRequest req, HttpContext http, X12OverlayRepo overlays) =>
         {
+            GuideOverlay? chosen = null;
+            if (req.OverlayId is { } oid)
+            {
+                if (await overlays.GetAsync(http.TenantId(), oid) is not { } row) return Results.NotFound(new { error = "Overlay not found." });
+                chosen = GuideOverlays.Parse(row.Content, row.Name);
+            }
             if (string.IsNullOrWhiteSpace(req.Content)) return Results.BadRequest(new { error = "Paste or upload an X12 file." });
             if (req.Content.Length > 20_000_000) return Results.BadRequest(new { error = "The file is larger than 20 MB." });
             List<X12Interchange> ics;
@@ -52,8 +60,9 @@ public static class X12GuideEndpoints
                 var v = X12Validator.Validate(ic, X12Schemas.Default);
                 IgValidator.Validate(ic, v, (gr, t) =>
                 {
-                    var pack = guide == "auto" ? GuideRegistry.Default.ForTransaction(t.SetId, t.St.E(3), gr.Gs.E(8)) : GuideRegistry.Default.Resolve(guide) is { } p && p.Set == t.SetId ? p : null;
+                    var pack = guide == "auto" ? GuideRegistry.Default.ForTransaction(t.SetId, t.St.E(3), gr.Gs.E(8)) : GuideRegistry.Default.Resolve(guide, t.SetId);
                     if (pack is null) return null;
+                    if (chosen is not null && chosen.Guide == pack.Guide) { used.Add(pack.Id + " with the partner overlay"); return GuideOverlays.Apply(pack, chosen); }
                     used.Add(pack.Id);
                     return new CompiledGuide(pack);
                 });
@@ -73,5 +82,60 @@ public static class X12GuideEndpoints
                 ack = string.Join("\n", acks)
             });
         }).RequireRateLimiting("ingest");
+
+        // ---------- partner overlays: a payer's or partner's companion guide on top of a shipped guide ----------
+        var o = app.MapGroup("/api/x12/overlays").RequireAuthorization(Policies.Viewer);
+        o.MapGet("", async (HttpContext http, X12OverlayRepo repo) => Results.Ok(await repo.ListAsync(http.TenantId())));
+        o.MapGet("/{id:guid}", async (Guid id, HttpContext http, X12OverlayRepo repo) =>
+            await repo.GetAsync(http.TenantId(), id) is { } row ? Results.Ok(new { overlay = row, versions = await repo.VersionsAsync(http.TenantId(), id) }) : Results.NotFound());
+        o.MapPost("/check", (OverlayCheckRequest req) => Results.Ok(Check(req.Guide, req.Content) is { } bad ? new { ok = false, problems = bad } : new { ok = true, problems = new List<string>() }));
+        o.MapPost("", (OverlayRequest req, HttpContext http, X12OverlayRepo repo, AuditRepo audit) => Save(Guid.Empty, req, http, repo, audit)).RequireAuthorization(Policies.Admin);
+        o.MapPut("/{id:guid}", async (Guid id, OverlayRequest req, HttpContext http, X12OverlayRepo repo, AuditRepo audit) =>
+            await repo.GetAsync(http.TenantId(), id) is null ? Results.NotFound() : await Save(id, req, http, repo, audit)).RequireAuthorization(Policies.Admin);
+        o.MapDelete("/{id:guid}", async (Guid id, HttpContext http, X12OverlayRepo repo, AuditRepo audit) =>
+        {
+            if (!await repo.DeleteAsync(http.TenantId(), id)) return Results.NotFound();
+            Engine.Runtime.Engine.X12OverlayCache.Invalidate(http.TenantId());
+            await audit.WriteAsync(http.TenantId(), http.UserId(), http.Email(), "x12.overlay.deleted", "x12-overlay", id.ToString(), null, http.Ip());
+            return Results.NoContent();
+        }).RequireAuthorization(Policies.Admin);
     }
+
+    /// <summary>Null when the overlay parses and only tightens every pack of the guide; otherwise what is wrong.</summary>
+    private static List<string>? Check(string guide, string content)
+    {
+        guide = (guide ?? "").Trim();
+        var packs = GuideRegistry.Default.All.Where(p => p.Guide == guide && p.Status == "active").ToList();
+        if (packs.Count == 0) return [$"There is no implementation guide {guide}."];
+        GuideOverlay overlay;
+        try { overlay = GuideOverlays.Parse(content ?? ""); }
+        catch (RulePackException ex) { return [$"{ex.JsonPath}: {ex.Reason}"]; }
+        if (overlay.Guide != guide) return [$"The overlay names guide {overlay.Guide}, but it is saved for {guide}."];
+        var problems = new List<string>();
+        var sets = packs.Select(q => q.Set).Distinct().Count();
+        foreach (var p in packs.GroupBy(p => p.Set).Select(g => g.OrderByDescending(x => x.Version, Comparer<string>.Create(GuideRegistry.CompareVersions)).First()))
+        {
+            try { GuideOverlays.Apply(p, overlay); }
+            catch (OverlayException ex) { problems.AddRange(ex.Problems.Select(x => sets > 1 ? $"{p.Set}: {x}" : x)); }
+        }
+        return problems.Count > 0 ? problems.Distinct().ToList() : null;
+    }
+
+    private static async Task<IResult> Save(Guid id, OverlayRequest req, HttpContext http, X12OverlayRepo repo, AuditRepo audit)
+    {
+        if (string.IsNullOrWhiteSpace(req.Name) || req.Name.Length > 100) return Results.BadRequest(new { error = "Name is required (max 100 characters)." });
+        if ((req.Content ?? "").Length > 500_000) return Results.BadRequest(new { error = "The overlay is larger than 500 KB." });
+        var partner = new OverlayPartner { IsaSender = T(req.IsaSender), IsaReceiver = T(req.IsaReceiver), GsSender = T(req.GsSender), GsReceiver = T(req.GsReceiver), As2Id = T(req.As2Id) };
+        if (partner.IsEmpty) return Results.BadRequest(new { error = "Say which partner the overlay is for: ISA sender or receiver, GS sender or receiver, or AS2 id." });
+        if (Check(req.Guide ?? "", req.Content ?? "") is { } bad) return Results.BadRequest(new { error = "The overlay cannot be saved: " + string.Join(" ", bad), problems = bad });
+        var row = await repo.SaveAsync(http.TenantId(), new X12OverlayRow
+        {
+            Id = id, Name = req.Name.Trim(), Guide = req.Guide!.Trim(), IsaSender = partner.IsaSender, IsaReceiver = partner.IsaReceiver,
+            GsSender = partner.GsSender, GsReceiver = partner.GsReceiver, As2Id = partner.As2Id, Content = req.Content!, Enabled = req.Enabled
+        }, http.Email());
+        Engine.Runtime.Engine.X12OverlayCache.Invalidate(http.TenantId());
+        await audit.WriteAsync(http.TenantId(), http.UserId(), http.Email(), id == Guid.Empty ? "x12.overlay.created" : "x12.overlay.updated", "x12-overlay", row.Id.ToString(), new { row.Name, row.Guide, row.Version }, http.Ip());
+        return id == Guid.Empty ? Results.Created($"/api/x12/overlays/{row.Id}", row) : Results.Ok(row);
+    }
+    private static string T(string? s) => (s ?? "").Trim();
 }

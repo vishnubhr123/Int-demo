@@ -6,7 +6,7 @@ using Npgsql;
 
 namespace Engine.Api.Endpoints;
 
-public sealed record LoginRequest(string Email, string Password, string? Code = null);
+public sealed record LoginRequest(string Email, string Password, string? Code = null, System.Text.Json.JsonElement? Assertion = null);
 public sealed record MfaCodeRequest(string? Code, string? Password);
 public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
 public sealed record CreateTenantRequest(string Name, string Slug, string AdminEmail, string AdminPassword);
@@ -28,7 +28,7 @@ public static class AuthAndAdminEndpoints
     {
         var auth = app.MapGroup("/api/auth");
 
-        auth.MapPost("/login", async (LoginRequest req, UserRepo users, TenantRepo tenants, AuditRepo audit, TokenService tokens, LdapService ldap, SecretProtector protector, MfaRepo mfa, HttpContext http, CancellationToken ct) =>
+        auth.MapPost("/login", async (LoginRequest req, UserRepo users, TenantRepo tenants, AuditRepo audit, TokenService tokens, LdapService ldap, SecretProtector protector, MfaRepo mfa, WebAuthnService webauthn, SettingsRepo settings, HttpContext http, CancellationToken ct) =>
         {
             var invalid = Results.Json(new { error = "Invalid credentials, or the account is locked or disabled." }, statusCode: 401);
             if (string.IsNullOrWhiteSpace(req.Email) || string.IsNullOrEmpty(req.Password)) return invalid;
@@ -51,8 +51,28 @@ public static class AuthAndAdminEndpoints
             }
             var tenant = await tenants.GetAsync(user.TenantId);
             if (locked || !user.Enabled || tenant is null || !tenant.Enabled) return invalid;
+            // two-step sign-in with a passkey or security key (WebAuthn) when the user has one; it replaces the authenticator code
+            var keys = await webauthn.CountAsync(user.TenantId, user.Id, ct);
+            var phishingResistant = (await settings.TenantAsync(user.TenantId, ct)).RequirePhishingResistantMfa;
+            if (keys > 0)
+            {
+                if (req.Assertion is not { ValueKind: System.Text.Json.JsonValueKind.Object } assertion)
+                    return Results.Json(new { error = "Use your passkey or security key.", webauthnRequired = true, code = "webauthn_required", options = await webauthn.LoginOptionsAsync(user, ct) }, statusCode: 401);
+                if (await webauthn.VerifyLoginAsync(user, assertion, ct) is { } why)
+                {
+                    await users.RegisterFailureAsync(user.Id, MaxFailedAttempts, LockFor);
+                    await audit.WriteAsync(user.TenantId, user.Id, user.Email, "login.webauthn_failed", "user", user.Id.ToString(), new { why }, http.Ip());
+                    return Results.Json(new { error = "The passkey or security key was not accepted. Try again.", webauthnRequired = true, code = "webauthn_required" }, statusCode: 401);
+                }
+                via = via == "ldap" ? "ldap" : "webauthn";
+            }
+            else if (phishingResistant && user.Role != Roles.SuperAdmin)
+            {
+                await audit.WriteAsync(user.TenantId, user.Id, user.Email, "login.refused_policy", "user", user.Id.ToString(), new { reason = "phishing-resistant MFA required" }, http.Ip());
+                return Results.Json(new { error = "Your company requires a passkey or security key. Ask an administrator to let you register one.", code = "passkey_required" }, statusCode: 401);
+            }
             // two-step sign-in: the password was right, now the authenticator code
-            if (user.TotpEnabled)
+            else if (user.TotpEnabled)
             {
                 if (string.IsNullOrWhiteSpace(req.Code))
                     return Results.Json(new { error = "Enter the 6-digit code from your authenticator app.", mfaRequired = true, code = "mfa_required" }, statusCode: 401);
@@ -66,7 +86,7 @@ public static class AuthAndAdminEndpoints
                 }
             }
             await users.RegisterSuccessAsync(user.Id);
-            await audit.WriteAsync(user.TenantId, user.Id, user.Email, via == "ldap" ? "login.ldap" : "login.success", "user", user.Id.ToString(), null, http.Ip());
+            await audit.WriteAsync(user.TenantId, user.Id, user.Email, via == "ldap" ? "login.ldap" : via == "webauthn" ? "login.webauthn" : "login.success", "user", user.Id.ToString(), null, http.Ip());
             var (token, expires) = tokens.Create(user, tenant);
             return Results.Ok(new { token, expiresAt = expires, user = ToMe(user, tenant) });
         }).AllowAnonymous().RequireRateLimiting("login");
@@ -179,7 +199,7 @@ public static class AuthAndAdminEndpoints
         {
             static string Cut(string? s, int n) => (s ?? "").Trim() is var t && t.Length > n ? t[..n] : (s ?? "").Trim();
             var tid = http.TenantId();
-            if (await users.GetAsync(tid, id) is null) return Results.NotFound();
+            if (await users.GetAsync(tid, id) is not { PartnerId: null }) return Results.NotFound();
             await profiles.SaveAsync(tid, id, Cut(req.FirstName, 80), Cut(req.LastName, 80), Cut(req.Phone, 40), Cut(req.Organization, 120), Cut(req.Description, 500));
             await audit.WriteAsync(tid, http.UserId(), http.Email(), "user.profile", "user", id.ToString(), new { }, http.Ip());
             return Results.Ok(new { saved = true });
@@ -193,6 +213,7 @@ public static class AuthAndAdminEndpoints
         {
             var tid = http.TenantId();
             var u = await users.GetAsync(tid, id);
+            if (u?.PartnerId is not null) u = null;   // partner portal users are managed on their partner, not here
             if (u is null) return Results.NotFound();
             if (u.Role == Roles.SuperAdmin && !http.IsSuper()) return Results.Json(new { error = "Only a platform admin can change a platform admin." }, statusCode: 403);
             await mfa.SetAsync(tid, id, null, false, ct);
@@ -223,6 +244,7 @@ public static class AuthAndAdminEndpoints
         {
             var tid = http.TenantId();
             var u = await users.GetAsync(tid, id);
+            if (u?.PartnerId is not null) u = null;   // partner portal users are managed on their partner, not here
             if (u is null) return Results.NotFound();
             if (!Roles.All.Contains(req.Role)) return Results.BadRequest(new { error = "Unknown role." });
             if ((u.Role == Roles.SuperAdmin || req.Role == Roles.SuperAdmin) && !http.IsSuper())
@@ -240,6 +262,7 @@ public static class AuthAndAdminEndpoints
         {
             var tid = http.TenantId();
             var u = await users.GetAsync(tid, id);
+            if (u?.PartnerId is not null) u = null;   // partner portal users are managed on their partner, not here
             if (u is null) return Results.NotFound();
             if (u.Role == Roles.SuperAdmin && !http.IsSuper()) return Results.Json(new { error = "Not allowed." }, statusCode: 403);
             if (PasswordHasher.Validate(req.Password ?? "") is { } pw) return Results.BadRequest(new { error = pw });
@@ -263,6 +286,6 @@ public static class AuthAndAdminEndpoints
         id = u.Id, email = u.Email, displayName = u.DisplayName, role = u.Role, enabled = u.Enabled,
         mustChangePassword = u.MustChangePassword, lastLoginAt = u.LastLoginAt, lockedUntil = u.LockedUntil, createdAt = u.CreatedAt,
         firstName = u.FirstName, lastName = u.LastName, phone = u.Phone, organization = u.Organization, description = u.Description,
-        mfaEnabled = u.TotpEnabled
+        mfaEnabled = u.TotpEnabled, partnerId = u.PartnerId
     };
 }

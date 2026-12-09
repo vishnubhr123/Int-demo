@@ -6,6 +6,7 @@ import { useAuth } from '../auth'
 import { dateCol, linkCol, numCol, tagCol, textCol } from '../components/grid/columns'
 import { LpGrid } from '../components/grid/LpGrid'
 import { Icon } from '../components/Icon'
+import { ImportFiles } from '../components/ImportFiles'
 import { Tabs } from '../components/Tabs'
 import { toast } from '../components/Toast'
 import { ErrorText, Field, Modal, PageHead, useAsync } from '../ui'
@@ -40,6 +41,7 @@ export function Channels() {
   const [tab, setTab] = useState('all')
   const [filters, setFilters] = useState(true)
   const [organize, setOrganize] = useState<Channel | null>(null)
+  const [importing, setImporting] = useState<File[] | null>(null)
 
   async function act(id: string, what: 'deploy' | 'undeploy') {
     try { await api(`/api/channels/${id}/${what}`, { method: 'POST' }); toast.success(what === 'deploy' ? 'Channel started.' : 'Channel stopped.') } catch (e) { toast.error((e as Error).message, 'Could not change the channel') }
@@ -67,15 +69,7 @@ export function Channels() {
       <PageHead title="Channels">
         {can('Admin') && <button onClick={async () => { if (!confirm('Restart every running channel?')) return; try { const r = await api<{ restarted: number }>('/api/channels/redeploy-all', { body: {} }); toast.success(`${r.restarted} channel(s) restarted.`) } catch (e) { toast.error((e as Error).message) } }}><Icon name="refresh" size={16} /> Redeploy all</button>}
         {can('Editor') && <label className="btn" data-testid="import-channel"><Icon name="import" size={16} /> Import channel
-          <input type="file" accept=".json,application/json" hidden onChange={async e => {
-            const f = e.target.files?.[0]; e.target.value = ''
-            if (!f) return
-            try {
-              const r = await api<{ id: string; name: string; passwordsToEnter: number }>('/api/channels/import', { body: JSON.parse(await f.text()) })
-              toast.success(`Imported as "${r.name}" (stopped).${r.passwordsToEnter ? ` Enter ${r.passwordsToEnter} password(s) or key(s) again; they are not exported.` : ''}`)
-              nav(`/channels/${r.id}`)
-            } catch (x) { toast.error(x instanceof SyntaxError ? 'This is not a channel file.' : (x as Error).message) }
-          }} /></label>}
+          <input type="file" multiple hidden data-testid="import-channel-files" onChange={e => { const fs = [...(e.target.files ?? [])]; e.target.value = ''; if (fs.length) setImporting(fs) }} /></label>}
         {can('Editor') && <Link className="btn primary" to="/channels/new"><Icon name="plus" size={16} /> New channel</Link>}
       </PageHead>
       <ErrorText error={error} />
@@ -92,6 +86,7 @@ export function Channels() {
           { label: 'Group and tags', icon: 'filter', hidden: !can('Editor'), onClick: x => setOrganize(x) },
         ]}
         empty={{ title: 'No channels here yet', text: 'A channel receives data, changes it and delivers it.' }} />
+      {importing && <ImportFiles files={importing} onClose={() => { setImporting(null); reload() }} onDone={() => reload()} />}
       {organize && <Organize ch={organize} groups={[...new Set(all.map(c => c.group).filter((g): g is string => !!g))]} onClose={() => setOrganize(null)} onDone={() => { setOrganize(null); toast.success('Saved.'); reload() }} />}
     </>
   )

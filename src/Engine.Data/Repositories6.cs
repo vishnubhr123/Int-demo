@@ -126,7 +126,9 @@ public sealed class ConfigRepo(Db db)
     public async Task<List<ConfigValue>> ListAsync(Guid tenantId, CancellationToken ct = default)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);
-        return (await c.QueryAsync<ConfigValue>("select key, value, secret, description, updated_by, updated_at from config_values order by key")).ToList();
+        var list = (await c.QueryAsync<ConfigValue>("select key, value, secret, description, updated_by, updated_at from config_values order by key")).ToList();
+        foreach (var v in list) v.Value = Engine.Core.SecretBox.Open(v.Value);
+        return list;
     }
 
     /// <summary>All values for one tenant, cached for 5 seconds so a change reaches running scripts quickly.</summary>
@@ -145,7 +147,7 @@ public sealed class ConfigRepo(Db db)
             """
             insert into config_values(tenant_id, key, value, secret, description, updated_by) values (@tenantId, @Key, @Value, @Secret, @Description, @by)
             on conflict (tenant_id, key) do update set value = excluded.value, secret = excluded.secret, description = excluded.description, updated_by = excluded.updated_by, updated_at = now()
-            """, new { tenantId, v.Key, v.Value, v.Secret, v.Description, by });
+            """, new { tenantId, v.Key, Value = v.Secret ? Engine.Core.SecretBox.Seal(v.Value) : v.Value, v.Secret, v.Description, by });
         _cache.TryRemove(tenantId, out _);
     }
 
@@ -245,7 +247,8 @@ public sealed class ChannelOpsRepo(Db db)
     public async Task<int> RemoveMessagesAsync(Guid tenantId, Guid id, CancellationToken ct = default)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);
-        return await c.ExecuteAsync("delete from messages where channel_id=@id", new { id }, commandTimeout: 300);
+        // messages under a legal hold stay
+        return await c.ExecuteAsync($"delete from messages m where m.channel_id=@id and not {LegalHoldRepo.HeldSql("m")}", new { id }, commandTimeout: 300);
     }
 
     /// <summary>Per channel and status: since the channel's last statistics reset ("current") or everything still stored ("lifetime").</summary>
@@ -279,6 +282,10 @@ public sealed class ServerSettings
     public string SmtpPassword { get; set; } = "";
     public string SmtpFrom { get; set; } = "";
     public int SmtpTimeoutSeconds { get; set; } = 20;
+    /// <summary>Name used in error e-mails (${serverName}), for example "NexBridge Prod". Empty = the environment name, or "NexBridge".</summary>
+    public string ServerName { get; set; } = "";
+    /// <summary>Address of this console, for links in e-mails, for example https://nexbridge.example.com. Empty = no links.</summary>
+    public string ConsoleUrl { get; set; } = "";
 }
 
 public sealed class TenantSettings
@@ -288,6 +295,12 @@ public sealed class TenantSettings
     public Engine.Core.ScriptConfig? GlobalUndeploy { get; set; }
     public Engine.Core.ScriptConfig? GlobalPreprocessor { get; set; }
     public Engine.Core.ScriptConfig? GlobalPostprocessor { get; set; }
+    /// <summary>Users without the View PHI permission see healthcare content masked. Off by default.</summary>
+    public bool MaskPhi { get; set; }
+    /// <summary>Only passkeys and security keys (WebAuthn) count as the second sign-in step; authenticator-app codes are refused.</summary>
+    public bool RequirePhishingResistantMfa { get; set; }
+    /// <summary>Users may sign in with a passkey alone (no password).</summary>
+    public bool AllowPasswordless { get; set; }
 }
 
 public sealed class SettingsRepo(Db db)
@@ -302,20 +315,27 @@ public sealed class SettingsRepo(Db db)
         await using var c = await db.OpenSystemAsync(ct);
         var json = await c.ExecuteScalarAsync<string?>("select settings::text from server_settings where id = 1");
         var s = json is null ? new ServerSettings() : System.Text.Json.JsonSerializer.Deserialize<ServerSettings>(json, J) ?? new ServerSettings();
+        s.SmtpPassword = Engine.Core.SecretBox.Open(s.SmtpPassword);
         _server = (DateTime.UtcNow, s);
         return s;
+    }
+    private static ServerSettings Sealed(ServerSettings s)
+    {
+        var copy = System.Text.Json.JsonSerializer.Deserialize<ServerSettings>(System.Text.Json.JsonSerializer.Serialize(s, J), J)!;
+        copy.SmtpPassword = Engine.Core.SecretBox.Seal(copy.SmtpPassword);
+        return copy;
     }
     public async Task SaveServerAsync(ServerSettings s, CancellationToken ct = default)
     {
         await using var c = await db.OpenSystemAsync(ct);
         await c.ExecuteAsync("insert into server_settings(id, settings) values (1, @j::jsonb) on conflict (id) do update set settings = excluded.settings, updated_at = now()",
-            new { j = System.Text.Json.JsonSerializer.Serialize(s, J) });
+            new { j = System.Text.Json.JsonSerializer.Serialize(Sealed(s), J) });
         _server = null;
     }
     public async Task<TenantSettings> TenantAsync(Guid tenantId, CancellationToken ct = default)
     {
         if (_tenant.TryGetValue(tenantId, out var hit) && DateTime.UtcNow - hit.At < TimeSpan.FromSeconds(5)) return hit.S;
-        await using var c = await db.OpenSystemAsync(ct);
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
         var json = await c.ExecuteScalarAsync<string?>("select settings::text from tenant_settings where tenant_id = @tenantId", new { tenantId });
         var s = json is null ? new TenantSettings() : System.Text.Json.JsonSerializer.Deserialize<TenantSettings>(json, J) ?? new TenantSettings();
         _tenant[tenantId] = (DateTime.UtcNow, s);
@@ -323,7 +343,7 @@ public sealed class SettingsRepo(Db db)
     }
     public async Task SaveTenantAsync(Guid tenantId, TenantSettings s, CancellationToken ct = default)
     {
-        await using var c = await db.OpenSystemAsync(ct);
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
         await c.ExecuteAsync("insert into tenant_settings(tenant_id, settings) values (@tenantId, @j::jsonb) on conflict (tenant_id) do update set settings = excluded.settings, updated_at = now()",
             new { tenantId, j = System.Text.Json.JsonSerializer.Serialize(s, J) });
         _tenant.TryRemove(tenantId, out _);

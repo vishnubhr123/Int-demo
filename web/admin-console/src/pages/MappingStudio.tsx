@@ -455,6 +455,7 @@ function ReviewTab(p: {
 }) {
   const explain = useAsync(() => api<{ lines: string[]; summary: string }>('/api/mappings/explain', { body: { name: 'x', definition: stripSamples(p.def) } }), [JSON.stringify(stripSamples(p.def))])
   const versions = useAsync(() => (p.id ? api<Version[]>(`/api/mappings/${p.id}/versions`) : Promise.resolve([])), [p.id, p.meta?.revision])
+  const [cmp, setCmp] = useState<{ from: number; to: number } | null>(null)
   return (
     <div className="stack">
       <div className="card stack">
@@ -481,10 +482,70 @@ function ReviewTab(p: {
           <table><thead><tr><th>Version</th><th>Who</th><th>When</th><th>Note</th><th></th></tr></thead>
             <tbody>{versions.data?.map(v => (
               <tr key={v.revision}><td>v{v.revision}{p.meta?.publishedRevision === v.revision && <> <Badge status="DEPLOYED" /></>}</td><td>{v.changedBy}</td><td className="small">{fmt(v.changedAt)}</td><td className="small">{v.note}</td>
-                <td className="actions">{p.canEdit && <button onClick={() => p.onRestore(v.definition)}>Load this version</button>}</td></tr>
+                <td className="actions">
+                  {versions.data!.some(o => o.revision < v.revision) && <button onClick={() => setCmp({ from: Math.max(...versions.data!.filter(o => o.revision < v.revision).map(o => o.revision)), to: v.revision })}>Compare with previous</button>}
+                  {p.canEdit && <button onClick={() => p.onRestore(v.definition)}>Load this version</button>}</td></tr>
             ))}</tbody></table>
         </div>
       )}
+      {p.id && cmp && <VersionDiff id={p.id} from={cmp.from} to={cmp.to} revisions={versions.data?.map(v => v.revision) ?? []} onChange={setCmp} />}
+    </div>
+  )
+}
+
+type MappingDiff = {
+  from: number; to: number; changedLines: number
+  rules: { path: string; kind: 'added' | 'removed' | 'changed'; before: unknown; after: unknown }[]
+  lines: { kind: string; text: string }[]
+  tests: { name: string; from: boolean | null; to: boolean; error?: string | null }[]
+}
+
+function ruleText(r: unknown) {
+  if (!r) return ''
+  const x = r as { sources?: string[]; constant?: string | null; steps?: string[]; when?: string | null; default?: string | null }
+  const parts = [x.constant != null ? `constant "${x.constant}"` : `from ${(x.sources ?? []).join(', ') || '(nothing)'}`]
+  if (x.steps?.length) parts.push(`then ${x.steps.join(' → ')}`)
+  if (x.when) parts.push(`when ${x.when}`)
+  if (x.default != null) parts.push(`default "${x.default}"`)
+  return parts.join('; ')
+}
+
+function VersionDiff(p: { id: string; from: number; to: number; revisions: number[]; onChange: (c: { from: number; to: number } | null) => void }) {
+  const d = useAsync(() => api<MappingDiff>(`/api/mappings/${p.id}/diff?from=${p.from}&to=${p.to}`), [p.id, p.from, p.to])
+  const [raw, setRaw] = useState(false)
+  const sel = (k: 'from' | 'to') => (
+    <select aria-label={k === 'from' ? 'Compare from version' : 'Compare to version'} value={p[k]} onChange={e => p.onChange({ from: p.from, to: p.to, [k]: Number(e.target.value) })}>
+      {p.revisions.map(r => <option key={r} value={r}>v{r}</option>)}
+    </select>
+  )
+  return (
+    <div className="card stack" data-testid="mapping-diff">
+      <div className="row"><strong>Compare versions</strong> {sel('from')} → {sel('to')}
+        <label className="row small"><input type="checkbox" checked={raw} onChange={e => setRaw(e.target.checked)} /> Show full definition diff</label>
+        <button onClick={() => p.onChange(null)}>Close</button></div>
+      <ErrorText error={d.error} />
+      {d.data && (<>
+        {d.data.rules.length === 0 ? <p className="muted">No rule changes between v{d.data.from} and v{d.data.to}.</p> : (
+          <table><thead><tr><th>Change</th><th>Target</th><th>Before</th><th>After</th></tr></thead>
+            <tbody>{d.data.rules.map(r => (
+              <tr key={r.kind + r.path}><td><Badge status={r.kind === 'added' ? 'DEPLOYED' : r.kind === 'removed' ? 'ERROR' : 'PENDING'} /> {r.kind}</td>
+                <td className="mono small">{r.path}</td><td className="small">{ruleText(r.before)}</td><td className="small">{ruleText(r.after)}</td></tr>
+            ))}</tbody></table>
+        )}
+        {d.data.tests.length > 0 && (
+          <table><thead><tr><th>Saved test</th><th>v{d.data.from}</th><th>v{d.data.to}</th></tr></thead>
+            <tbody>{d.data.tests.map(t => (
+              <tr key={t.name}><td>{t.name}</td><td>{t.from == null ? '–' : t.from ? 'pass' : 'fail'}</td>
+                <td>{t.to ? 'pass' : <span className="diff-fail">fail{t.error ? `: ${t.error}` : ''}</span>}</td></tr>
+            ))}</tbody></table>
+        )}
+        {raw && (
+          <pre className="diff small">{d.data.lines.map((l, i) => (
+            <div key={i} className={l.kind === '+' ? 'diff-add' : l.kind === '-' ? 'diff-del' : ''}>{l.kind} {l.text}</div>
+          ))}</pre>
+        )}
+        <div className="small muted">{d.data.changedLines} changed line(s) in the definition (samples are left out).</div>
+      </>)}
     </div>
   )
 }

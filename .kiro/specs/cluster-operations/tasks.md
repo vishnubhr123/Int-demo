@@ -1,10 +1,45 @@
 # Tasks: Cluster operations
+Each task is one small commit with its own tests. A task is done only when its tests and the full regression pass: `dotnet test NexBridge.slnx`, `web/e2e/run.mjs`, `web/e2e/browser.mjs`, `web/e2e/layout.mjs` and the 375-channel Mirth dry run (375/375). SKIP LOCKED delivery, source leases and tenant isolation must not change behaviour for a single server.
 
-- [ ] 1. Node registry with heartbeat; internal port; HMAC server-to-server auth. _Req 1.2_
-- [ ] 2. Run now forwarding to the lease holder (channel and schedule). _Req 1.1, 1.3_
-- [ ] 3. Graceful drain on SIGTERM; fast takeover of released leases; three-server rolling restart test. _Req 2.1 – 2.3_
-- [ ] 4. Tenant quotas (intake, deliveries, storage) and fair-share claiming; load test. _Req 3.1 – 3.3_
-- [ ] 5. OpenTelemetry metrics and traces; `/metrics`; cardinality test. _Req 4.1 – 4.3_
-- [ ] 6. Grafana dashboards and Prometheus alert rules. _Req 4.4_
-- [ ] 7. DR guide and restore check command. _Req 5.1, 5.2_
-- [ ] 8. Docs and full regression. _Req 6.1_
+- [x] 1. Node registry, internal port and server-to-server authentication
+  - `nodes` table (name, internal URL, started_at, heartbeat_at, draining); `NodeRegistry` hosted service heartbeats every 5 s and removes nodes silent for 60 s.
+  - `Cluster:InternalPort` (0 = off, the default for one server; 8081 in the Kubernetes manifest) adds a second listener next to `--urls`; `Cluster:InternalUrl` is what other servers call (default `http://<machine>:<port>`).
+  - `Cluster:Secret` (at least 32 characters, required when the internal port is on). Requests to `/internal/*` carry `X-NB-Node`, `X-NB-Time` and `X-NB-Signature` = HMAC-SHA256 of method, path, time and body hash; refused when older than 60 s, signed wrongly, or not received on the internal port. User tokens are never accepted there.
+  - Cluster page data: `GET /api/cluster/nodes` (Super admin) with heartbeat, draining and the sources each node reads.
+  - Tests: HMAC accepted / refused (wrong secret, old time, changed body, main port); heartbeat row; node list.
+  - _Requirements: 1.2_
+- [x] 2. Run now forwarded to the lease holder
+  - Channel Run now and schedule Run now: when this server does not read the source, look up the lease holder's internal URL and call `/internal/channels/{id}/trigger` or `/internal/schedules/{id}/run-now`; return its answer.
+  - 5 s timeout: "Server <name> (the one that reads this channel) did not answer within 5 seconds."; no lease holder: the existing "not running" answer.
+  - Tests: forwarding with a stub holder; timeout message names the server; local path unchanged.
+  - _Requirements: 1.1, 1.3_
+- [x] 3. Graceful drain and fast takeover
+  - On SIGTERM (or `POST /internal/drain`): mark the node draining, `/ready` answers 503 (`/health` stays the liveness check), the dispatcher stops claiming, sources stop and their leases are released, in-flight deliveries finish within `Engine:DrainSeconds` (default 30), then the host stops. `HostOptions.ShutdownTimeout` covers the drain.
+  - Lease check every 2 s for leases nobody holds (released or expired), renewal stays every 10 s, so a released source is read again within about 2 s.
+  - `web/e2e/rolling.mjs`: three servers, files dropped continuously, each server drained and restarted in turn; every file delivered exactly once.
+  - Tests: drain releases leases and stops claiming; a released lease is taken by another engine within 10 s; rolling-restart run recorded in SCALING.md.
+  - _Requirements: 2.1 – 2.3_
+- [x] 4. Tenant quotas and fair share
+  - `tenant_quotas` (messages received per minute, deliveries per minute, stored bytes; empty = no limit); `GET/PUT /api/tenants/{id}/quota` for platform admins, with audit; Tenants page fields.
+  - Token buckets per tenant per server, refreshed from the table every 30 s. Over the intake limit: HTTP, SOAP, FHIR and AS2 sources answer 429 with Retry-After; polling sources wait for the next token (slowed, nothing refused). Over the storage limit: intake refused with a clear reason. Each limit hit is recorded once per minute per tenant (audit "quota.exceeded").
+  - Dispatcher claims fairly: first each tenant with due work gets up to its share of the batch, then any rest of the batch goes to whoever still has work; tenants over their delivery limit are skipped until tokens return. Still `FOR UPDATE SKIP LOCKED`.
+  - Tests: buckets; 429 on HTTP intake; a backlog of 5,000 for tenant A does not keep tenant B's 20 deliveries out of the first batch; one tenant alone still fills the batch.
+  - _Requirements: 3.1 – 3.3_
+- [x] 5. Metrics and traces
+  - OpenTelemetry .NET SDK: `Meter("NexBridge")` counters for messages received, filtered, errored and sent per tenant and channel; delivery duration histogram; queue depth and oldest waiting age per tenant; sources read by this node; schedule runs by result; alerts fired by kind; ASP.NET Core and .NET runtime metrics.
+  - `/metrics` (Prometheus text) on the internal port; with no internal port, only for platform admins.
+  - `ActivitySource("NexBridge")` spans for intake, scripts and mapping, and delivery, tagged with the message id; OTLP export when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+  - Tests: scrape shows the metric names; labels are tenant, channel, destination, node, kind and result only, with no message ids or file names; series count stays bounded after many messages.
+  - _Requirements: 4.1 – 4.3_
+- [x] 6. Dashboards and alert rules
+  - `infra/grafana/` dashboards (JSON): overview, per tenant, per channel, cluster health; `infra/prometheus/alerts.yml`: errors rising, queue too old, no node reads a source, node not ready, delivery latency high.
+  - Tests: files are valid JSON / YAML and every metric they use exists on `/metrics`.
+  - _Requirements: 4.4_
+- [x] 7. Disaster recovery
+  - `docs/DR.md`: what is backed up (PostgreSQL, blob store, configuration and secrets), Aurora point-in-time restore steps, restore order, RPO/RTO targets, restore test procedure.
+  - `Engine.Worker restore-check`: checks the migration level, row-level security enabled with policies on every tenant table, clears leases and nodes left from before the restore, resets deliveries stuck in SENDING, and lists channel states; exit code 0 only when all checks pass.
+  - Tests: restore check passes on a migrated database and fails when RLS is switched off on one table.
+  - _Requirements: 5.1, 5.2_
+- [x] 8. Documentation and full regression
+  - SCALING.md (cluster settings, drain, quotas, metrics), STATUS.md, MIRTH_PARITY.md, the comparison table and the guide PDF; mark anything not run on real Kubernetes "not tested".
+  - _Requirements: 6.1_

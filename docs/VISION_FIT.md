@@ -1,14 +1,6 @@
 # NexBridge against "Integration Platform: vision and first steps"
 
-This compares the leadership deck (VP Engineering, Platform) with what NexBridge does today. "Built" means implemented and covered by automated tests.
-
 ## Read this first: the engine decision
-
-The deck records decisions that NexBridge does not match:
-
-- **Oct 18:** Mirth is the integration engine. No second transformation engine.
-- **Nov 20:** Mirth is the configurable integration layer, and the canonical document is PP-standard cXML.
-- **Dec 1:** Mirth receives, converts and checks. Tracking and delivery move to the LP control plane.
 
 NexBridge is a second engine. The work below follows the deck's design, so it can also serve as:
 

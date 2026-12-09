@@ -34,6 +34,10 @@ public sealed class SsoOptions
 /// <summary>OpenID Connect sign-in with authorization code flow and PKCE. State is kept in memory for 10 minutes (single node; use sticky sessions or a shared store when scaling out).</summary>
 public sealed class SsoService(SsoOptions o, UserRepo users, TenantRepo tenants, AuditRepo audit, TokenService tokens, SsoStateRepo pendingRepo, ILogger<SsoService> log)
 {
+    /// <summary>The role for a set of identity-provider groups (the first group with a mapped role; never platform administrator). Used by OIDC sign-in and SCIM.</summary>
+    public static string? RoleFromGroups(SsoOptions o, IEnumerable<string> groups) =>
+        groups.Select(g => o.GroupRoles.TryGetValue(g, out var r) ? r : null).FirstOrDefault(r => r is not null && Roles.All.Contains(r) && r != Roles.SuperAdmin);
+    public static string DefaultRoleOf(SsoOptions o) => Roles.All.Contains(o.DefaultRole) && o.DefaultRole != Roles.SuperAdmin ? o.DefaultRole : Roles.Viewer;
     private ConfigurationManager<OpenIdConnectConfiguration>? _config;
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
 
@@ -102,7 +106,7 @@ public sealed class SsoService(SsoOptions o, UserRepo users, TenantRepo tenants,
             if (string.IsNullOrWhiteSpace(email) || !email.Contains('@')) return new(null, "The identity provider did not share an e-mail address.");
             if (Claim("email_verified") is "false") return new(null, "The e-mail address is not verified at the identity provider.");
             var groups = jwt.Claims.Where(c => c.Type is "groups" or "roles").Select(c => c.Value).ToList();
-            var mappedRole = groups.Select(g => o.GroupRoles.TryGetValue(g, out var r) ? r : null).FirstOrDefault(r => r is not null && Roles.All.Contains(r) && r != Roles.SuperAdmin);
+            var mappedRole = RoleFromGroups(o, groups);
 
             var user = await users.FindByEmailAsync(email, ct);
             if (user is null)
@@ -112,7 +116,7 @@ public sealed class SsoService(SsoOptions o, UserRepo users, TenantRepo tenants,
                     return new(null, $"{email} has no account here. Ask an administrator to add you.");
                 var tenant = await tenants.GetBySlugAsync(o.TenantSlug, ct);
                 if (tenant is null) return new(null, "SSO is not fully set up: the company for new users does not exist.");
-                var role = mappedRole ?? (Roles.All.Contains(o.DefaultRole) && o.DefaultRole != Roles.SuperAdmin ? o.DefaultRole : Roles.Viewer);
+                var role = mappedRole ?? DefaultRoleOf(o);
                 user = await users.CreateAsync(tenant.Id, email, Claim("name") ?? email, PasswordHasher.Hash(Convert.ToBase64String(RandomNumberGenerator.GetBytes(33)) + "Aa1!"), role, false, ct);
                 await audit.WriteAsync(tenant.Id, user.Id, email, "user.sso_provisioned", "user", user.Id.ToString(), new { role }, ip, ct);
             }

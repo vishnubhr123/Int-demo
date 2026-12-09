@@ -222,13 +222,13 @@ public static class IgValidator
                     }
                 case RuleTarget.Segment:
                     {
-                        var segs = f.Segments.Where(x => SameSlot(x.Node.Item, r.TargetNode!.Item)).ToList();
+                        var segs = f.Segments.Where(x => Targets(x, r)).ToList();
                         if (r.Rule.Usage == "R" && segs.Count == 0) Add(Mk(IssueLevel.Segment, 3, "I6", r.TargetNode!.Item.Seg!, f.Segments.LastOrDefault().Seg?.Position ?? f.StartPosition, 0, $"Segment {r.TargetNode.Item.Seg} is required: {why}"), f);
                         if (r.Rule.Usage == "N") foreach (var x in segs) Add(Mk(IssueLevel.Segment, 2, "I9", x.Seg.Id, x.Seg.Position, 0, $"Segment {x.Seg.Id} must not be sent: {why}"), f);
                         break;
                     }
                 case RuleTarget.Element:
-                    foreach (var x in f.Segments.Where(x => SameSlot(x.Node.Item, r.TargetNode!.Item)))
+                    foreach (var x in f.Segments.Where(x => Targets(x, r)))
                     {
                         var v = Value(x.Seg, r.ElementPos, r.ElementSub, _sub);
                         if (r.Rule.Usage == "R" && v.Length == 0) Add(Mk(IssueLevel.Element, 1, "I13", x.Seg.Id, x.Seg.Position, r.ElementPos, $"{x.Seg.Id}{r.ElementPos:00} is required: {why}"), f);
@@ -238,6 +238,8 @@ public static class IgValidator
             }
         }
 
+        private static bool Targets((X12Segment Seg, Node Node) x, CompiledRule r)
+            => r.Qualifier is { } q ? x.Seg.Id == r.TargetNode!.Item.Seg && x.Seg.E(1).Trim() == q : SameSlot(x.Node.Item, r.TargetNode!.Item);
         private static X12Issue Bad(X12Issue i, string v) { i.BadValue = v.Length > 99 ? v[..99] : v; return i; }
 
         /// <summary>The same slot of a loop that is used in two places (the claim loop under the subscriber or the patient).</summary>
@@ -312,7 +314,8 @@ public static class IgValidator
                 X12Issue Mk(int code, string impl, string msg) => new()
                 {
                     Level = IssueLevel.Element, Code = code, ImplementationCode = impl, SegmentId = s.Id, SegmentPosition = s.Position, ElementPosition = e.Pos,
-                    ComponentPosition = e.Sub, ElementRef = e.Ref, BadValue = v.Length > 99 ? v[..99] : v, Message = $"{label}: {msg}"
+                    ComponentPosition = e.Sub, ElementRef = e.Ref, BadValue = v.Length > 99 ? v[..99] : v, RuleId = e.RuleId,
+                    Message = $"{label}: {msg}" + (e.Text is { Length: > 0 } why ? " " + why : "")
                 };
                 if (v.Length == 0)
                 {
@@ -440,8 +443,10 @@ public static class IgValidator
 
 public enum RuleTarget { Loop, Segment, Element }
 
-public sealed class CompiledRule(PackRule rule, string loop, RuleTarget kind, string target, Node? node, int pos, int sub)
+public sealed class CompiledRule(PackRule rule, string loop, RuleTarget kind, string target, Node? node, int pos, int sub, string? qualifier = null)
 {
+    /// <summary>From a path like 2300/REF*G1: the rule is about the segments whose first element is this value, whatever slot they fill.</summary>
+    public string? Qualifier { get; } = qualifier;
     public PackRule Rule { get; } = rule;
     /// <summary>The loop whose iteration the rule is checked in (the target's parent for a loop target).</summary>
     public string Loop { get; } = loop;
@@ -501,7 +506,7 @@ public sealed class CompiledGuide
         foreach (var r in rules) AddRule(r, index);
     }
 
-    public string SourceOf(string? ruleId) => ruleId is not null && _overlayRules.Contains(ruleId) ? "overlay" : "pack";
+    public string SourceOf(string? ruleId) => ruleId is not null && (_overlayRules.Contains(ruleId) || ruleId.StartsWith(GuideOverlays.ElementRulePrefix, StringComparison.Ordinal)) ? "overlay" : "pack";
 
     private void Build(Node parent, List<PackItem> items, string prefix, Dictionary<string, Node> index)
     {
@@ -526,20 +531,25 @@ public sealed class CompiledGuide
     private void AddRule(PackRule r, Dictionary<string, Node> index)
     {
         var path = r.Path;
+        // a qualifier on the segment (REF*G1) picks segments by their first element
+        string? qualifier = null;
+        var qm = Regex.Match(path, @"^(?<head>(?:.+/)?[A-Z][A-Z0-9]{1,2})\*(?<q>[A-Z0-9]{1,3})(?<tail>/\d{2}(-\d{1,2})?)?$");
+        if (qm.Success) { qualifier = qm.Groups["q"].Value; path = qm.Groups["head"].Value + qm.Groups["tail"].Value; }
         // the loop whose iteration holds the target: the last loop id before the final part of the path
         static string LastLoop(string p) => p.Contains('/') ? p[..p.LastIndexOf('/')].Split('/')[^1] : RootKey;
         if (index.TryGetValue(path, out var n))
         {
             var kind = n.IsLoop ? RuleTarget.Loop : RuleTarget.Segment;
             var loop = LastLoop(path);
-            Add(loop, new CompiledRule(r, loop, kind, n.Key, n, 0, 0));
+            if (qualifier is not null && kind == RuleTarget.Loop) throw new ArgumentException($"Rule {r.Id}: a qualifier (*{qualifier}) only fits a segment.");
+            Add(loop, new CompiledRule(r, loop, kind, n.Key, n, 0, 0, qualifier));
             return;
         }
         var m = Regex.Match(path, @"^(?<seg>.+)/(?<pos>\d{2})(-(?<sub>\d{1,2}))?$");
         if (m.Success && index.TryGetValue(m.Groups["seg"].Value, out var sn) && !sn.IsLoop)
         {
             var loop = LastLoop(m.Groups["seg"].Value);
-            Add(loop, new CompiledRule(r, loop, RuleTarget.Element, sn.Key, sn, int.Parse(m.Groups["pos"].Value, CultureInfo.InvariantCulture), m.Groups["sub"].Success ? int.Parse(m.Groups["sub"].Value, CultureInfo.InvariantCulture) : 0));
+            Add(loop, new CompiledRule(r, loop, RuleTarget.Element, sn.Key, sn, int.Parse(m.Groups["pos"].Value, CultureInfo.InvariantCulture), m.Groups["sub"].Success ? int.Parse(m.Groups["sub"].Value, CultureInfo.InvariantCulture) : 0, qualifier));
             return;
         }
         throw new ArgumentException($"Rule {r.Id}: '{path}' is not a loop, segment or element of {Pack.Id}.");

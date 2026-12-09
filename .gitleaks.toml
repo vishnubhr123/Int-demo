@@ -1,0 +1,17 @@
+# gitleaks: the default rules, minus test fixtures and documented development defaults.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "test-only values and development defaults"
+paths = [
+  '''tests/.*''',
+  '''web/e2e/.*''',
+  '''infra/local/.*''',
+  '''docs/.*\.pdf''',
+]
+regexes = [
+  '''nexbridge_dev''',
+  '''app_dev_pw_ChangeMe1''',
+  '''dev-only-signing-key[^"']*''',
+]

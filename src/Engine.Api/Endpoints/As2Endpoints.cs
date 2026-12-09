@@ -18,6 +18,7 @@ public static class As2Endpoints
         {
             var rt = engine.Get(channelId);
             if (rt?.Source is not HttpSource src || !rt.Config.Source.Type.Equals("as2", StringComparison.OrdinalIgnoreCase)) return Results.NotFound();
+            if (await ClientCertGate.ProblemAsync(req.HttpContext, src, channelId) is { } mtls) return Results.Json(new { error = "Client certificate refused: " + mtls }, statusCode: 403);
             var cfg = rt.Config.Source;
             if (req.ContentLength > opts.MaxMessageBytes) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
             if (req.HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit) limit.MaxRequestBodySize = opts.MaxMessageBytes;
@@ -126,6 +127,27 @@ public static class As2Endpoints
             var rows = (await repo.ListAsync(http.TenantId(), state ?? "all", h, limit ?? 300, ct)).Where(r => denied.CanView(r.ChannelId)).ToList();
             var counts = await repo.CountsAsync(http.TenantId(), h, ct);
             return Results.Ok(new { hours = h, counts, items = rows });
+        }).RequireAuthorization(Policies.Viewer);
+        // TA1: interchanges sent with ISA14 = 1 and the partner's interchange acknowledgment
+        app.MapGet("/api/x12/interchanges", async (string? state, int? hours, int? limit, HttpContext http, X12InterchangeRepo repo, ChannelAccessRepo access, CancellationToken ct) =>
+        {
+            var h = Math.Clamp(hours ?? 24, 1, 24 * 60);
+            var denied = await access.DeniedAsync(http);
+            var all = (await repo.ListAsync(http.TenantId(), "all", h, 1000, ct)).Where(r => denied.CanView(r.ChannelId)).ToList();
+            var rows = (state ?? "all") switch
+            {
+                "waiting" => all.Where(r => r.Ta1Status is null),
+                "overdue" => all.Where(r => r.Ta1Status is null && r.SentAt < DateTime.UtcNow.AddHours(-h)),
+                "accepted" => all.Where(r => r.Ta1Status is "A" or "E"),
+                "rejected" => all.Where(r => r.Ta1Status == "R"),
+                _ => all
+            };
+            var counts = new Dictionary<string, int>
+            {
+                ["waiting"] = all.Count(r => r.Ta1Status is null), ["overdue"] = all.Count(r => r.Ta1Status is null && r.SentAt < DateTime.UtcNow.AddHours(-h)),
+                ["accepted"] = all.Count(r => r.Ta1Status is "A" or "E"), ["rejected"] = all.Count(r => r.Ta1Status == "R")
+            };
+            return Results.Ok(new { hours = h, counts, items = rows.Take(Math.Clamp(limit ?? 300, 1, 1000)) });
         }).RequireAuthorization(Policies.Viewer);
     }
 

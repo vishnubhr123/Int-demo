@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import type { ColDef } from 'ag-grid-community'
 import { api } from '../api'
 import { useAuth } from '../auth'
@@ -137,6 +137,7 @@ export function Tenants() {
   const { data, error, reload, loading } = useAsync(() => api<Tenant[]>('/api/tenants'), [])
   const [creating, setCreating] = useState(false)
   const [filters, setFilters] = useState(true)
+  const [limits, setLimits] = useState<Tenant | null>(null)
 
   async function toggle(t: Tenant) {
     try { await api(`/api/tenants/${t.id}/enabled`, { method: 'PUT', body: { enabled: !t.enabled } }); toast.success(t.enabled ? 'Tenant disabled.' : 'Tenant enabled.'); reload() } catch (e) { toast.error((e as Error).message) }
@@ -156,10 +157,42 @@ export function Tenants() {
         rowActions={t => [
           { label: tenantOverride === t.id ? 'Stop working in this tenant' : 'Work in this tenant', icon: 'tenants', onClick: x => setTenantOverride(tenantOverride === x.id ? null : x.id) },
           { label: t.enabled ? 'Disable' : 'Enable', icon: 'stop', hidden: t.slug === 'system', onClick: toggle },
+          { label: 'Limits', icon: 'gear', onClick: x => setLimits(x) },
         ]}
         empty={{ title: 'No tenants' }} />
       {creating && <CreateTenant onClose={() => setCreating(false)} onDone={() => { setCreating(false); toast.success('Tenant created.'); reload() }} />}
+      {limits && <TenantLimits tenant={limits} onClose={() => setLimits(null)} />}
     </>
+  )
+}
+
+interface Quota { intakePerMinute?: number | null; deliveriesPerMinute?: number | null; storedBytes?: number | null }
+/** Per-tenant limits: messages received and deliveries per minute, and stored data. Empty = no limit. */
+function TenantLimits({ tenant, onClose }: { tenant: Tenant; onClose: () => void }) {
+  const q = useAsync(() => api<Quota>(`/api/tenants/${tenant.id}/quota`), [tenant.id])
+  const [f, setF] = useState<{ intake: string; deliveries: string; gb: string } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => { if (q.data && !f) setF({ intake: q.data.intakePerMinute?.toString() ?? '', deliveries: q.data.deliveriesPerMinute?.toString() ?? '', gb: q.data.storedBytes ? String(q.data.storedBytes / 1e9) : '' }) }, [q.data, f])
+  async function save(e: FormEvent) {
+    e.preventDefault(); setError(null)
+    if (!f) return
+    const n = (v: string) => (v.trim() === '' ? null : Number(v))
+    try {
+      await api(`/api/tenants/${tenant.id}/quota`, { method: 'PUT', body: { intakePerMinute: n(f.intake), deliveriesPerMinute: n(f.deliveries), storedBytes: f.gb.trim() === '' ? null : Math.round(Number(f.gb) * 1e9) } })
+      toast.success('Limits saved. Every server uses them within 30 seconds.'); onClose()
+    } catch (err) { setError((err as Error).message) }
+  }
+  return (
+    <Modal title={`Limits for ${tenant.name}`} onClose={onClose}>
+      {!f ? <ErrorText error={q.error} /> : <form className="stack" onSubmit={save} data-testid="tenant-limits">
+        <p className="small muted">Empty = no limit. Over the intake limit, HTTP, SOAP, FHIR and AS2 senders get "429 Too many requests" and other sources are slowed down. Each limit that is hit is in the audit log.</p>
+        <Field label="Messages received per minute"><input type="number" min={0} value={f.intake} onChange={e => setF({ ...f, intake: e.target.value })} placeholder="no limit" /></Field>
+        <Field label="Deliveries per minute"><input type="number" min={0} value={f.deliveries} onChange={e => setF({ ...f, deliveries: e.target.value })} placeholder="no limit" /></Field>
+        <Field label="Stored message data (GB)" help="When reached, new messages are refused (HTTP 507) or held back until old ones are pruned."><input type="number" min={0} step="0.1" value={f.gb} onChange={e => setF({ ...f, gb: e.target.value })} placeholder="no limit" /></Field>
+        <ErrorText error={error} />
+        <button className="primary">Save</button>
+      </form>}
+    </Modal>
   )
 }
 

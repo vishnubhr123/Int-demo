@@ -20,8 +20,9 @@ interface Detail {
   transformed?: string
   ack?: string
   validation?: string
-  destinations: { id: string; destinationName: string; status: string; attempts: number; lastError?: string; sentAt?: string; payload: string; response?: string | null }[]
+  destinations: { id: string; destinationName: string; status: string; attempts: number; lastError?: string; sentAt?: string; payload: string; sentContent?: string | null; response?: string | null }[]
   attachments?: { id: string; mimeType: string; size: number }[]
+  holds?: { id: string; name: string; reason: string; createdBy: string; createdAt: string }[]
 }
 
 /** Opens an attachment with the sign-in token (a plain link cannot send it). */
@@ -161,10 +162,11 @@ function MessageDrawer({ id, onClose, onChange }: { id: string; onClose: () => v
       {d.data && (
         <div className="stack">
           <div className="small muted">{d.data.message.channelName} · {fmt(d.data.message.receivedAt)} · {d.data.message.id}</div>
+          {(d.data.holds?.length ?? 0) > 0 && <div className="notice" data-testid="message-holds">Under legal hold: {d.data.holds!.map(h => `${h.name} (${h.reason})`).join('; ')}. It is kept whatever the retention settings say.</div>}
           {d.data.message.originalMessageId && <div className="small"><a href="#" onClick={e => { e.preventDefault(); setCurrent(d.data!.message.originalMessageId!) }}>Reprocessed from an earlier message</a></div>}
           {(d.data.message.error || d.data.destinations.some(x => x.lastError)) && can('Editor') && <div><button className="sm" onClick={explain}>Explain this error</button></div>}
           {explained && <div className="notice" style={{ whiteSpace: 'pre-wrap' }}>{explained}</div>}
-          {d.data.message.error && <div className="error">{d.data.message.error}</div>}
+          {d.data.message.error && <div className="error pre" data-testid="message-error">{d.data.message.error}</div>}
           {d.data.validation && <details open><summary>What is wrong with the file</summary><pre className="log">{d.data.validation}</pre></details>}
           {d.data.ack && <details><summary>Acknowledgment prepared for the sender</summary><pre className="log">{d.data.ack}</pre></details>}
           <AttachmentPanel id={current} raw={d.data.raw} />
@@ -179,11 +181,15 @@ function MessageDrawer({ id, onClose, onChange }: { id: string; onClose: () => v
             <tbody>
               {d.data.destinations.map(x => (
                 <tr key={x.id}><td>{x.destinationName}</td><td><StatusTag status={x.status} /></td><td className="num">{x.attempts}</td>
-                  <td className="small bad-text">{x.lastError}</td>
+                  <td className="small bad-text error-cell" title={x.lastError ?? ''}>{x.lastError}</td>
                   <td>{can('Editor') && ['ERROR', 'SENT', 'RETRY'].includes(x.status) && <button className="sm" onClick={() => resend(x.id)}>Send again</button>}</td></tr>
               ))}
             </tbody>
           </table>
+          {/* what each destination really wrote or sent: its File content template (for example a corrected invoice from the channel map), or the message */}
+          {d.data.destinations.map(x => (
+            <details key={'sent-' + x.id} open={!!x.sentContent} data-testid="dest-sent"><summary>What {x.destinationName} sent{x.sentContent ? ' (built by its File content template)' : ''}</summary><pre className="log">{x.sentContent ?? x.payload}</pre></details>
+          ))}
           {d.data.destinations.filter(x => x.response).map(x => (
             <details key={x.id} data-testid="dest-response"><summary>What {x.destinationName} answered</summary><pre className="log">{x.response}</pre></details>
           ))}

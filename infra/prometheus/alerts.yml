@@ -1,0 +1,46 @@
+# Prometheus alert rules for NexBridge. Load with rule_files in prometheus.yml (or a PrometheusRule in Kubernetes).
+groups:
+  - name: nexbridge
+    rules:
+      - alert: NexBridgeErrorsRising
+        expr: sum by (tenant, channel) (rate(nexbridge_messages_errored_total[10m])) * 60 > 1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Messages are failing on channel {{ $labels.channel }}"
+          description: "More than one message per minute fails on {{ $labels.channel }} (tenant {{ $labels.tenant }}). See the Message browser, Errors tab."
+      - alert: NexBridgeDeliveriesFailing
+        expr: sum by (tenant, channel, destination) (increase(nexbridge_deliveries_failed_total{final="true"}[15m])) > 0
+        for: 0m
+        labels: { severity: warning }
+        annotations:
+          summary: "Deliveries to {{ $labels.destination }} failed for good"
+          description: "Deliveries of channel {{ $labels.channel }} to {{ $labels.destination }} ran out of retries in the last 15 minutes."
+      - alert: NexBridgeQueueTooOld
+        expr: max by (tenant) (nexbridge_queue_oldest_seconds) > 900
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "Deliveries have waited more than 15 minutes"
+          description: "The oldest waiting delivery of tenant {{ $labels.tenant }} is {{ $value | humanizeDuration }} old."
+      - alert: NexBridgeDeliveryLatencyHigh
+        expr: histogram_quantile(0.95, sum by (le, tenant) (rate(nexbridge_delivery_duration_seconds_bucket[10m]))) > 30
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Deliveries are slow"
+          description: "95% of deliveries of tenant {{ $labels.tenant }} take up to {{ $value }} s."
+      - alert: NexBridgeNoSourceReader
+        expr: sum(nexbridge_sources_read) == 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "No server reads any polling source"
+          description: "No NexBridge server holds a source lease. Polling channels (file, SFTP, database) read nothing. Ignore when there are no polling channels."
+      - alert: NexBridgeServerDown
+        expr: up{job="nexbridge"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "NexBridge server {{ $labels.instance }} does not answer"
+          description: "Prometheus cannot scrape {{ $labels.instance }} (internal port 8081, /metrics)."

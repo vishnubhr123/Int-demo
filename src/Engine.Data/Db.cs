@@ -40,15 +40,20 @@ public sealed class Db : IAsyncDisposable
     /// <summary>Cross-tenant connection for trusted server code only (login lookup, dispatcher, super admin).</summary>
     public Task<NpgsqlConnection> OpenSystemAsync(CancellationToken ct = default)
         => OpenAsync(null, true, ct);
+    /// <summary>Connection for a partner portal session: row-level security shows only this partner's messages and acknowledgments.</summary>
+    public Task<NpgsqlConnection> OpenPartnerAsync(Guid tenantId, Guid partnerId, CancellationToken ct = default)
+        => OpenAsync(tenantId, false, ct, partnerId);
 
-    private async Task<NpgsqlConnection> OpenAsync(Guid? tenantId, bool bypass, CancellationToken ct)
+    private async Task<NpgsqlConnection> OpenAsync(Guid? tenantId, bool bypass, CancellationToken ct, Guid? partnerId = null)
     {
         var conn = await _app.OpenConnectionAsync(ct);
         try
         {
-            await using var cmd = new NpgsqlCommand("select set_config('app.tenant_id', @t, false), set_config('app.bypass', @b, false)", conn);
+            await using var cmd = new NpgsqlCommand("select set_config('app.tenant_id', @t, false), set_config('app.bypass', @b, false), set_config('app.partner_id', @p, false)", conn);
             cmd.Parameters.AddWithValue("t", tenantId?.ToString() ?? "");
             cmd.Parameters.AddWithValue("b", bypass ? "on" : "off");
+            // set on every open: a pooled connection must never keep the previous session's partner
+            cmd.Parameters.AddWithValue("p", partnerId?.ToString() ?? "");
             await cmd.ExecuteNonQueryAsync(ct);
             return conn;
         }

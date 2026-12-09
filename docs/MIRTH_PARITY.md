@@ -27,8 +27,8 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | TCP / MLLP Listener and Sender | Done (HL7 ACK built in) |
 | Database Reader / Writer | Done: PostgreSQL, SQL Server, MySQL/MariaDB, Oracle |
 | Channel Reader / Writer | Done: Channel Reader source, "Another channel" destination, `router.routeMessage` in scripts |
-| SMTP Sender | Done |
-| DICOM Listener / Sender | Done (store only, no query/retrieve) |
+| SMTP Sender | Done. Can use the mail server from the Settings page; Cc, Bcc, Reply-To; attach the message as a file, also binary files (Base64) with their original name. |
+| DICOM Listener / Sender | Done. Also query/retrieve: a source that asks a PACS with C-FIND on a schedule and retrieves new studies with C-GET or C-MOVE, and a C-FIND destination that answers with JSON (tested against Orthanc) |
 | JavaScript Writer | Done ("Script only" destination; script runs per message) |
 | JavaScript Reader | Done ("Script" source on a schedule; each returned value is a message) |
 | Web Service (SOAP) | Done (sender only) |
@@ -56,7 +56,7 @@ Target: replace Mirth Connect 4.6 and later, including the commercial extensions
 | Users and roles | Done: four roles, lockout, forced password change |
 | LDAP / SSO (commercial) | Done: OIDC with PKCE, group to role; LDAP / Active Directory sign-in with group to role and first-login account creation (tested against OpenLDAP) |
 | Multi-tenant isolation | Done (not in Mirth): row-level security |
-| Alerts | Done: errors, missing data, stuck queue, stopped channel; email and webhook |
+| Alerts | Done: errors, missing data, stuck queue, stopped channel; email and webhook. Error alerts can send one e-mail per error with the Mirth layout and a subject and body template (see below). |
 | Scheduler | Done: cron with time zones |
 | Audit log (commercial) | Done: append-only |
 | Clustering / HA (commercial) | Done: several servers; each polling source is read by one server at a time (leases), others take over |
@@ -154,6 +154,42 @@ Also provided: `java.io.File` and file streams (`FileOutputStream`, `FileInputSt
 Still not imitated (a script that uses them is imported switched off with the reason): other operating-system commands, sockets, `AttachmentUtil` (NexBridge's attachment handler does this outside scripts), `ObjectUtil`, `XmlUtil`, and Java libraries not listed here.
 
 Result on the two interface inventories (375 production channel exports, dry run): all 375 import with every script switched on; one needs nothing, 374 need only configuration values, folders, keys or schedules.
+
+## Added in this round: error e-mails, files by e-mail, X12 and EDIFACT guides (all tested)
+| Mirth feature | NexBridge |
+|---|---|
+| Error alert e-mail per error (`${channelName}`, `${connectorName}`, `${error}`, `${date}`, `${systemTime}` and so on) | Done. Alert type "Messages are failing" with "Send one e-mail for every error". Subject and body templates use the Mirth variable names (also `${fileName}`, `${messageLink}`, `${errorType}`, `${lineNumber}`). Each error is mailed once, also with several servers. Optional regular-expression filter (Mirth trigger regex) and optional attachment of the message. Preview built from the latest real error. |
+| Error text: CHANNEL, CONNECTOR, SCRIPT SOURCE, SOURCE CODE, LINE NUMBER, DETAILS and the script frames | Done. Stored with the failed message and used in the mail. Line numbers point into the user's script, also when the error comes from a helper such as `conn.getInputStream()`. NexBridge adds TARGET, ATTEMPT and a WHAT TO CHECK hint (for example HTTP 401 = credentials). Passwords, tokens and keys in URLs are replaced by ****. Mail has an HTML copy so Outlook keeps the layout. |
+| Errors of Java calls caught by `try/catch` in a script | Done. Failing host calls (HTTP, files, database) are script errors a script can catch, as in Mirth. |
+| Alert import (Alerts, Export Alert, or a server backup) | Done. Recipients, subject, template, regex and channels become per-error e-mail alerts. Velocity `$channelName` / `$!{error}` become `${...}`. Channels are found through the channels imported before. Mirth "User" recipients and partial-connector selections are listed as warnings. Not tested on real Mirth alert exports (none were available). |
+| X12 implementation guides | NexBridge goes further: 837P, 837I, 837D, 270/271, 276/277 and 846 starter guides, 999 with IK3/IK4/CTX, partner overlays (companion guides that can only tighten), TA1 tracking. Mirth has no guide validation. |
+| EDIFACT | ORDERS, ORDRSP, INVOIC and DESADV guides (D.96A and D.01B) with segment groups; CONTRL with UCM, UCS and UCD. |
+| Clustering | Mirth needs a commercial extension. NexBridge: several servers on one database, Run now from any server, graceful drain, lease takeover in about 2 s, tenant limits and fair share, Prometheus metrics and dashboards. |
+| Business process tracking | NexBridge goes further (Mirth has none): orders 850 → 855 → 856 → 810 and claims 837 → 277CA → 835 followed across channels, with late, mismatch and rejection flags, line comparison, alerts and on-time share. |
+
+## Added in this round: error e-mails, files by e-mail, X12 and EDIFACT guides (all tested)
+| Mirth feature | NexBridge |
+|---|---|
+| Error alert e-mail per error (`${channelName}`, `${connectorName}`, `${error}`, `${date}`, `${systemTime}` and so on) | Done. Alert type "Messages are failing" with "Send one e-mail for every error". Subject and body templates use the Mirth variable names (also `${fileName}`, `${messageLink}`, `${errorType}`, `${lineNumber}`). Each error is mailed once, also with several servers. Optional regular-expression filter (Mirth trigger regex) and optional attachment of the message. Preview built from the latest real error. |
+| Error text: CHANNEL, CONNECTOR, SCRIPT SOURCE, SOURCE CODE, LINE NUMBER, DETAILS and the script frames | Done. Stored with the failed message and used in the mail. Line numbers point into the user's script, also when the error comes from a helper such as `conn.getInputStream()`. NexBridge adds TARGET, ATTEMPT and a WHAT TO CHECK hint (for example HTTP 401 = credentials). Passwords, tokens and keys in URLs are replaced by ****. Mail has an HTML copy so Outlook keeps the layout. |
+| Errors of Java calls caught by `try/catch` in a script | Done. Failing host calls (HTTP, files, database) are script errors a script can catch, as in Mirth. |
+| Alert import (Alerts, Export Alert, or a server backup) | Done. Recipients, subject, template, regex and channels become per-error e-mail alerts. Velocity `$channelName` / `$!{error}` become `${...}`. Channels are found through the channels imported before. Mirth "User" recipients and partial-connector selections are listed as warnings. Not tested on real Mirth alert exports (none were available). |
+| X12 implementation guides | NexBridge goes further: 837P, 837I, 837D, 270/271, 276/277 and 846 starter guides, 999 with IK3/IK4/CTX, partner overlays (companion guides that can only tighten), TA1 tracking. Mirth has no guide validation. |
+| EDIFACT | ORDERS, ORDRSP, INVOIC and DESADV guides (D.96A and D.01B) with segment groups; CONTRL with UCM, UCS and UCD. |
+
+## Added in this round: partner portal, change management, tokens, CLI, DICOM query/retrieve (tested unless noted)
+| Mirth feature | NexBridge |
+|---|---|
+| Partner self-service | NexBridge goes further (Mirth has none): a partner portal where each trading partner signs in (two-step sign-in required), sends files, sees only its own files with the 997/999, TA1 and AS2 receipts, follows its onboarding checklist and its service levels. Production needs approval by a second person. |
+| Channel export / import, Mirth CLI | Done and extended: the whole configuration (channels, mappings, code library, alert rules, configuration key names) as a folder of JSON files with stable ordering and no secrets; import shows every difference first and applies all or nothing, with rollback. |
+| Moving channels from test to production | Releases: a chosen set of items, a diff against the target, approval by a second person, all-or-nothing apply on the target and rollback in one action. Missing configuration keys block the promotion; secret values never travel. |
+| Version control | Each saved change is committed to Git with the author and a message (HTTPS token or SSH deploy key, stored encrypted); drift shows where the running configuration and the repository differ. Tested with a local bare repository, not with GitHub or GitLab. |
+| Mirth CLI and API users | `nbx` command line (list, export, import, deploy, undeploy, send, tail, releases) with scoped API tokens: scopes, expiry of at most one year, optional IP ranges, only a hash stored, every refusal audited. |
+| Mapping version history | Compare any two versions of a mapping rule by rule, with the saved tests run against both. |
+| User management (LDAP, SSO; commercial user authorization) | Extended: SCIM 2.0 provisioning, passkeys and security keys with a "passkeys only" policy, break-glass access, View PHI permission. |
+| Encrypted credentials (Mirth encrypts some properties with its keystore) | All stored secrets sealed with rotating data keys under a key file or KMS; token signing keys rotate too. |
+| Data pruner | Plus legal holds that the pruner, archive-delete and "remove all messages" respect. |
+| TLS on listeners (commercial SSL Manager) | Inbound mutual TLS on HTTP, SOAP, FHIR, AS2 and MLLP listeners, with a trusted CA and optional pins. |
 
 ## Still not built
 

@@ -12,6 +12,11 @@ public sealed class EngineOptions
     public string DataRoot { get; set; } = Path.Combine(AppContext.BaseDirectory, "data");
     /// <summary>When false, file connectors may only use paths below DataRoot/tenantId.</summary>
     public bool AllowAbsolutePaths { get; set; }
+    /// <summary>
+    /// Shadow run next to the old system: every destination except channel-to-channel routing only captures what it would send
+    /// (tenant folder _shadow/). Set it for the whole server (Engine__ShadowMode=true); feed the server copies of the traffic only.
+    /// </summary>
+    public bool ShadowMode { get; set; }
     /// <summary>When false, HTTP/SFTP/MLLP targets in private or loopback ranges are blocked.</summary>
     public bool AllowPrivateNetworkTargets { get; set; }
     public bool AllowCSharpScripts { get; set; } = true;
@@ -119,6 +124,8 @@ public static class Templates
                 case "date": return now.ToString("yyyyMMdd");
                 case "uuid": return Guid.NewGuid().ToString("N");
                 case "destination": return m.DestinationName;
+                // the name of the file the message came from (file, SFTP, FTP, S3 and e-mail sources)
+                case "filename": return m.SourceMap.TryGetValue("originalFilename", out var fn) ? fn : m.SourceMap.TryGetValue("filename", out var fn2) ? fn2 : "";
             }
             if (key.StartsWith("source.", StringComparison.OrdinalIgnoreCase) && m.SourceMap.TryGetValue(key[7..], out var s)) return s;
             if (key.StartsWith("map.", StringComparison.OrdinalIgnoreCase) && m.ChannelMap.TryGetValue(key[4..], out var c)) return c;

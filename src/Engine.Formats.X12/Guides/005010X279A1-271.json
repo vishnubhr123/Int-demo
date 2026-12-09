@@ -1,0 +1,74 @@
+{
+  "guide": "005010X279A1", "standard": "X12", "version": "2026.1", "set": "271", "functionalId": "HB",
+  "title": "Eligibility, Coverage or Benefit Information (271)", "status": "active",
+  "source": "NexBridge starter pack, authored from public CMS and payer companion-guide material. It is not the ASC X12 TR3 text.",
+  "coverage": {
+    "covered": ["information source, receiver, subscriber and dependent loops with HL levels 20 > 21 > 22 > 23", "request validation (AAA) segments", "eligibility and benefit (EB) loops with LS/LE benefit related entities", "benefit information codes", "dates"],
+    "notCovered": ["service type and benefit amount rules per payer", "full EB13 procedure code checks"]
+  },
+  "segmentDefs": {
+    "NM1": { "elements": 12 }, "REF": { "elements": 4 }, "N4": { "elements": 7 }, "DMG": { "elements": 11 }, "PER": { "elements": 9 },
+    "BHT": { "elements": 6 }, "PRV": { "elements": 6 }, "INS": { "elements": 17 }, "HI": { "elements": 12 }, "AAA": { "elements": 4 }, "MPI": { "elements": 7 },
+    "EB": { "name": "Eligibility or Benefit Information", "elements": 14 }, "HSD": { "elements": 8 }, "III": { "elements": 9 }, "LS": { "elements": 1 }, "LE": { "elements": 1 }
+  },
+  "codeLists": {
+    "EB01": ["1", "2", "3", "4", "5", "6", "7", "8", "A", "B", "C", "CB", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "MC", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y"],
+    "AAA03": ["04", "15", "33", "35", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "97", "98", "AA", "AE", "AF", "AG", "AO", "CI", "E8", "IA", "MA"]
+  },
+  "loopTemplates": {
+    "BENEFIT": { "loop": "2110C", "name": "Eligibility or Benefit Information", "usage": "S", "max": "unbounded", "items": [
+      { "seg": "EB", "usage": "R", "elements": [ { "pos": 1, "usage": "R", "codeList": "EB01" } ] },
+      { "seg": "HSD", "usage": "S", "max": 9 },
+      { "seg": "REF", "usage": "S", "max": 9 },
+      { "seg": "DTP", "usage": "S", "max": 20 },
+      { "seg": "AAA", "usage": "S", "max": 9, "elements": [ { "pos": 1, "usage": "R", "codes": ["N", "Y"] }, { "pos": 3, "usage": "R", "codeList": "AAA03" }, { "pos": 4, "usage": "R", "codes": ["C", "N", "R", "S", "W", "X", "Y"] } ] },
+      { "seg": "MSG", "usage": "S", "max": 10 },
+      { "loop": "2115C", "name": "Additional Information", "usage": "S", "max": 10, "items": [ { "seg": "III", "usage": "R" } ] },
+      { "seg": "LS", "usage": "S" },
+      { "loop": "2120C", "name": "Benefit Related Entity", "usage": "S", "max": 23, "items": [
+        { "seg": "NM1", "usage": "R" }, { "seg": "N3", "usage": "S" }, { "seg": "N4", "usage": "S" }, { "seg": "PER", "usage": "S", "max": 3 }, { "seg": "PRV", "usage": "S" } ] },
+      { "seg": "LE", "usage": "S" } ] }
+  },
+  "items": [
+    { "seg": "BHT", "usage": "R", "elements": [ { "pos": 1, "usage": "R", "codes": ["0022"] }, { "pos": 2, "usage": "R", "codes": ["06", "11"] }, { "pos": 4, "usage": "R", "check": "date" } ] },
+    { "loop": "2000A", "name": "Information Source Level", "usage": "R", "max": "unbounded", "hl": { "level": "20", "parents": [] }, "items": [
+      { "seg": "HL", "usage": "R", "variant": { "HL03": ["20"] } },
+      { "seg": "AAA", "usage": "S", "max": 9, "elements": [ { "pos": 1, "usage": "R", "codes": ["N", "Y"] }, { "pos": 3, "usage": "R", "codeList": "AAA03" }, { "pos": 4, "usage": "R", "codes": ["C", "N", "R", "S", "W", "X", "Y"] } ] },
+      { "loop": "2100A", "name": "Information Source Name", "usage": "R", "items": [
+        { "seg": "NM1", "usage": "R", "variant": { "NM101": ["2B", "36", "GP", "P5", "PR"] }, "elements": [ { "pos": 9, "usage": "R" } ] },
+        { "seg": "PER", "usage": "S", "max": 3 },
+        { "seg": "AAA", "usage": "S", "max": 9, "elements": [ { "pos": 1, "usage": "R", "codes": ["N", "Y"] }, { "pos": 3, "usage": "R", "codeList": "AAA03" }, { "pos": 4, "usage": "R", "codes": ["C", "N", "R", "S", "W", "X", "Y"] } ] } ] },
+      { "loop": "2000B", "name": "Information Receiver Level", "usage": "S", "max": "unbounded", "hl": { "level": "21", "parents": ["20"] }, "items": [
+        { "seg": "HL", "usage": "R", "variant": { "HL03": ["21"] } },
+        { "loop": "2100B", "name": "Information Receiver Name", "usage": "R", "items": [
+          { "seg": "NM1", "usage": "R", "variant": { "NM101": ["1P", "2B", "36", "80", "FA", "GP", "P5", "PR"] } },
+          { "seg": "REF", "usage": "S", "max": 9 },
+          { "seg": "AAA", "usage": "S", "max": 9, "elements": [ { "pos": 1, "usage": "R", "codes": ["N", "Y"] }, { "pos": 3, "usage": "R", "codeList": "AAA03" }, { "pos": 4, "usage": "R", "codes": ["C", "N", "R", "S", "W", "X", "Y"] } ] },
+          { "seg": "PRV", "usage": "S" } ] },
+        { "loop": "2000C", "name": "Subscriber Level", "usage": "S", "max": "unbounded", "hl": { "level": "22", "parents": ["21"] }, "items": [
+          { "seg": "HL", "usage": "R", "variant": { "HL03": ["22"] } },
+          { "seg": "TRN", "usage": "S", "max": 3 },
+          { "loop": "2100C", "name": "Subscriber Name", "usage": "R", "items": [
+            { "seg": "NM1", "usage": "R", "variant": { "NM101": ["IL"] }, "syntax": ["P0809"] },
+            { "seg": "REF", "usage": "S", "max": 9 },
+            { "seg": "N3", "usage": "S" }, { "seg": "N4", "usage": "S" },
+            { "seg": "AAA", "usage": "S", "max": 9, "elements": [ { "pos": 1, "usage": "R", "codes": ["N", "Y"] }, { "pos": 3, "usage": "R", "codeList": "AAA03" }, { "pos": 4, "usage": "R", "codes": ["C", "N", "R", "S", "W", "X", "Y"] } ] },
+            { "seg": "PRV", "usage": "S" },
+            { "seg": "DMG", "usage": "S", "elements": [ { "pos": 2, "usage": "S", "check": "date" } ] },
+            { "seg": "INS", "usage": "S" }, { "seg": "HI", "usage": "S" },
+            { "seg": "DTP", "usage": "S", "max": 9 },
+            { "seg": "MPI", "usage": "S" },
+            { "use": "BENEFIT" } ] },
+          { "loop": "2000D", "name": "Dependent Level", "usage": "S", "max": "unbounded", "hl": { "level": "23", "parents": ["22"] }, "items": [
+            { "seg": "HL", "usage": "R", "variant": { "HL03": ["23"] } },
+            { "seg": "TRN", "usage": "S", "max": 3 },
+            { "loop": "2100D", "name": "Dependent Name", "usage": "R", "items": [
+              { "seg": "NM1", "usage": "R", "variant": { "NM101": ["03"] } },
+              { "seg": "REF", "usage": "S", "max": 9 },
+              { "seg": "N3", "usage": "S" }, { "seg": "N4", "usage": "S" },
+              { "seg": "AAA", "usage": "S", "max": 9, "elements": [ { "pos": 1, "usage": "R", "codes": ["N", "Y"] }, { "pos": 3, "usage": "R", "codeList": "AAA03" }, { "pos": 4, "usage": "R", "codes": ["C", "N", "R", "S", "W", "X", "Y"] } ] },
+              { "seg": "PRV", "usage": "S" }, { "seg": "DMG", "usage": "S" }, { "seg": "INS", "usage": "S" }, { "seg": "HI", "usage": "S" },
+              { "seg": "DTP", "usage": "S", "max": 9 }, { "seg": "MPI", "usage": "S" },
+              { "use": "BENEFIT", "loop": "2110D" } ] } ] } ] } ] } ] }
+  ]
+}

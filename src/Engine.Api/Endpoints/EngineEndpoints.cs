@@ -91,10 +91,13 @@ public static class EngineEndpoints
             return Results.Ok(new { channel = ToDto(row, engine, true), deployError });
         }).RequireAuthorization(Policies.Editor);
 
-        cg.MapDelete("/{id:guid}", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit, ChannelAccessRepo access) =>
+        cg.MapDelete("/{id:guid}", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit, ChannelAccessRepo access, LegalHoldRepo legal) =>
         {
             var tid = http.TenantId();
             if (await Guard(http, access, id) is { } denied) return denied;
+            // deleting the channel would delete its messages
+            if (await legal.HeldInChannelAsync(tid, id) is > 0 and var held)
+                return Results.Conflict(new { error = $"{held} message(s) of this channel are under a legal hold. Release the hold first, or switch the channel off instead of deleting it." });
             await engine.UndeployAsync(id);
             if (!await repo.DeleteAsync(tid, id)) return Results.NotFound();
             await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.deleted", "channel", id.ToString(), null, http.Ip());
@@ -238,9 +241,10 @@ public static class EngineEndpoints
         });
 
         // Mirth "Export Results": the messages of a search with their content, as a file that "Send message" can import again
-        mg.MapGet("/export", async (HttpContext http, MessageRepo repo, ChannelAccessRepo access, AuditRepo audit, Guid? channelId, string? status, string? q, DateTime? from, DateTime? to, int? limit, CancellationToken ct) =>
+        mg.MapGet("/export", async (HttpContext http, MessageRepo repo, ChannelAccessRepo access, AuditRepo audit, PhiPolicy phi, Guid? channelId, string? status, string? q, DateTime? from, DateTime? to, int? limit, CancellationToken ct) =>
         {
             var tid = http.TenantId();
+            var maskPhi = await phi.MustMaskAsync(http, ct);
             var denied = await access.DeniedAsync(http);
             var (items, total) = await repo.SearchAsync(tid, new MessageQuery
             {
@@ -252,12 +256,18 @@ public static class EngineEndpoints
             {
                 var (row, content, dests) = await repo.GetAsync(tid, m.Id, ct);
                 if (row is null) continue;
+                if (maskPhi && PhiMasker.IsHealthcare(content.GetValueOrDefault("raw")))
+                {
+                    foreach (var k in content.Keys.ToList()) content[k] = PhiMasker.Mask(content[k]);
+                    row.SourceMap = PhiMasker.MaskMapJson(row.SourceMap);
+                    foreach (var d in dests) { d.Payload = PhiMasker.Mask(d.Payload); d.Response = d.Response is null ? null : PhiMasker.Mask(d.Response); }
+                }
                 list.Add(new
                 {
                     id = row.Id, channel = row.ChannelName, receivedAt = row.ReceivedAt, status = row.Status, error = row.Error,
                     sourceMap = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(row.SourceMap) ?? new(),
                     raw = content.GetValueOrDefault("raw"), transformed = content.GetValueOrDefault("transformed"),
-                    destinations = dests.Select(d => new { name = d.DestinationName, status = d.Status, sent = d.Payload, response = d.Response, error = d.LastError, sentAt = d.SentAt })
+                    destinations = dests.Select(d => new { name = d.DestinationName, status = d.Status, sent = d.SentContent ?? d.Payload, response = d.Response, error = d.LastError, sentAt = d.SentAt })
                 });
             }
             await audit.WriteAsync(tid, http.UserId(), http.Email(), "message.exported", "message", channelId?.ToString() ?? "", new { count = list.Count }, http.Ip());
@@ -292,12 +302,21 @@ public static class EngineEndpoints
             return Results.Ok(new { done, skipped });
         }).RequireAuthorization(Policies.Editor);
 
-        mg.MapGet("/{id:guid}", async (Guid id, HttpContext http, MessageRepo repo, AuditRepo audit, ChannelAccessRepo access, AttachmentRepo attachments) =>
+        mg.MapGet("/{id:guid}", async (Guid id, HttpContext http, MessageRepo repo, AuditRepo audit, ChannelAccessRepo access, AttachmentRepo attachments, LegalHoldRepo legal, PhiPolicy phi) =>
         {
             var tid = http.TenantId();
             var (m, content, dests) = await repo.GetAsync(tid, id);
             if (m is null || !(await access.DeniedAsync(http)).CanView(m.ChannelId)) return Results.NotFound();
-            await audit.WriteAsync(tid, http.UserId(), http.Email(), "message.viewed", "message", id.ToString(), null, http.Ip());
+            // healthcare content: masked without the View PHI permission (when the tenant asks for it); each unmasked view is audited as such
+            var healthcare = PhiMasker.IsHealthcare(content.GetValueOrDefault("raw")) || PhiMasker.IsHealthcare(content.GetValueOrDefault("transformed"));
+            var masked = healthcare && await phi.MustMaskAsync(http);
+            if (masked)
+            {
+                foreach (var k in content.Keys.ToList()) content[k] = k == "validation" ? ErrorReport.MaskValues(content[k]) : PhiMasker.Mask(content[k]);
+                m.SourceMap = PhiMasker.MaskMapJson(m.SourceMap);
+                foreach (var d in dests) { d.Payload = PhiMasker.Mask(d.Payload); d.SentContent = d.SentContent is null ? null : PhiMasker.Mask(d.SentContent); d.Response = d.Response is null ? null : PhiMasker.Mask(d.Response); d.Map = PhiMasker.MaskMapJson(d.Map); }
+            }
+            await audit.WriteAsync(tid, http.UserId(), http.Email(), healthcare && !masked ? "message.viewed_phi" : "message.viewed", "message", id.ToString(), healthcare ? new { phi = true, masked } : null, http.Ip());
             // attachments of this message, and of the original when it was reprocessed (its content still has the original's tokens)
             var att = await attachments.ListAsync(tid, id);
             if (att.Count == 0 && m.OriginalMessageId is { } orig) att = await attachments.ListAsync(tid, orig);
@@ -307,20 +326,24 @@ public static class EngineEndpoints
                 raw = content.GetValueOrDefault("raw"),
                 transformed = content.GetValueOrDefault("transformed"),
                 ack = content.GetValueOrDefault("ack"),
-                validation = content.GetValueOrDefault("validation"),
+                // Viewers see where a file is wrong, not the values (they can be member ids or names)
+                validation = http.Role() == Roles.Viewer ? ErrorReport.MaskValues(content.GetValueOrDefault("validation")) : content.GetValueOrDefault("validation"),
                 destinations = dests,
-                attachments = att
+                attachments = att,
+                holds = (await legal.HoldsOnAsync(tid, id)).Select(h => new { h.Id, h.Name, h.Reason, h.CreatedBy, h.CreatedAt })
             });
         });
 
         // binary content (DICOM, images, PDF kept as Base64): what it is, DICOM tags and a picture of the image
-        mg.MapGet("/{id:guid}/view", async (Guid id, string? part, HttpContext http, MessageRepo repo, ChannelAccessRepo access) =>
+        mg.MapGet("/{id:guid}/view", async (Guid id, string? part, HttpContext http, MessageRepo repo, ChannelAccessRepo access, PhiPolicy phi) =>
         {
             var tid = http.TenantId();
             var (m, content, _) = await repo.GetAsync(tid, id);
             if (m is null || !(await access.DeniedAsync(http)).CanView(m.ChannelId)) return Results.NotFound();
             var key = part is "transformed" or "ack" ? part : "raw";
             var view = Engine.Runtime.Connectors.AttachmentViewer.Inspect(content.GetValueOrDefault(key));
+            // DICOM images carry the patient's name and ids in their tags and often in the picture
+            if (view?.Kind == "dicom" && await phi.MustMaskAsync(http)) return Results.Ok(new { kind = "dicom", note = "Hidden: viewing DICOM images needs the View PHI permission." });
             return view is null ? Results.Ok(new { kind = "text" }) : Results.Ok(view);
         });
 
@@ -426,6 +449,7 @@ public static class EngineEndpoints
             var rt = engine.Get(channelId);
             if (rt?.Source is not HttpSource src) return Results.NotFound();
             if (!src.CheckKey(req.Headers["X-Api-Key"].FirstOrDefault())) return Results.Json(new { error = "Invalid API key." }, statusCode: 401);
+            if (await ClientCertGate.ProblemAsync(req.HttpContext, src, channelId) is { } mtls) return Results.Json(new { error = "Client certificate refused: " + mtls }, statusCode: 403);
             if (req.ContentLength > opts.MaxMessageBytes) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
             // the web server's 30 MB default would stop large files before this check
             if (req.HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit) limit.MaxRequestBodySize = opts.MaxMessageBytes;
@@ -466,6 +490,7 @@ public static class EngineEndpoints
                 try { var raw = Encoding.UTF8.GetString(Convert.FromBase64String(auth[6..])); key = raw[(raw.IndexOf(':') + 1)..]; } catch (FormatException) { }
             }
             if (!src.CheckKey(key)) return Results.Text(Soap.Fault("Client", "Invalid API key."), "text/xml", statusCode: 401);
+            if (await ClientCertGate.ProblemAsync(req.HttpContext, src, channelId) is { } mtls) return Results.Text(Soap.Fault("Client", "Client certificate refused: " + mtls), "text/xml", statusCode: 403);
             if (req.ContentLength > opts.MaxMessageBytes) return Results.Text(Soap.Fault("Client", "The request is too large."), "text/xml", statusCode: 413);
             using var sr = new StreamReader(req.Body, Encoding.UTF8);
             var text = await sr.ReadToEndAsync(ct);
@@ -514,25 +539,33 @@ public static class EngineEndpoints
     {
         if (string.IsNullOrWhiteSpace(req.Name) || req.Name.Trim().Length > 100) return Results.BadRequest(new { error = "Channel name is required (max 100 characters)." });
         if (req.Config is null) return Results.BadRequest(new { error = "Config is required." });
-        var errors = req.Config.Validate();
-        foreach (var s in req.Config.AllScripts())
+        var (errors, csharpDenied) = CheckChannel(req.Config, http.IsSuper(), existing);
+        if (errors.Count > 0) return Results.BadRequest(new { error = string.Join(" ", errors), errors });
+        if (csharpDenied) return Results.Json(new { error = CSharpNotAllowed }, statusCode: 403);
+        return null;
+    }
+
+    /// <summary>Problems with a channel configuration, and whether it adds C# code that only platform admins may add.</summary>
+    internal static (List<string> Errors, bool CSharpDenied) CheckChannel(ChannelConfig cfg, bool isSuper, ChannelConfig? existing)
+    {
+        var errors = cfg.Validate();
+        foreach (var s in cfg.AllScripts())
         {
             if (s.Code.Length > 200_000) errors.Add("A script is larger than 200 KB.");
             if (Engine.Runtime.Scripting.FilterRules.Validate(s.Rules) is { } bad) errors.Add("Filter rules: " + bad);
         }
-        if (req.Config.InvoiceRule is { Enabled: true } ir && ir.Rule != "auto" && !string.IsNullOrWhiteSpace(ir.Rule) && !NbOncare.InvoiceRules.TryParse(ir.Rule, out _))
+        if (cfg.InvoiceRule is { Enabled: true } ir && ir.Rule != "auto" && !string.IsNullOrWhiteSpace(ir.Rule) && !NbOncare.InvoiceRules.TryParse(ir.Rule, out _))
             errors.Add($"There is no invoice rule called '{ir.Rule}'.");
-        if (errors.Count > 0) return Results.BadRequest(new { error = string.Join(" ", errors), errors });
-        var usesCs = req.Config.AllScripts().Any(s => s.Enabled && IsCSharp(s.Language) && !string.IsNullOrWhiteSpace(s.Code));
-        if (usesCs && !http.IsSuper())
+        var usesCs = cfg.AllScripts().Any(s => s.Enabled && IsCSharp(s.Language) && !string.IsNullOrWhiteSpace(s.Code));
+        var denied = false;
+        if (usesCs && !isSuper)
         {
             var oldCs = existing?.AllScripts().Where(s => IsCSharp(s.Language)).Select(s => s.Code).ToHashSet() ?? new();
-            var newCs = req.Config.AllScripts().Where(s => IsCSharp(s.Language)).Select(s => s.Code);
-            if (newCs.Any(c => !oldCs.Contains(c))) return Results.Json(new { error = CSharpNotAllowed }, statusCode: 403);
+            denied = cfg.AllScripts().Where(s => IsCSharp(s.Language)).Select(s => s.Code).Any(c => !oldCs.Contains(c));
         }
-        return null;
+        return (errors, denied);
     }
-
+    internal const string CSharpNotAllowedText = CSharpNotAllowed;
     private static object ToDto(ChannelRow r, EngineManager engine, bool includeConfig) => new
     {
         id = r.Id, name = r.Name, description = r.Description, enabled = r.Enabled, revision = r.Revision,

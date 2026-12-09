@@ -9,7 +9,8 @@ public sealed record OrganizeRequest(string? Group, string[]? Tags);
 public sealed record SendMessageRequest(string Content, Dictionary<string, string>? SourceMap = null);
 public sealed record TestEmailRequest(string To);
 public sealed record ServerSettingsDto(string? EnvironmentName, string? EnvironmentColor, int AutoLogoutMinutes, string? LoginNotice, bool RequireConsent,
-    string? SmtpHost, int SmtpPort, string? SmtpSecurity, string? SmtpUser, string? SmtpPassword, string? SmtpFrom, int SmtpTimeoutSeconds);
+    string? SmtpHost, int SmtpPort, string? SmtpSecurity, string? SmtpUser, string? SmtpPassword, string? SmtpFrom, int SmtpTimeoutSeconds,
+    string? ServerName = null, string? ConsoleUrl = null);
 
 /// <summary>Day-to-day operations from the Mirth dashboard and settings: pause, send, clear statistics, groups and tags, logs, global maps, server settings.</summary>
 public static class OpsEndpoints
@@ -150,7 +151,7 @@ public static class OpsEndpoints
         {
             var s = await repo.ServerAsync();
             return Results.Ok(new ServerSettingsDto(s.EnvironmentName, s.EnvironmentColor, s.AutoLogoutMinutes, s.LoginNotice, s.RequireConsent,
-                s.SmtpHost, s.SmtpPort, s.SmtpSecurity, s.SmtpUser, s.SmtpPassword.Length > 0 ? SecretMasker.Mask : "", s.SmtpFrom, s.SmtpTimeoutSeconds));
+                s.SmtpHost, s.SmtpPort, s.SmtpSecurity, s.SmtpUser, s.SmtpPassword.Length > 0 ? SecretMasker.Mask : "", s.SmtpFrom, s.SmtpTimeoutSeconds, s.ServerName, s.ConsoleUrl));
         }).RequireAuthorization(Policies.Super);
 
         app.MapPut("/api/settings/server", async (ServerSettingsDto req, HttpContext http, SettingsRepo repo, AuditRepo audit) =>
@@ -159,13 +160,17 @@ public static class OpsEndpoints
             if (!string.IsNullOrEmpty(req.EnvironmentColor) && !Color.IsMatch(req.EnvironmentColor)) return Results.BadRequest(new { error = "Choose a colour like #0f7b4f." });
             if (req.AutoLogoutMinutes is < 0 or > 1440) return Results.BadRequest(new { error = "Auto logout must be 0 to 1440 minutes." });
             if (req.SmtpPort is < 1 or > 65535) return Results.BadRequest(new { error = "Check the mail server port." });
+            if ((req.ServerName?.Length ?? 0) > 80) return Results.BadRequest(new { error = "The server name is too long (80 characters at most)." });
+            var consoleUrl = (req.ConsoleUrl ?? "").Trim();
+            if (consoleUrl.Length > 0 && (!Uri.TryCreate(consoleUrl, UriKind.Absolute, out var cu) || (cu.Scheme != "https" && cu.Scheme != "http"))) return Results.BadRequest(new { error = "The console address must start with https:// or http://." });
             var old = await repo.ServerAsync();
             await repo.SaveServerAsync(new ServerSettings
             {
                 EnvironmentName = req.EnvironmentName?.Trim() ?? "", EnvironmentColor = string.IsNullOrEmpty(req.EnvironmentColor) ? "#0f7b4f" : req.EnvironmentColor,
                 AutoLogoutMinutes = req.AutoLogoutMinutes, LoginNotice = (req.LoginNotice ?? "").Trim(), RequireConsent = req.RequireConsent && !string.IsNullOrWhiteSpace(req.LoginNotice),
                 SmtpHost = req.SmtpHost?.Trim() ?? "", SmtpPort = req.SmtpPort, SmtpSecurity = req.SmtpSecurity ?? "starttls", SmtpUser = req.SmtpUser ?? "",
-                SmtpPassword = req.SmtpPassword == SecretMasker.Mask ? old.SmtpPassword : req.SmtpPassword ?? "", SmtpFrom = req.SmtpFrom ?? "", SmtpTimeoutSeconds = Math.Clamp(req.SmtpTimeoutSeconds, 5, 120)
+                SmtpPassword = req.SmtpPassword == SecretMasker.Mask ? old.SmtpPassword : req.SmtpPassword ?? "", SmtpFrom = req.SmtpFrom ?? "", SmtpTimeoutSeconds = Math.Clamp(req.SmtpTimeoutSeconds, 5, 120),
+                ServerName = req.ServerName?.Trim() ?? "", ConsoleUrl = consoleUrl
             });
             await audit.WriteAsync(http.TenantId(), http.UserId(), http.Email(), "settings.server", "server", "1", new { req.EnvironmentName }, http.Ip());
             return Results.Ok(new { saved = true });

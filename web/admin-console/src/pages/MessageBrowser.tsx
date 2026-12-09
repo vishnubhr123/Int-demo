@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api, authHeaders, type Channel } from '../api'
 import { useAuth } from '../auth'
-import { ContentView } from '../components/MessageContent'
+import { ContentView, download } from '../components/MessageContent'
 import { SendMessageModal } from '../components/SendMessageModal'
 import { StatusTag } from '../components/Tag'
 import { toast } from '../components/Toast'
@@ -11,7 +11,7 @@ import { ErrorText, PageHead, fmt, useAsync } from '../ui'
 interface Msg { id: string; channelId: string; channelName: string; receivedAt: string; processedAt?: string | null; status: string; correlationId?: string | null; error?: string | null; sourceMap: string; originalMessageId?: string | null }
 interface Conn { id: string; messageId: string; destinationName: string; status: string; attempts: number; lastError?: string | null; sentAt?: string | null; createdAt?: string | null }
 interface ListResult { total: number; items: Msg[]; connectors: Record<string, Conn[]> }
-interface Dest { id: string; destinationName: string; status: string; attempts: number; lastError?: string | null; sentAt?: string | null; payload: string; response?: string | null; map?: string | null; createdAt?: string | null }
+interface Dest { id: string; destinationName: string; status: string; attempts: number; lastError?: string | null; sentAt?: string | null; payload: string; sentContent?: string | null; sentName?: string | null; response?: string | null; map?: string | null; createdAt?: string | null }
 interface Detail { message: Msg; raw?: string | null; transformed?: string | null; ack?: string | null; validation?: string | null; destinations: Dest[] }
 
 const STATUSES = ['RECEIVED', 'QUEUED', 'SENT', 'FILTERED', 'ERROR', 'HELD', 'REJECTED', 'PROCESSED']
@@ -241,7 +241,7 @@ function ConnectorDetail({ d, conn, highlight, onConn, onReprocess, onResend }: 
       {active === 'transformed' && <ContentView text={d.transformed} name={base + '-transformed'} highlight={highlight} empty="Not transformed (the message was filtered, failed, or the channel has no transformer)." />}
       {active === 'response' && <ContentView text={d.ack} name={base + '-response'} empty="The source sent no response or acknowledgment for this message." />}
       {active === 'validation' && <ContentView text={d.validation} name={base + '-validation'} />}
-      {active === 'sent' && dest && <ContentView text={dest.payload} name={base + '-sent'} highlight={highlight} empty={dest.status === 'FILTERED' ? 'Filtered: this destination did not send the message.' : 'Nothing sent yet.'} />}
+      {active === 'sent' && dest && <ContentView text={dest.sentContent ?? dest.payload} name={base + '-sent'} fileName={dest.sentName} asWritten={!!dest.sentName} highlight={highlight} empty={dest.status === 'FILTERED' ? 'Filtered: this destination did not send the message.' : 'Nothing sent yet.'} />}
       {active === 'dresponse' && dest && <ContentView text={dest.response} name={base + '-response'} empty="The destination's system gave no answer (or it was not kept)." />}
       {active === 'maps' && <MapsView rows={dest ? parseMap(dest.map) : parseMap(d.message.sourceMap)} title={dest ? 'Channel map when this destination was queued' : 'Source map'} />}
       {active === 'errors' && (errors ? <pre className="log mb-err">{errors}</pre> : <div className="mb-empty">No errors.</div>)}
@@ -251,13 +251,29 @@ function ConnectorDetail({ d, conn, highlight, onConn, onReprocess, onResend }: 
 }
 
 function MapsView({ rows, title }: { rows: [string, string][]; title: string }) {
+  const [open, setOpen] = useState<string | null>(null)
   if (rows.length === 0) return <div className="mb-empty">{title}: empty.</div>
+  // a value that holds a file (X12, EDIFACT, HL7, XML, JSON or several lines) can be opened and downloaded; a map value that
+  // looks like a file name (for example outFile next to outInvoice) is used as its name
+  const names = rows.filter(([, v]) => /^[\w.\-]+\.[A-Za-z0-9]{2,5}$/.test(v)).map(([, v]) => v)
+  const isFile = (v: string) => v.length > 40 && (/^(ISA|UNA|UNB|MSH)/.test(v.trimStart()) || /^[<{[]/.test(v.trimStart()) || v.includes('\n'))
+  const nameFor = (k: string, v: string) => {
+    const kind = /^(ISA|UNA|UNB)/.test(v.trimStart()) ? 'edi' : v.trimStart().startsWith('MSH') ? 'hl7' : v.trimStart().startsWith('<') ? 'xml' : /^[{[]/.test(v.trimStart()) ? 'json' : 'txt'
+    const stem = k.replace(/^(out|ack)?/i, '').toLowerCase()
+    return names.find(n => stem && n.toLowerCase().includes(stem)) ?? names.find(n => n.toLowerCase().includes(k.replace(/\d+$/, '').toLowerCase().slice(0, 3))) ?? `${k}.${kind}`
+  }
   return (
-    <div className="table-scroll" style={{ maxHeight: 360 }}>
-      <table className="dense"><caption className="small muted" style={{ textAlign: 'left' }}>{title}</caption>
-        <thead><tr><th>Name</th><th>Value</th></tr></thead>
-        <tbody>{rows.map(([k, v]) => <tr key={k}><td className="mono small">{k}</td><td className="small mb-val">{v}</td></tr>)}</tbody>
-      </table>
+    <div className="stack">
+      <div className="table-scroll" style={{ maxHeight: 360 }}>
+        <table className="dense"><caption className="small muted" style={{ textAlign: 'left' }}>{title}</caption>
+          <thead><tr><th>Name</th><th>Value</th><th></th></tr></thead>
+          <tbody>{rows.map(([k, v]) => <tr key={k} data-testid={`map-${k}`}><td className="mono small">{k}</td><td className="small mb-val">{v}</td>
+            <td className="row" style={{ flexWrap: 'nowrap' }}>{isFile(v) && <>
+              <button className="sm" onClick={() => setOpen(open === k ? null : k)}>{open === k ? 'Close' : 'View'}</button>
+              <button className="sm" onClick={() => download(v, nameFor(k, v))}>Download</button></>}</td></tr>)}</tbody>
+        </table>
+      </div>
+      {open && <ContentView text={rows.find(([k]) => k === open)?.[1]} name={open} fileName={nameFor(open, rows.find(([k]) => k === open)?.[1] ?? '')} asWritten />}
     </div>
   )
 }

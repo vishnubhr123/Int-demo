@@ -27,6 +27,10 @@ public sealed class HttpSource(ConnectorContext ctx) : ISourceConnector
         return CryptographicOperations.FixedTimeEquals(a, b);
     }
 
+    public bool RequiresClientCertificate => ctx.Config.Get("requireClientCertificate").Equals("true", StringComparison.OrdinalIgnoreCase);
+    /// <summary>Inbound mutual TLS: why the caller's certificate is refused, or null.</summary>
+    public string? ClientCertificateProblem(System.Security.Cryptography.X509Certificates.X509Certificate2? cert) => Tls.CheckClient(cert, ctx.Config);
+
     public Task<SinkResult> ReceiveAsync(InboundMessage m, CancellationToken ct)
         => _sink is null ? throw new InvalidOperationException("Channel is not started.") : _sink(m, ct);
 
@@ -193,7 +197,31 @@ public sealed class MllpSource(ConnectorContext ctx) : ISourceConnector
             try
             {
                 var remote = client.Client.RemoteEndPoint?.ToString() ?? "";
-                var stream = client.GetStream();
+                Stream stream = client.GetStream();
+                if (ctx.Config.Get("tls").Equals("true", StringComparison.OrdinalIgnoreCase))
+                {
+                    var serverCert = ctx.Config.Get("clientCertificate") is { Length: > 0 } pfx ? Tls.LoadPfxForServer(pfx, ctx.Config.Get("clientCertificatePassword"))
+                        : throw new InvalidOperationException("MLLP with TLS needs a server certificate (Server certificate from the store).");
+                    var ssl = new System.Net.Security.SslStream(stream, false, (_, _, _, _) => true);   // the client certificate is checked below
+                    stream = ssl;
+                    var require = ctx.Config.Get("requireClientCertificate").Equals("true", StringComparison.OrdinalIgnoreCase);
+                    using (var hs = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                    {
+                        hs.CancelAfter(TimeSpan.FromSeconds(30));
+                        await ssl.AuthenticateAsServerAsync(new System.Net.Security.SslServerAuthenticationOptions { ServerCertificate = serverCert, ClientCertificateRequired = require, CertificateRevocationCheckMode = System.Security.Cryptography.X509Certificates.X509RevocationMode.NoCheck }, hs.Token);
+                    }
+                    var peer = ssl.RemoteCertificate is null ? null : ssl.RemoteCertificate as System.Security.Cryptography.X509Certificates.X509Certificate2 ?? System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadCertificate(ssl.RemoteCertificate.GetRawCertData());
+                    if (Tls.CheckClient(peer, ctx.Config) is { } why)
+                    {
+                        ctx.Logger.LogWarning("MLLP connection from {Remote} to channel {Channel} refused: {Reason}", remote, ctx.ChannelName, why);
+                        return;
+                    }
+                }
+                else if (ctx.Config.Get("requireClientCertificate").Equals("true", StringComparison.OrdinalIgnoreCase))
+                {
+                    ctx.Logger.LogWarning("MLLP connection from {Remote} to channel {Channel} refused: client certificates need TLS switched on", remote, ctx.ChannelName);
+                    return;
+                }
                 while (!ct.IsCancellationRequested)
                 {
                     var frame = await Mllp.ReadFrameAsync(stream, ctx.Options.MaxMessageBytes, ct);

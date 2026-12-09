@@ -13,7 +13,7 @@ using Microsoft.Extensions.Logging;
 namespace Engine.Runtime.Engine;
 
 /// <summary>A deployed channel: one source connector, its destination connectors, and the processing pipeline.</summary>
-public sealed class ChannelRuntime : IAsyncDisposable
+public sealed partial class ChannelRuntime : IAsyncDisposable
 {
     private readonly MessageRepo _messages;
     private readonly ScriptRunner _scripts;
@@ -164,7 +164,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
         var d = Config.Destinations.FirstOrDefault(x => x.Name.Equals(destination, StringComparison.OrdinalIgnoreCase));
         if (d?.ResponseTransformer is not { Enabled: true } rt || string.IsNullOrWhiteSpace(rt.Code)) return response;
         var ctx = await NewContextAsync(response ?? "", ct, channelMap.ToDictionary(k => k.Key, k => (object?)k.Value), sourceMap.ToDictionary(k => k.Key, k => (object?)k.Value));
-        return await _scripts.TransformAsync(rt, ctx, ct);
+        return await StepAsync(d.Name, "Response transformer", rt, ctx, ct);
     }
 
     /// <summary>"Respond from" a destination: waits until that destination was sent (or failed for good) and returns its response.</summary>
@@ -266,8 +266,13 @@ public sealed class ChannelRuntime : IAsyncDisposable
             foreach (var m in new[] { Config.Mapping }.Concat(Config.Destinations.Select(d => d.Mapping)).Where(m => m is { Enabled: true }))
                 await _mappings.GetPublishedAsync(TenantId, m!.MappingId, ct);
             foreach (var d in Config.Destinations.Where(d => d.Enabled))
-                Destinations[d.Name] = ConnectorFactory.CreateDestination(
-                    new ConnectorContext(TenantId, ChannelId, Name, d, _options, _log, router));
+            {
+                var dctx = new ConnectorContext(TenantId, ChannelId, Name, d, _options, _log, router);
+                // shadow mode: nothing leaves the server, every outside destination is captured instead
+                Destinations[d.Name] = _options.ShadowMode && !d.Type.Equals("channel", StringComparison.OrdinalIgnoreCase)
+                    ? new global::Engine.Runtime.Connectors.CaptureDestination(dctx, d.Type)
+                    : ConnectorFactory.CreateDestination(dctx);
+            }
             _sourceCtx = new ConnectorContext(TenantId, ChannelId, Name, Config.Source, _options, _log, router);
             if (startSource) await StartSourceAsync(ct);
         }
@@ -318,6 +323,9 @@ public sealed class ChannelRuntime : IAsyncDisposable
 
     public async Task<SinkResult> ReceiveAsync(InboundMessage m, Guid? originalId, CancellationToken ct)
     {
+        // tenant limits: listeners that can answer (HTTP, SOAP, FHIR, AS2) refuse with 429; other sources are slowed down
+        if (originalId is null && global::Engine.Runtime.Cluster.QuotaService.Current is { } quotas)
+            await quotas.IntakeAsync(TenantId, Config.Source.Type is "http" or "soap" or "fhir" or "as2", ct);
         Interlocked.Increment(ref _received);
         if (m.Content.Length > _options.MaxMessageBytes)
         {
@@ -334,7 +342,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
             finally { LargeGate(_options).Release(); }
         }
         // 997 / 999 from a partner: match it to the groups we sent
-        if (X12AckTracking.Store is { } acks && m.Content.AsSpan().TrimStart().StartsWith("ISA") && m.Content.Contains("FA", StringComparison.Ordinal))
+        if (X12AckTracking.Store is { } acks && m.Content.AsSpan().TrimStart().StartsWith("ISA") && (m.Content.Contains("FA", StringComparison.Ordinal) || m.Content.Contains("TA1", StringComparison.Ordinal)))
             await acks.RecordAckAsync(TenantId, ChannelId, r.MessageId, m.Content, ct);
         // reprocessing from the console never waits for a response
         return originalId is null ? await WithResponseAsync(r, ct) : r;
@@ -347,9 +355,16 @@ public sealed class ChannelRuntime : IAsyncDisposable
     {
         Interlocked.Increment(ref _receiving);
         LastReceivedAt = DateTime.UtcNow;
+        using var span = global::Engine.Runtime.Cluster.NbTelemetry.Traces.StartActivity("intake");
+        span?.SetTag("nexbridge.tenant", TenantId); span?.SetTag("nexbridge.channel", Name); span?.SetTag("nexbridge.source", Config.Source.Type);
         try
         {
             var r = await ProcessCoreAsync(m, originalId, ct);
+            span?.SetTag("nexbridge.message.id", r.MessageId); span?.SetTag("nexbridge.status", r.Status);
+            var tags = new[] { global::Engine.Runtime.Cluster.NbTelemetry.T("tenant", TenantId.ToString()), global::Engine.Runtime.Cluster.NbTelemetry.T("channel", Name) };
+            global::Engine.Runtime.Cluster.NbTelemetry.Received.Add(1, tags);
+            if (r.Status == MessageStatus.Filtered) global::Engine.Runtime.Cluster.NbTelemetry.Filtered.Add(1, tags);
+            else if (r.Status == MessageStatus.Error) { global::Engine.Runtime.Cluster.NbTelemetry.Errored.Add(1, tags); span?.SetStatus(System.Diagnostics.ActivityStatusCode.Error); }
             Log("Source", r.Status switch { "ERROR" => "Error", "FILTERED" => "Filtered", "DUPLICATE" => "Duplicate skipped", _ => "Received" },
                 (m.SourceMap.TryGetValue("filename", out var fn) ? fn + " " : "") + (r.Error ?? $"{m.Content.Length:N0} characters"));
             return r;
@@ -364,7 +379,9 @@ public sealed class ChannelRuntime : IAsyncDisposable
         List<ExtractedAttachment> attachments;
         try { (m, attachments) = ExtractAttachments(m); }
         catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { attachments = []; _log.LogWarning("Attachment pattern of channel {Channel} took too long; the message is kept whole", Name); }
-        try { id = await _messages.CreateAsync(TenantId, ChannelId, m.CorrelationId, m.SourceMap, m.Content, originalId, ct, originalId is null ? m.DedupKey : null); }
+        // the trading partner (partner portal): uploader, AS2 id or X12 sender / receiver ids
+        var partnerId = await global::Engine.Runtime.Portal.PartnerDirectory.RecognizeAsync(TenantId, m.SourceMap, m.Content, ct);
+        try { id = await _messages.CreateAsync(TenantId, ChannelId, m.CorrelationId, m.SourceMap, m.Content, originalId, ct, originalId is null ? m.DedupKey : null, partnerId); }
         catch (DuplicateMessageException dup) { return new SinkResult(dup.ExistingId, "DUPLICATE", null); }
         if (attachments.Count > 0 && _attachments is not null)
             await _attachments.AddAsync(TenantId, id, attachments.Select(a => (a.Id, a.MimeType, a.Content)), ct);
@@ -380,19 +397,25 @@ public sealed class ChannelRuntime : IAsyncDisposable
                 SourceMap = m.SourceMap.ToDictionary(k => k.Key, k => (object?)k.Value),
                 Destinations = new DestinationSet(Config.Destinations.Select(d => d.Name))
             };
-            if (_tenantSettings.GlobalPreprocessor is { Enabled: true } gpre) ctx.Msg = await _scripts.TransformAsync(gpre, ctx, ct);
-            if (Config.Preprocessor is { } pre) ctx.Msg = await _scripts.TransformAsync(pre, ctx, ct);
+            if (_tenantSettings.GlobalPreprocessor is { Enabled: true } gpre) ctx.Msg = await StepAsync("Source", "Global preprocessor", gpre, ctx, ct);
+            if (Config.Preprocessor is { } pre) ctx.Msg = await StepAsync("Source", "Preprocessor", pre, ctx, ct);
 
             string? x12Error = null;
             if (Config.X12 is { Enabled: true } x12)
             {
-                (ackText, x12Error) = await ValidateX12Async(ctx.Msg, x12, extra, ct);
+                (ackText, x12Error) = await ValidateX12Async(ctx.Msg, x12, extra, ct, as2From: m.SourceMap.GetValueOrDefault("as2From") ?? "");
                 if (ackText is not null) extra["ack"] = ackText;
             }
 
+            // an unreadable envelope is held (with a rejecting TA1 to the partner when the ISA could be read)
+            if (extra.Remove(X12HoldKey, out var holdReason))
+            {
+                await _messages.CompleteAsync(TenantId, id, null, MessageStatus.Held, holdReason, AckOnly(ackText), ct, extra);
+                return new SinkResult(id, MessageStatus.Held, holdReason);
+            }
             if (x12Error is not null) throw new ProcessingException(x12Error);
 
-            if (Config.Filter is { } filter && !await _scripts.FilterAsync(filter, ctx, ct))
+            if (Config.Filter is { } filter && !await FilterStepAsync("Source", "Source filter", filter, ctx, ct))
             {
                 await _messages.CompleteAsync(TenantId, id, null, MessageStatus.Filtered, null, AckOnly(ackText), ct, extra);
                 return new SinkResult(id, MessageStatus.Filtered, null);
@@ -416,7 +439,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
             }
             if (Config.InvoiceRule is { Enabled: true } ir) ctx.Msg = await Task.Run(() => InvoiceRuleStep.Apply(ir, ctx.Msg, extra), ct);
             if (Config.Mapping is { Enabled: true } mr) ctx.Msg = await RunMappingAsync(mr, ctx.Msg, ct);
-            if (Config.Transformer is { } tr) ctx.Msg = await _scripts.TransformAsync(tr, ctx, ct);
+            if (Config.Transformer is { } tr) ctx.Msg = await StepAsync("Source", "Source transformer", tr, ctx, ct);
             var transformed = ctx.Msg;
 
             var dests = new List<NewDestination>();
@@ -444,13 +467,13 @@ public sealed class ChannelRuntime : IAsyncDisposable
                 {
                     Msg = routed, Library = library, Route = RouteFn(ct), TenantId = TenantId, Config = _config, GlobalMap = _globalMap, SourceMap = ctx.SourceMap, ChannelMap = ctx.ChannelMap
                 };
-                if (d.Filter is { } df && !await _scripts.FilterAsync(df, dctx, ct))
+                if (d.Filter is { } df && !await FilterStepAsync(d.Name, "Destination filter", df, dctx, ct))
                 {
                     dests.Add(new NewDestination(d.Name, DestStatus.Filtered, "", "{}"));
                     continue;
                 }
                 if (d.Mapping is { Enabled: true } dm) dctx.Msg = await RunMappingAsync(dm, dctx.Msg, ct);
-                var payload = d.Transformer is { } dt ? await _scripts.TransformAsync(dt, dctx, ct) : dctx.Msg;
+                var payload = d.Transformer is { } dt ? await StepAsync(d.Name, d.Type == "script" ? "JavaScript Writer" : "Destination transformer", dt, dctx, ct) : dctx.Msg;
                 // Mirth "Wait for previous destination": queued only after the deliveries above it are done
                 var waits = d.WaitForPrevious && dests.Any(x => x.Status is DestStatus.Queued or DestStatus.Waiting);
                 dests.Add(new NewDestination(d.Name, waits ? DestStatus.Waiting : DestStatus.Queued, payload, MapToJson(dctx.ChannelMap)));
@@ -477,11 +500,28 @@ public sealed class ChannelRuntime : IAsyncDisposable
         catch (Exception ex) when (ex is ScriptException or ProcessingException or FormatException2 or X12ParseException)
         {
             Interlocked.Increment(ref _errors);
-            _log.LogWarning("Channel {Channel} message {Id} failed: {Error}", Name, id, ex.Message);
-            await _messages.CompleteAsync(TenantId, id, null, MessageStatus.Error, ex.Message, AckOnly(ackText), CancellationToken.None, extra);
+            // values in X12 validation errors can be patient data: they are not written to the log
+            _log.LogWarning("Channel {Channel} message {Id} failed: {Error}", Name, id, ex is ProcessingException or X12ParseException ? ErrorReport.MaskValues(ex.Message) : ErrorReport.Summary(ex.Message));
+            // the stored error is the full report (connector, script, line, source code, details); the first line is the summary
+            var report = ex is ScriptException se ? ErrorReport.ForScript(Name, se) : ex.Message;
+            await _messages.CompleteAsync(TenantId, id, null, MessageStatus.Error, report, AckOnly(ackText), CancellationToken.None, extra);
             try { await SaveMetadataAsync(id, m.Content, null, CancellationToken.None); } catch (Exception mex) { _log.LogDebug(mex, "metadata"); }
             return new SinkResult(id, MessageStatus.Error, ex.Message);
         }
+    }
+
+    /// <summary>Runs a script step and labels a failure with the connector and the script, for the error report.</summary>
+    private async Task<string> StepAsync(string connector, string source, ScriptConfig script, ScriptContext ctx, CancellationToken ct)
+    {
+        using var span = global::Engine.Runtime.Cluster.NbTelemetry.Traces.StartActivity("script");
+        span?.SetTag("nexbridge.connector", connector); span?.SetTag("nexbridge.script", source);
+        try { return await _scripts.TransformAsync(script, ctx, ct); }
+        catch (ScriptException ex) { ex.Connector ??= connector; ex.ScriptSource ??= source; throw; }
+    }
+    private async Task<bool> FilterStepAsync(string connector, string source, ScriptConfig script, ScriptContext ctx, CancellationToken ct)
+    {
+        try { return await _scripts.FilterAsync(script, ctx, ct); }
+        catch (ScriptException ex) { ex.Connector ??= connector; ex.ScriptSource ??= source; throw; }
     }
 
     /// <summary>When a message fails, acknowledgment destinations still get their (rejecting) acknowledgment.</summary>
@@ -495,7 +535,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
         "documentType" => d.DocumentType, _ => d.Customer.Platform
     };
 
-    private async Task<(string Json, List<DocumentRow> Rows, bool Held, string? Reason, List<global::Engine.Canonical.CanonicalInvoice> Docs)> RunProfileAsync(ProfileRef pref, string content, Guid messageId, Dictionary<string, string> extra, CancellationToken ct)
+    private async Task<(string Json, List<DocumentRow> Rows, bool Held, string? Reason, List<global::Engine.Canonical.CanonicalInvoice> Docs)> RunProfileAsync(ProfileRef pref, string content, Guid messageId, Dictionary<string, string> extra, CancellationToken ct, bool dryRun = false)
     {
         if (_profiles is null) throw new ProcessingException("Vendor profiles are not available on this server.");
         var approved = await _profiles.ApprovedAsync(TenantId, pref.ProfileId, ct)
@@ -503,7 +543,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
         var profile = global::Engine.Canonical.VendorProfile.FromJson(approved.Definition);
         var result = await Task.Run(() => global::Engine.Canonical.Pipeline.Run(profile, content), ct);
         // the same invoice from the same vendor is delivered once
-        if (_documents is not null)
+        if (_documents is not null && !dryRun)
             foreach (var d in result.Documents.Where(d => !d.Held && d.InvoiceNumber.Length > 0))
                 if (await _documents.SeenAsync(TenantId, pref.ProfileId, d.InvoiceNumber, messageId, ct))
                     d.Holds.Add(new global::Engine.Canonical.Hold { Code = "DUPLICATE", Message = $"Invoice {d.InvoiceNumber} from {profile.Vendor} was already delivered." });
@@ -521,54 +561,84 @@ public sealed class ChannelRuntime : IAsyncDisposable
         return (json, rows, true, $"Held ({codes}): {first}", result.Documents);
     }
 
-    private async Task<string> RunMappingAsync(MappingRef r, string input, CancellationToken ct)
+    private async Task<string> RunMappingAsync(MappingRef r, string input, CancellationToken ct, bool dryRun = false)
     {
         var (def, _) = await _mappings.GetPublishedAsync(TenantId, r.MappingId, ct);
         var controls = new Queue<int>();
         if (def.TargetFormat == "x12")
         {
-            var first = await _controls.AllocateAsync(TenantId, "x12-out", 20, ct);
+            var first = dryRun ? 1 : await _controls.AllocateAsync(TenantId, "x12-out", 20, ct);
             for (var i = 0; i < 20; i++) controls.Enqueue(ControlNumberRepo.Wrap(first + i));
         }
         var result = await Task.Run(() => MappingEngine.Run(def, input, new MappingRunOptions { NextControl = () => controls.Count > 0 ? controls.Dequeue() : 1 }), ct);
         return result.Output;
     }
 
-    private async Task<(string? Ack, string? Error)> ValidateX12Async(string text, X12Options x12, Dictionary<string, string> extra, CancellationToken ct)
+    private async Task<(string? Ack, string? Error)> ValidateX12Async(string text, X12Options x12, Dictionary<string, string> extra, CancellationToken ct, bool dryRun = false, string as2From = "")
     {
         List<X12Interchange> ics;
         try { ics = X12Parser.Parse(text); }
-        catch (X12ParseException ex) { return (null, "Not a valid X12 file: " + ex.Message); }
+        catch (X12ParseException ex)
+        {
+            if (!text.AsSpan().TrimStart().StartsWith("ISA")) return (null, "Not a valid X12 file: " + ex.Message);
+            extra[X12HoldKey] = "Held: the X12 envelope cannot be read (" + ex.Message + "). Fix the file or ask the partner to resend it, then reprocess.";
+            return (null, null);
+        }
 
         var schemas = X12Schemas.Default;
         // base checks (envelopes, structure, element syntax), then the implementation guide when the channel names one
         var perInterchange = ics.Select(ic => (Ic: ic, V: X12Validator.Validate(ic, schemas))).ToList();
         var used = new SortedSet<string>(StringComparer.Ordinal);
+        var overlayNotes = new SortedSet<string>(StringComparer.Ordinal);
+        // partner overlays (companion guides) of this tenant, matched by ISA06/ISA08, GS02/GS03 or the AS2 id
+        var overlays = string.IsNullOrWhiteSpace(x12.Guide) ? [] : await X12OverlayCache.ForTenantAsync(TenantId, ct);
         if (!string.IsNullOrWhiteSpace(x12.Guide))
             foreach (var (ic, v) in perInterchange)
                 IgValidator.Validate(ic, v, (g, t) =>
                 {
                     var pack = x12.Guide.Equals("auto", StringComparison.OrdinalIgnoreCase)
                         ? GuideRegistry.Default.ForTransaction(t.SetId, t.St.E(3), g.Gs.E(8))
-                        : GuideRegistry.Default.Resolve(x12.Guide) is { } p && p.Set == t.SetId ? p : null;
+                        : GuideRegistry.Default.Resolve(x12.Guide, t.SetId);
                     if (pack is null) return null;
+                    var overlay = overlays.FirstOrDefault(o => o.Row.Guide == pack.Guide && o.Partner.Matches(ic.Isa.E(6), ic.Isa.E(8), g.Gs.E(2), g.Gs.E(3), as2From));
+                    if (overlay is not null)
+                    {
+                        var (og, err) = X12OverlayCache.Compile(pack, overlay);
+                        if (og is not null) { lock (used) used.Add($"{pack.Id} with partner overlay {overlay.Row.Name} v{overlay.Row.Version}"); return og; }
+                        lock (overlayNotes) overlayNotes.Add($"Partner overlay {overlay.Row.Name} v{overlay.Row.Version} was not applied: {err}");
+                    }
                     lock (used) used.Add(pack.Id);
-                    return CompiledGuides.GetOrAdd(pack.Id, _ => new CompiledGuide(pack));
+                    return CompiledGuides.GetOrAdd(pack.Set + ":" + pack.Id, _ => new CompiledGuide(pack));
                 });
         var validation = new X12ValidationResult();
         foreach (var (_, v) in perInterchange) validation.Issues.AddRange(v.Issues);
         var lines = X12Ack.Describe(validation);
         if (!string.IsNullOrWhiteSpace(x12.Guide))
             lines.Insert(0, used.Count > 0 ? "Checked against implementation guide " + string.Join(", ", used) + "." : $"No implementation guide matched ({x12.Guide}); base X12 checks only.");
+        lines.InsertRange(Math.Min(1, lines.Count), overlayNotes);
         if (lines.Count > 0) extra["validation"] = string.Join("\n", lines);
         var ackKind = x12.AckKind == "auto"
             ? (ics.SelectMany(i => i.Groups).Any(g => g.Gs.E(8).StartsWith("005010X", StringComparison.Ordinal)) ? "999" : "997")
             : x12.AckKind;
 
         string? ack = null;
+        // TA1: when the partner asks for it (ISA14 = 1) or the envelope itself is wrong
+        var ta1 = new StringBuilder();
+        var envelopeBad = new List<string>();
+        foreach (var (ic, v) in perInterchange)
+        {
+            var env = v.Issues.Concat(ic.ParseIssues).Where(i => i.Level == IssueLevel.Interchange && (i.IsError || i.Code == 0 && i.Message.Contains("missing", StringComparison.Ordinal))).ToList();
+            if (ic.Isa.E(14) != "1" && env.Count == 0) continue;
+            var note = env.Count == 0 ? "000" : env.Any(i => i.Message.Contains("IEA02", StringComparison.Ordinal)) ? "001" : env.Any(i => i.Message.Contains("IEA01", StringComparison.Ordinal)) ? "021"
+                : env.Any(i => i.Message.Contains("IEA trailer is missing", StringComparison.Ordinal) || i.Message.Contains("no terminator", StringComparison.Ordinal)) ? "023" : "024";
+            var ctl = dryRun ? 1 : await _controls.AllocateAsync(TenantId, "x12-ack", 1, ct);
+            ta1.Append(X12Ack.BuildTa1(ic, env.Count == 0, note, () => ControlNumberRepo.Wrap(ctl))).Append('\n');
+            if (env.Count > 0) envelopeBad.Add($"interchange {ic.Isa.E(13)}: TA1 R {note} ({Ta1Notes.Meaning(note)})");
+        }
+        if (envelopeBad.Count > 0) extra[X12HoldKey] = "Held: the X12 envelope is wrong (" + string.Join("; ", envelopeBad) + "). A rejecting TA1 was returned.";
         if (ackKind is "997" or "999")
         {
-            var first = await _controls.AllocateAsync(TenantId, "x12-ack", ics.Count * 20, ct);
+            var first = dryRun ? 1 : await _controls.AllocateAsync(TenantId, "x12-ack", ics.Count * 20, ct);
             var q = new Queue<int>();
             for (var i = 0; i < ics.Count * 20; i++) q.Enqueue(ControlNumberRepo.Wrap(first + i));
             var sb = new StringBuilder();
@@ -579,6 +649,8 @@ public sealed class ChannelRuntime : IAsyncDisposable
             }
             ack = sb.ToString();
         }
+        if (ta1.Length > 0) ack = ta1.ToString() + (ack ?? "");
+        if (ack is not null) ack = ack.TrimEnd('\n');
         if (validation.HasErrors && x12.RejectInvalid)
         {
             var errs = validation.Issues.Where(i => i.IsError).Take(3).Select(i => i.Message);
@@ -587,6 +659,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
         return (ack, null);
     }
 
+    private const string X12HoldKey = "__x12hold";
     /// <summary>Compiled implementation guides, shared by all channels (a pack version never changes once loaded).</summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CompiledGuide> CompiledGuides = new(StringComparer.Ordinal);
     private static string MapToJson(Dictionary<string, object?> map)

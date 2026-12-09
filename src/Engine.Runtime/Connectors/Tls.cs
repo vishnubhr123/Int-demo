@@ -38,6 +38,13 @@ public static class Tls
         catch (System.Security.Cryptography.CryptographicException ex) { throw new ArgumentException("The client certificate could not be opened (wrong password or not a PFX file): " + ex.Message); }
     }
 
+    /// <summary>A server certificate for a TLS listener. Windows (SChannel) cannot use keys loaded as ephemeral, so there the key is loaded normally.</summary>
+    public static X509Certificate2 LoadPfxForServer(string base64, string password)
+    {
+        if (!OperatingSystem.IsWindows()) return LoadPfx(base64, password);
+        try { return X509CertificateLoader.LoadPkcs12(Convert.FromBase64String(base64.Trim()), password, X509KeyStorageFlags.UserKeySet); }
+        catch (Exception ex) when (ex is FormatException or System.Security.Cryptography.CryptographicException) { throw new ArgumentException("The server certificate could not be opened: " + ex.Message); }
+    }
     public static X509Certificate2Collection LoadPem(string pem)
     {
         var c = new X509Certificate2Collection();
@@ -57,6 +64,35 @@ public static class Tls
         chain.ChainPolicy.CustomTrustStore.AddRange(cas);
         chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
         return chain.Build(cert as X509Certificate2 ?? X509CertificateLoader.LoadCertificate(cert.GetRawCertData()));
+    }
+
+    /// <summary>
+    /// Inbound mutual TLS: why a caller's certificate is refused (null = accepted, or not required). The certificate must be present,
+    /// within its dates, chain to the trusted CA (trustedCaCertificate, resolved from trustedCaName) and, when pins are set, be one of them.
+    /// The reason names the certificate by subject and thumbprint only.
+    /// </summary>
+    public static string? CheckClient(X509Certificate2? cert, ConnectorConfig cfg)
+    {
+        if (!cfg.Get("requireClientCertificate").Equals("true", StringComparison.OrdinalIgnoreCase)) return null;
+        if (cert is null) return "no client certificate was presented";
+        var who = $"{cert.Subject} ({cert.Thumbprint})";
+        var now = DateTime.Now;
+        if (cert.NotAfter < now) return $"certificate {who} expired on {cert.NotAfter:yyyy-MM-dd}";
+        if (cert.NotBefore > now) return $"certificate {who} is not valid before {cert.NotBefore:yyyy-MM-dd}";
+        var pem = cfg.Get("trustedCaCertificate");
+        if (pem.Length == 0) return "no trusted CA is set for client certificates";
+        using var chain = new X509Chain();
+        chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        chain.ChainPolicy.CustomTrustStore.AddRange(LoadPem(pem));
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        if (!chain.Build(cert)) return $"certificate {who} is not issued by the trusted CA";
+        var pins = cfg.Get("clientCertificateThumbprints").Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(p => p.Replace(":", "").ToUpperInvariant()).ToList();
+        if (pins.Count > 0)
+        {
+            var sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(cert.RawData));
+            if (!pins.Contains(cert.Thumbprint.ToUpperInvariant()) && !pins.Contains(sha256)) return $"certificate {who} is not one of the allowed certificates";
+        }
+        return null;
     }
 
     /// <summary>What the certificates say (for the connection test).</summary>

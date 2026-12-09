@@ -18,6 +18,12 @@ const Mappings = lazy(() => import('./pages/Mappings').then(m => ({ default: m.M
 const MappingStudio = lazy(() => import('./pages/MappingStudio').then(m => ({ default: m.MappingStudio })))
 const Messages = lazy(() => import('./pages/Messages').then(m => ({ default: m.Messages })))
 const Guides = lazy(() => import('./pages/Guides').then(m => ({ default: m.Guides })))
+const Transactions = lazy(() => import('./pages/Transactions').then(m => ({ default: m.Transactions })))
+const Environments = lazy(() => import('./pages/Environments').then(m => ({ default: m.Environments })))
+const Security = lazy(() => import('./pages/Security').then(m => ({ default: m.Security })))
+const ApiTokens = lazy(() => import('./pages/ApiTokens').then(m => ({ default: m.ApiTokens })))
+const PortalPartners = lazy(() => import('./pages/PortalPartners').then(m => ({ default: m.PortalPartners })))
+const PartnerPortal = lazy(() => import('./pages/PartnerPortal').then(m => ({ default: m.PartnerPortal })))
 const X12Acks = lazy(() => import('./pages/X12Acks').then(m => ({ default: m.X12Acks })))
 const As2Receipts = lazy(() => import('./pages/As2Receipts').then(m => ({ default: m.As2Receipts })))
 const MessageBrowser = lazy(() => import('./pages/MessageBrowser').then(m => ({ default: m.MessageBrowser })))
@@ -183,7 +189,9 @@ function Shell() {
           <Item to="/messages" icon="messages" label="Messages" />
           <Item to="/message-browser" icon="search" label="Message browser" />
           <Item to="/as2-receipts" icon="shield" label="AS2 receipts" />
-          <Item to="/x12-acks" icon="check" label="997 tracking" />
+          <Item to="/transactions" icon="portal" label="Transactions" />
+            <Item to="/portal-partners" icon="users" label="Partner portal" />
+            <Item to="/x12-acks" icon="check" label="997 tracking" />
           <Item to="/guides" icon="code" label="EDI guides" />
           <Item to="/monitoring" icon="health" label="Health" />
           <Item to="/alerts" icon="alerts" label="Alerts" />
@@ -201,6 +209,9 @@ function Shell() {
           <Item to="/certificates" icon="shield" label="Certificates" />
           <Item to="/partners" icon="users" label="Partners" />
           {can('Editor') && <Item to="/import" icon="import" label="Import from Mirth" />}
+          {can('Editor') && <Item to="/environments" icon="import" label="Environments" />}
+          <Item to="/api-tokens" icon="key" label="API tokens" />
+          <Item to="/security" icon="shield" label="Security" />
           <div className="section">Help</div>
           <Item to="/assistant" icon="assistant" label="Assistant" />
           {can('Admin') && <div className="section">Administration</div>}
@@ -241,6 +252,11 @@ function Shell() {
           <Route path="/as2-receipts" element={page(<As2Receipts />, true)} />
           <Route path="/x12-acks" element={page(<X12Acks />, true)} />
           <Route path="/guides" element={page(<Guides />, true)} />
+          <Route path="/transactions" element={page(<Transactions />, true)} />
+          <Route path="/portal-partners" element={page(<PortalPartners />, true)} />
+          <Route path="/api-tokens" element={page(<ApiTokens />, true)} />
+          <Route path="/security" element={page(<Security />)} />
+          <Route path="/environments" element={page(<Environments />)} />
           <Route path="/monitoring" element={page(<HealthPage />, true)} />
           <Route path="/mappings" element={page(<Mappings />, true)} />
           <Route path="/mappings/:id" element={page(<MappingStudio />)} />
@@ -280,6 +296,8 @@ function Gate() {
   if (loading) return <p className="muted pad">Loading…</p>
   if (!me) return <Login />
   if (me.mustChangePassword) return <ChangePassword />
+  // trading partners get the partner portal only
+  if (me.role === 'Partner') return <Suspense fallback={<p className="muted pad">Loading…</p>}><PartnerPortal /></Suspense>
   return <Shell />
 }
 

@@ -504,3 +504,11 @@ oncare-harness-main/
 
 # internal leadership material, not part of the code
 docs/Proplsa-integration-platform-vision-and-first-steps.pdf
+
+# Terraform working files and real variable files (account ids, names)
+infra/terraform/.terraform/
+infra/terraform/.terraform.lock.hcl
+infra/terraform/*.tfstate*
+infra/terraform/*.tfvars
+!infra/terraform/*.tfvars.example
+infra/terraform/ci_backend_override.tf

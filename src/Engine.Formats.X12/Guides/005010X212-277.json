@@ -1,0 +1,41 @@
+{
+  "guide": "005010X212", "standard": "X12", "version": "2026.1", "set": "277", "functionalId": "HN",
+  "title": "Health Care Claim Status Response (277)", "status": "active",
+  "source": "NexBridge starter pack, authored from public CMS and payer companion-guide material. It is not the ASC X12 TR3 text.",
+  "coverage": {
+    "covered": ["payer, receiver, provider, subscriber and dependent loops with HL levels 20 > 21 > 19 > 22 > 23", "claim and service line status (STC) with category and status code form", "tracking numbers and claim identifiers", "dates"],
+    "notCovered": ["claim status category and claim status code lists (external code lists, checked for form only)"]
+  },
+  "segmentDefs": { "NM1": { "elements": 12 }, "REF": { "elements": 4 }, "DMG": { "elements": 11 }, "PER": { "elements": 9 }, "BHT": { "elements": 6 },
+    "SVC": { "elements": 7 }, "STC": { "name": "Status Information", "elements": 12 } },
+  "loopTemplates": {
+    "CLAIM": { "loop": "2200D", "name": "Claim Status Tracking Number", "usage": "S", "max": "unbounded", "items": [
+      { "seg": "TRN", "usage": "R", "elements": [ { "pos": 1, "usage": "R", "codes": ["2"] }, { "pos": 2, "usage": "R" } ] },
+      { "seg": "STC", "usage": "R", "max": "unbounded", "elements": [
+        { "pos": 1, "sub": 1, "usage": "R", "pattern": "[A-Z]\\d{1,2}|D0|E[0-4]" }, { "pos": 1, "sub": 2, "usage": "R", "pattern": "\\d{1,5}" }, { "pos": 2, "usage": "R", "check": "date" } ] },
+      { "seg": "REF", "usage": "S", "max": 3 },
+      { "seg": "DTP", "usage": "S", "max": 2 },
+      { "loop": "2220D", "name": "Service Line Information", "usage": "S", "max": "unbounded", "items": [
+        { "seg": "SVC", "usage": "R" }, { "seg": "STC", "usage": "R", "max": "unbounded" }, { "seg": "REF", "usage": "S", "max": 2 }, { "seg": "DTP", "usage": "S" } ] } ] }
+  },
+  "items": [
+    { "seg": "BHT", "usage": "R", "elements": [ { "pos": 1, "usage": "R", "codes": ["0010"] }, { "pos": 2, "usage": "R", "codes": ["08"] }, { "pos": 4, "usage": "R", "check": "date" } ] },
+    { "loop": "2000A", "name": "Information Source Level", "usage": "R", "max": "unbounded", "hl": { "level": "20", "parents": [] }, "items": [
+      { "seg": "HL", "usage": "R", "variant": { "HL03": ["20"] } },
+      { "loop": "2100A", "name": "Payer Name", "usage": "R", "items": [ { "seg": "NM1", "usage": "R", "variant": { "NM101": ["PR"] } }, { "seg": "PER", "usage": "S", "max": 2 } ] },
+      { "loop": "2000B", "name": "Information Receiver Level", "usage": "R", "max": "unbounded", "hl": { "level": "21", "parents": ["20"] }, "items": [
+        { "seg": "HL", "usage": "R", "variant": { "HL03": ["21"] } },
+        { "loop": "2100B", "name": "Information Receiver Name", "usage": "R", "items": [ { "seg": "NM1", "usage": "R", "variant": { "NM101": ["41"] } } ] },
+        { "loop": "2000C", "name": "Service Provider Level", "usage": "R", "max": "unbounded", "hl": { "level": "19", "parents": ["21"] }, "items": [
+          { "seg": "HL", "usage": "R", "variant": { "HL03": ["19"] } },
+          { "loop": "2100C", "name": "Provider Name", "usage": "R", "items": [ { "seg": "NM1", "usage": "R", "variant": { "NM101": ["1P"] } } ] },
+          { "loop": "2000D", "name": "Subscriber Level", "usage": "R", "max": "unbounded", "hl": { "level": "22", "parents": ["19"] }, "items": [
+            { "seg": "HL", "usage": "R", "variant": { "HL03": ["22"] } },
+            { "loop": "2100D", "name": "Subscriber Name", "usage": "R", "items": [ { "seg": "NM1", "usage": "R", "variant": { "NM101": ["IL"] } } ] },
+            { "use": "CLAIM" },
+            { "loop": "2000E", "name": "Dependent Level", "usage": "S", "max": "unbounded", "hl": { "level": "23", "parents": ["22"] }, "items": [
+              { "seg": "HL", "usage": "R", "variant": { "HL03": ["23"] } },
+              { "loop": "2100E", "name": "Dependent Name", "usage": "R", "items": [ { "seg": "NM1", "usage": "R", "variant": { "NM101": ["QC"] } } ] },
+              { "use": "CLAIM", "loop": "2200E", "usage": "R" } ] } ] } ] } ] } ] }
+  ]
+}

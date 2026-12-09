@@ -71,7 +71,7 @@ export function formatContent(text: string, kind: ContentKind = detectKind(text)
 
 const KIND_LABEL: Record<ContentKind, string> = { x12: 'X12', edifact: 'EDIFACT', hl7: 'HL7 v2', xml: 'XML', json: 'JSON', text: 'Text' }
 
-function download(text: string, name: string) {
+export function download(text: string, name: string) {
   const a = document.createElement('a')
   a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }))
   a.download = name
@@ -80,8 +80,9 @@ function download(text: string, name: string) {
 }
 
 /** A message part with Format, Wrap, Copy and Download, line numbers and highlighted search text. */
-export function ContentView({ text, name, highlight, empty = '(empty)' }: { text?: string | null; name: string; highlight?: string; empty?: string }) {
-  const [formatted, setFormatted] = useState(true)
+export function ContentView({ text, name, highlight, empty = '(empty)', fileName, asWritten }: { text?: string | null; name: string; highlight?: string; empty?: string; fileName?: string | null; asWritten?: boolean }) {
+  // a written file is shown as it is on disk (Format off), so what you see is exactly the file
+  const [formatted, setFormatted] = useState(!asWritten)
   const [wrap, setWrap] = useState(false)
   const kind = useMemo(() => detectKind(text ?? ''), [text])
   const shown = useMemo(() => (text ? (formatted ? formatContent(text, kind) : text) : ''), [text, formatted, kind])
@@ -98,12 +99,13 @@ export function ContentView({ text, name, highlight, empty = '(empty)' }: { text
     <div className="mb-content">
       <div className="mb-content-bar">
         <span className="pill sm">{KIND_LABEL[kind]}</span>
+        {fileName && <span className="small mono" data-testid="sent-file-name" title="The file this destination wrote">📄 {fileName}</span>}
         <span className="small muted">{text.length.toLocaleString()} characters · {lines.length.toLocaleString()} line(s)</span>
         <span style={{ flex: 1 }} />
         <label className="check small"><input type="checkbox" checked={formatted} onChange={e => setFormatted(e.target.checked)} /> Format</label>
         <label className="check small"><input type="checkbox" checked={wrap} onChange={e => setWrap(e.target.checked)} /> Wrap lines</label>
         <button className="sm" onClick={async () => { await navigator.clipboard.writeText(text); toast.success('Copied.') }}>Copy</button>
-        <button className="sm" onClick={() => download(text, `${name}.${ext}`)}>Download</button>
+        <button className="sm" onClick={() => download(text, fileName || `${name}.${ext}`)}>{fileName ? 'Download file' : 'Download'}</button>
       </div>
       <div className={`mb-code ${wrap ? 'wrap' : ''}`} data-testid="mb-code">
         {lines.length > 5000

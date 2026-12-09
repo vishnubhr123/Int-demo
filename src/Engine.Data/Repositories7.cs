@@ -85,29 +85,32 @@ public sealed class CertificateRepo(Db db)
     public async Task<List<CertificateRow>> ListAsync(Guid tenantId, CancellationToken ct = default)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);
-        return (await c.QueryAsync<CertificateRow>($"select {Cols} from certificates order by name")).ToList();
+        return (await c.QueryAsync<CertificateRow>($"select {Cols} from certificates order by name")).Select(Opened).ToList();
     }
+    // the private key (PFX) and its password are sealed at rest when encryption of stored secrets is on
+    private static CertificateRow Opened(CertificateRow r) { r.Content = Engine.Core.SecretBox.Open(r.Content); r.Password = Engine.Core.SecretBox.Open(r.Password); return r; }
     public async Task<CertificateRow?> GetByNameAsync(Guid tenantId, string name, CancellationToken ct = default)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);
-        return await c.QuerySingleOrDefaultAsync<CertificateRow>($"select {Cols} from certificates where lower(name)=lower(@name)", new { name });
+        var r = await c.QuerySingleOrDefaultAsync<CertificateRow>($"select {Cols} from certificates where lower(name)=lower(@name)", new { name });
+        return r is null ? null : Opened(r);
     }
     public async Task<CertificateRow> SaveAsync(Guid tenantId, CertificateRow r, string by, CancellationToken ct = default)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);
-        var p = new { tenantId, r.Id, r.Name, r.Kind, r.Content, r.Password, r.Subject, r.Issuer, r.Thumbprint, r.NotBefore, r.NotAfter, r.HasPrivateKey, r.Description, by };
+        var p = new { tenantId, r.Id, r.Name, r.Kind, Content = r.HasPrivateKey ? Engine.Core.SecretBox.Seal(r.Content) : r.Content, Password = Engine.Core.SecretBox.Seal(r.Password), r.Subject, r.Issuer, r.Thumbprint, r.NotBefore, r.NotAfter, r.HasPrivateKey, r.Description, by };
         if (r.Id == Guid.Empty)
-            return await c.QuerySingleAsync<CertificateRow>(
+            return Opened(await c.QuerySingleAsync<CertificateRow>(
                 $"""
                 insert into certificates(tenant_id, name, kind, content, password, subject, issuer, thumbprint, not_before, not_after, has_private_key, description, updated_by)
                 values (@tenantId, @Name, @Kind, @Content, @Password, @Subject, @Issuer, @Thumbprint, @NotBefore, @NotAfter, @HasPrivateKey, @Description, @by) returning {Cols}
-                """, p);
-        return await c.QuerySingleAsync<CertificateRow>(
+                """, p));
+        return Opened(await c.QuerySingleAsync<CertificateRow>(
             $"""
             update certificates set name=@Name, kind=@Kind, content=@Content, password=@Password, subject=@Subject, issuer=@Issuer, thumbprint=@Thumbprint,
               not_before=@NotBefore, not_after=@NotAfter, has_private_key=@HasPrivateKey, description=@Description, updated_by=@by, updated_at=now()
             where id=@Id returning {Cols}
-            """, p);
+            """, p));
     }
     public async Task<bool> DeleteAsync(Guid tenantId, Guid id, CancellationToken ct = default)
     {

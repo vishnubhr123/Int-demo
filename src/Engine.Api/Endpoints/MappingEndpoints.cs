@@ -23,6 +23,7 @@ public sealed record PairDto(string Source, string Target, List<Step>? Steps);
 
 public static class MappingEndpoints
 {
+    private static int Count(List<Engine.Formats.Edifact.EdiItem> items, bool groups) => items.Sum(i => (i.IsGroup == groups ? 1 : 0) + Count(i.Items, groups));
     private const int MaxInput = 8 * 1024 * 1024;
 
     public static void Map(WebApplication app)
@@ -255,19 +256,31 @@ public static class MappingEndpoints
             try
             {
                 var ics = Engine.Formats.Edifact.EdifactParser.Parse(req.Text);
-                var all = ics.Select(ic => (ic, issues: Engine.Formats.Edifact.EdifactParser.Validate(ic))).ToList();
+                var reg = Engine.Formats.Edifact.EdiGuideRegistry.Default;
+                // envelope checks, then the message guide (ORDERS, ORDRSP, INVOIC, DESADV in D.96A / D.01B) when there is one
+                var all = ics.Select(ic => (ic, issues: Engine.Formats.Edifact.EdifactParser.Validate(ic),
+                    guide: ic.Messages.ToDictionary(m => m.Reference, m => reg.For(m) is { } g ? (g, Engine.Formats.Edifact.EdiGuideValidator.Validate(m, g, ic.Delimiters)) : ((Engine.Formats.Edifact.EdiGuide?)null, new List<Engine.Formats.Edifact.EdiIssue>())))).ToList();
                 var n = 0;
                 return Results.Ok(new
                 {
-                    interchanges = ics.Count, valid = all.All(a => a.issues.Count == 0),
-                    messages = ics.SelectMany(i => i.Messages.Select(m => new { reference = m.Reference, type = m.Type, segments = m.Body.Count + 2 })),
-                    plain = all.SelectMany(a => a.issues),
-                    ack = req.AckKind == "CONTRL" ? string.Join("\n", all.Select(a => Engine.Formats.Edifact.EdifactParser.BuildContrl(a.ic, a.issues, (++n).ToString()))) : null
+                    interchanges = ics.Count, valid = all.All(a => a.issues.Count == 0 && a.guide.Values.All(x => x.Item2.Count == 0)),
+                    messages = all.SelectMany(a => a.ic.Messages.Select(m => new
+                    {
+                        reference = m.Reference, type = m.Type, segments = m.Body.Count + 2, guide = a.guide[m.Reference].Item1?.Id,
+                        issues = a.guide[m.Reference].Item2.Take(500).Select(i => new { i.SegmentPosition, i.SegmentId, i.Element, i.Component, i.Code, i.Message, i.GroupPath })
+                    })),
+                    plain = all.SelectMany(a => a.issues.Concat(a.guide.Values.SelectMany(x => x.Item2.Take(200).Select(i => $"message {i.MessageRef}, segment #{i.SegmentPosition} {i.SegmentId}: {i.Message}")))),
+                    ack = req.AckKind == "CONTRL" ? string.Join("\n", all.Select(a => Engine.Formats.Edifact.EdiGuideValidator.BuildContrl(a.ic, a.issues, a.guide.ToDictionary(k => k.Key, k => k.Value.Item2), (++n).ToString()))) : null
                 });
             }
             catch (Engine.Formats.Edifact.EdifactException ex) { return Results.Ok(new { valid = false, interchanges = 0, plain = new[] { ex.Message }, error = ex.Message }); }
         }).RequireAuthorization(Policies.Viewer);
 
+        app.MapGet("/api/edifact/guides", () => Results.Ok(Engine.Formats.Edifact.EdiGuideRegistry.Default.All.Select(g => new
+        {
+            g.Message, g.Title, g.Version, versions = g.Versions.OrderBy(v => v), g.Source, g.Covered, g.NotCovered, id = g.Id,
+            groups = Count(g.Items, true), segments = Count(g.Items, false)
+        }))).RequireAuthorization(Policies.Viewer);
         // ---- X12 checker for support staff ----
         app.MapPost("/api/x12/check", (X12CheckRequest req) =>
         {
@@ -317,7 +330,7 @@ public static class MappingEndpoints
 
     public sealed record TestOutcome(Guid Id, string Name, bool Passed, string? Error, string? Actual, string? Expected);
 
-    private static async Task<List<TestOutcome>> RunTestsAsync(MappingRepo repo, Guid tid, MappingRow row, MappingDef def, CancellationToken ct)
+    internal static async Task<List<TestOutcome>> RunTestsAsync(MappingRepo repo, Guid tid, MappingRow row, MappingDef def, CancellationToken ct)
     {
         var outcomes = new List<TestOutcome>();
         foreach (var t in await repo.TestsAsync(tid, row.Id, ct))

@@ -169,6 +169,31 @@ public sealed class AlertRuleRow
     /// <summary>Escalation: when nobody acknowledges the alert within this many minutes, the escalation groups are told. Null = no escalation.</summary>
     public int? EscalateMinutes { get; set; }
     public Guid[] EscalateGroupIds { get; set; } = [];
+    /// <summary>Errors alert only: one e-mail per failed message (Mirth style) instead of a count.</summary>
+    public bool EachError { get; set; }
+    /// <summary>Subject and body templates with ${channelName}, ${connectorName}, ${error}... Empty = the defaults.</summary>
+    public string EmailSubject { get; set; } = "";
+    public string EmailBody { get; set; } = "";
+    /// <summary>Only errors whose text matches this regular expression (Mirth alert "regex"). Empty = all.</summary>
+    public string ErrorMatch { get; set; } = "";
+    /// <summary>Attach the message (or the payload the destination tried to send) to the e-mail.</summary>
+    public bool AttachMessage { get; set; }
+    /// <summary>Errors up to this time were mailed already.</summary>
+    public DateTime? ErrorWatermark { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+/// <summary>A failed message or a delivery that failed for good, for error e-mails.</summary>
+public sealed class ErrorEventRow
+{
+    public Guid MessageId { get; set; }
+    public Guid ChannelId { get; set; }
+    public string ChannelName { get; set; } = "";
+    public DateTime At { get; set; }
+    public string Error { get; set; } = "";
+    /// <summary>Null when the message failed while being processed; otherwise the destination that failed.</summary>
+    public string? Destination { get; set; }
+    public string? CorrelationId { get; set; }
+    public string SourceMap { get; set; } = "{}";
 }
 
 public sealed class AlertEventRow
@@ -261,7 +286,7 @@ public sealed class ScheduleRunRow
 
 public sealed class AlertRepo(Db db)
 {
-    private const string RuleCols = "id, tenant_id, name, kind, channel_id, threshold, window_minutes, cooldown_minutes, check_cron, timezone, webhook_url, emails, enabled, last_fired_at, group_ids, escalate_minutes, escalate_group_ids";
+    private const string RuleCols = "id, tenant_id, name, kind, channel_id, threshold, window_minutes, cooldown_minutes, check_cron, timezone, webhook_url, emails, enabled, last_fired_at, group_ids, escalate_minutes, escalate_group_ids, each_error, email_subject, email_body, error_match, attach_message, error_watermark, created_at";
 
     public async Task<List<AlertRuleRow>> ListAsync(Guid tenantId, CancellationToken ct = default)
     {
@@ -281,15 +306,16 @@ public sealed class AlertRepo(Db db)
         if (r.Id == Guid.Empty)
             return await c.QuerySingleAsync<AlertRuleRow>(
                 $"""
-                insert into alert_rules(tenant_id, name, kind, channel_id, threshold, window_minutes, cooldown_minutes, check_cron, timezone, webhook_url, emails, enabled, group_ids, escalate_minutes, escalate_group_ids)
-                values (@tenantId, @Name, @Kind, @ChannelId, @Threshold, @WindowMinutes, @CooldownMinutes, @CheckCron, @Timezone, @WebhookUrl, @Emails, @Enabled, @GroupIds, @EscalateMinutes, @EscalateGroupIds)
+                insert into alert_rules(tenant_id, name, kind, channel_id, threshold, window_minutes, cooldown_minutes, check_cron, timezone, webhook_url, emails, enabled, group_ids, escalate_minutes, escalate_group_ids, each_error, email_subject, email_body, error_match, attach_message)
+                values (@tenantId, @Name, @Kind, @ChannelId, @Threshold, @WindowMinutes, @CooldownMinutes, @CheckCron, @Timezone, @WebhookUrl, @Emails, @Enabled, @GroupIds, @EscalateMinutes, @EscalateGroupIds, @EachError, @EmailSubject, @EmailBody, @ErrorMatch, @AttachMessage)
                 returning {RuleCols}
-                """, new { tenantId, r.Name, r.Kind, r.ChannelId, r.Threshold, r.WindowMinutes, r.CooldownMinutes, r.CheckCron, r.Timezone, r.WebhookUrl, r.Emails, r.Enabled, r.GroupIds, r.EscalateMinutes, r.EscalateGroupIds });
+                """, new { tenantId, r.Name, r.Kind, r.ChannelId, r.Threshold, r.WindowMinutes, r.CooldownMinutes, r.CheckCron, r.Timezone, r.WebhookUrl, r.Emails, r.Enabled, r.GroupIds, r.EscalateMinutes, r.EscalateGroupIds, r.EachError, r.EmailSubject, r.EmailBody, r.ErrorMatch, r.AttachMessage });
         return await c.QuerySingleAsync<AlertRuleRow>(
             $"""
             update alert_rules set name=@Name, kind=@Kind, channel_id=@ChannelId, threshold=@Threshold, window_minutes=@WindowMinutes, cooldown_minutes=@CooldownMinutes,
                 check_cron=@CheckCron, timezone=@Timezone, webhook_url=@WebhookUrl, emails=@Emails, enabled=@Enabled,
-                group_ids=@GroupIds, escalate_minutes=@EscalateMinutes, escalate_group_ids=@EscalateGroupIds where id=@Id returning {RuleCols}
+                group_ids=@GroupIds, escalate_minutes=@EscalateMinutes, escalate_group_ids=@EscalateGroupIds,
+                each_error=@EachError, email_subject=@EmailSubject, email_body=@EmailBody, error_match=@ErrorMatch, attach_message=@AttachMessage where id=@Id returning {RuleCols}
             """, r);
     }
 
@@ -349,6 +375,33 @@ public sealed class AlertRepo(Db db)
         await c.ExecuteAsync("update alert_events set escalated_at=now(), delivered = delivered || '; escalated: ' || @delivered where id=@id", new { id, delivered });
     }
 
+    /// <summary>Failed messages and deliveries that failed for good after the given time, oldest first.</summary>
+    public async Task<List<ErrorEventRow>> ErrorsSinceAsync(Guid tenantId, Guid? channelId, DateTime since, int limit, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return (await c.QueryAsync<ErrorEventRow>(
+            """
+            select * from (
+              select m.id as message_id, m.channel_id, ch.name as channel_name, m.processed_at as at, m.error, null::text as destination, m.correlation_id, m.source_map::text as source_map
+              from messages m join channels ch on ch.id = m.channel_id
+              where m.status = 'ERROR' and m.error is not null and m.processed_at > @since and (@channelId::uuid is null or m.channel_id = @channelId)
+              union all
+              select d.message_id, m.channel_id, ch.name, d.failed_at, coalesce(d.last_error, ''), d.destination_name, m.correlation_id, m.source_map::text
+              from message_destinations d join messages m on m.id = d.message_id join channels ch on ch.id = m.channel_id
+              where d.status = 'ERROR' and d.failed_at > @since and (@channelId::uuid is null or m.channel_id = @channelId)
+                and coalesce(d.last_error, '') not like 'Not sent:%'
+            ) x order by at limit @limit
+            """, new { channelId, since, limit })).ToList();
+    }
+    /// <summary>
+    /// Moves the watermark from old to at, only when nobody else moved it first. Returns false when another node
+    /// (or another round) already took these errors, so each error is mailed once.
+    /// </summary>
+    public async Task<bool> ClaimErrorWatermarkAsync(Guid tenantId, Guid ruleId, DateTime? old, DateTime at, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return await c.ExecuteAsync("update alert_rules set error_watermark=@at, last_fired_at=now() where id=@ruleId and error_watermark is not distinct from @old", new { ruleId, at, old }) == 1;
+    }
     // metrics used by the evaluator (system level, no tenant context needed)
     public async Task<int> ErrorCountAsync(Guid tenantId, Guid? channelId, int minutes, CancellationToken ct = default)
     {

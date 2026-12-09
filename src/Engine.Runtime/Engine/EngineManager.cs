@@ -19,12 +19,58 @@ public sealed class EngineManager(
     : BackgroundService, IChannelRouter
 {
     private static readonly TimeSpan LeaseTtl = TimeSpan.FromSeconds(30);
+    private volatile bool _draining;
+    private int _inFlight;
+    /// <summary>True once this server started to stop: it takes no new deliveries and reads no sources.</summary>
+    public bool Draining => _draining;
+    /// <summary>True once the first pass deployed this server's channels (or the engine is switched off here); until then the server is not ready.</summary>
+    public bool Started { get; private set; }
+    public int InFlight => Volatile.Read(ref _inFlight);
+    /// <summary>
+    /// Graceful stop: no new deliveries, sources stopped and their leases released (another server takes them within about
+    /// 2 seconds), then waits for deliveries in progress up to <paramref name="timeout"/>.
+    /// </summary>
+    public async Task DrainAsync(TimeSpan timeout)
+    {
+        if (_draining) return;
+        _draining = true;
+        log.LogInformation("Node {Node} is draining: no new deliveries, releasing source leases", Node);
+        foreach (var rt in _running.Values.ToList())
+        {
+            if (rt.SourceRunning) { try { await rt.StopSourceAsync(); } catch (Exception ex) { log.LogDebug(ex, "source stop"); } }
+            if (rt.NeedsLease) { try { await leases.ReleaseAsync(rt.ChannelId, Node); } catch (Exception ex) { log.LogDebug(ex, "lease release"); } }
+        }
+        var until = DateTime.UtcNow + timeout;
+        while (InFlight > 0 && DateTime.UtcNow < until) await Task.Delay(100);
+        log.LogInformation("Node {Node} drained ({Left} delivery(ies) still running at the end)", Node, InFlight);
+    }
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await DrainAsync(TimeSpan.FromSeconds(Math.Max(0, DrainSeconds)));
+        await base.StopAsync(cancellationToken);
+    }
+    /// <summary>Set from Cluster:DrainSeconds.</summary>
+    public int DrainSeconds { get; set; } = 30;
+    /// <summary>Every 2 seconds: start the sources whose lease nobody holds (released by a draining server, or expired).</summary>
+    private async Task FreeLeaseTickAsync(CancellationToken ct)
+    {
+        var waiting = _running.Values.Where(r => r.NeedsLease && !r.Paused && !r.SourceRunning).ToList();
+        if (waiting.Count == 0) return;
+        var owners = await leases.OwnersAsync(ct);
+        foreach (var rt in waiting.Where(r => !owners.ContainsKey(r.ChannelId)))
+        {
+            if (!await leases.TryAcquireAsync(rt.ChannelId, Node, LeaseTtl, ct)) continue;
+            try { await rt.StartSourceAsync(ct); log.LogInformation("Node {Node} took over the source of channel {Channel}", Node, rt.Name); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { log.LogWarning(ex, "Source start failed for {Channel}", rt.Name); }
+        }
+    }
     /// <summary>This node's name in source leases.</summary>
     public string Node { get; } = string.IsNullOrWhiteSpace(options.NodeName) ? $"{Environment.MachineName}-{Guid.NewGuid().ToString("N")[..6]}" : options.NodeName;
 
     /// <summary>Keeps this node's polling sources alive: renew leases it holds, take over leases another node let expire, stop sources it lost.</summary>
     private async Task LeaseTickAsync(CancellationToken ct)
     {
+        if (_draining) return;
         foreach (var rt in _running.Values.Where(r => r.NeedsLease && !r.Paused).ToList())
         {
             bool ok;
@@ -88,6 +134,16 @@ public sealed class EngineManager(
         return new("UNDEPLOYED", null, null, 0, 0);
     }
 
+    /// <summary>
+    /// Runs one message through a channel's pipeline step by step without delivering it (channel debugger). The runtime built here is
+    /// never started: no source, no destination connector, nothing stored.
+    /// </summary>
+    public async Task<DebugResult> DebugAsync(ChannelRow row, string message, IReadOnlyDictionary<string, string>? sourceMap, DryRunDestinationStub stub, CancellationToken ct)
+    {
+        var globals = _globals.GetOrAdd(row.TenantId, _ => new());
+        var rt = new ChannelRuntime(row, messages, scripts, mappings, controls, library, options, log, globals, configRepo, settingsRepo, connLog, profileRepo, documentRepo, attachmentRepo, certificateRepo);
+        return await rt.DryRunAsync(message, sourceMap, stub, ct);
+    }
     public async Task DeployAsync(ChannelRow row, CancellationToken ct = default)
     {
         await _deployLock.WaitAsync(ct);
@@ -103,7 +159,7 @@ public sealed class EngineManager(
                 rt.ConfigStamp = await configRepo.StampAsync(row.TenantId, ct);
                 if (certificateRepo is not null) rt.CertStamp = (await certificateRepo.AllStampsAsync(ct)).GetValueOrDefault(row.TenantId, "");
                 rt.SettingsStamp = (await settingsRepo.TenantStampsAsync(ct)).GetValueOrDefault(row.TenantId, "");
-                var leaseOk = !rt.Paused && (!rt.NeedsLease || await leases.TryAcquireAsync(row.Id, Node, LeaseTtl, ct));
+                var leaseOk = !_draining && !rt.Paused && (!rt.NeedsLease || await leases.TryAcquireAsync(row.Id, Node, LeaseTtl, ct));
                 await rt.StartAsync(this, _stopping == default ? ct : _stopping, startSource: leaseOk);
                 _running[row.Id] = rt;
                 log.LogInformation("Deployed channel {Name} ({Id})", row.Name, row.Id);
@@ -157,9 +213,10 @@ public sealed class EngineManager(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _stopping = stoppingToken;
-        if (!options.RunEngine) { log.LogInformation("Engine is switched off on this node (Engine:RunEngine=false)."); return; }
+        if (!options.RunEngine) { Started = true; log.LogInformation("Engine is switched off on this node (Engine:RunEngine=false)."); return; }
         var lastPrune = DateTime.MinValue;
         var lastReconcile = DateTime.MinValue;
+        var lastFreeLease = DateTime.MinValue;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -168,7 +225,13 @@ public sealed class EngineManager(
                 {
                     lastReconcile = DateTime.UtcNow;
                     await ReconcileAsync(stoppingToken);
+                    Started = true;
                     await LeaseTickAsync(stoppingToken);
+                }
+                if (!_draining && DateTime.UtcNow - lastFreeLease > TimeSpan.FromSeconds(2))
+                {
+                    lastFreeLease = DateTime.UtcNow;
+                    await FreeLeaseTickAsync(stoppingToken);
                 }
                 var sent = await DispatchOnceAsync(stoppingToken);
                 if (DateTime.UtcNow - lastPrune > TimeSpan.FromHours(1))
@@ -237,9 +300,23 @@ public sealed class EngineManager(
     /// <summary>Claims due destination rows and sends them. Returns the number processed.</summary>
     public async Task<int> DispatchOnceAsync(CancellationToken ct)
     {
+        if (_draining) return 0;
         var ids = _running.Keys.ToArray();
-        var due = await messages.ClaimDueAsync(ids, options.DispatcherBatchSize, ct);
+        // fair share between tenants; tenants over their delivery limit wait for the next round
+        var quotas = global::Engine.Runtime.Cluster.QuotaService.Current;
+        var tenants = _running.Values.Select(r => r.TenantId).Distinct().ToArray();
+        var due = await messages.ClaimDueFairAsync(ids, tenants, quotas?.DeliveryThrottled() ?? [], options.DispatcherBatchSize, ct);
         if (due.Count == 0) return 0;
+        if (quotas is not null)
+        {
+            var over = due.Where(d => !quotas.TakeDelivery(d.TenantId)).ToList();
+            if (over.Count > 0)
+            {
+                await messages.ReleaseClaimedAsync(over.Select(d => d.Id).ToList(), TimeSpan.FromSeconds(2), CancellationToken.None);
+                due = due.Except(over).ToList();
+                if (due.Count == 0) return 0;
+            }
+        }
         var delivered = new ConcurrentBag<DueDestination>();
         try
         {
@@ -261,6 +338,11 @@ public sealed class EngineManager(
     private async Task<bool> SendOneAsync(DueDestination d, CancellationToken ct)
     {
         _running.TryGetValue(d.ChannelId, out var rt);
+        Interlocked.Increment(ref _inFlight);
+        using var span = global::Engine.Runtime.Cluster.NbTelemetry.Traces.StartActivity("delivery");
+        span?.SetTag("nexbridge.message.id", d.MessageId); span?.SetTag("nexbridge.destination", d.DestinationName); span?.SetTag("nexbridge.attempt", d.Attempts + 1);
+        var tags = new[] { global::Engine.Runtime.Cluster.NbTelemetry.T("tenant", d.TenantId.ToString()), global::Engine.Runtime.Cluster.NbTelemetry.T("channel", rt?.Name ?? ""), global::Engine.Runtime.Cluster.NbTelemetry.T("destination", d.DestinationName) };
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             if (rt is null || !rt.Destinations.TryGetValue(d.DestinationName, out var connector))
@@ -281,9 +363,22 @@ public sealed class EngineManager(
                     d.Response = await rt.TransformResponseAsync(d.DestinationName, response, src, map, timeout.Token);
                 }
                 else await connector.SendAsync(outbound, timeout.Token);
+                // a File content template (Mirth's File Writer template) makes the file differ from the payload: keep what was sent
+                if (rt.Config.Destinations.FirstOrDefault(x => x.Name == d.DestinationName) is { } dc && dc.Type.ToLowerInvariant() is "file" or "sftp" or "ftp" or "ftps" or "s3")
+                {
+                    // the file name, as the connector built it, so the console can show and download the file under the same name
+                    d.SentName = Templates.SafeFileName(Templates.Render(dc.Get("fileName", "{{messageId}}.dat"), outbound, rt.Name));
+                    if (dc.Get("template").Length > 0)
+                    {
+                        var sentText = global::Engine.Runtime.Connectors.FileBody.Of(new ConnectorContext(rt.TenantId, rt.ChannelId, rt.Name, dc, options, log, this), outbound);
+                        if (sentText != payload) d.SentContent = sentText;
+                    }
+                }
             }
             finally { rt.SendingChanged(d.DestinationName, -1); }
             rt.Log(d.DestinationName, "Sent", $"{d.Payload.Length:N0} characters" + (d.Response is { Length: > 0 } rr ? $", answer {rr.Length:N0} characters" : ""));
+            global::Engine.Runtime.Cluster.NbTelemetry.Sent.Add(1, tags);
+            global::Engine.Runtime.Cluster.NbTelemetry.DeliveryDuration.Record(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds, tags);
             return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -293,12 +388,17 @@ public sealed class EngineManager(
             var backoff = cfg?.RetryBackoffSeconds ?? 5;
             var attemptNo = d.Attempts + 1;
             var final = attemptNo > max;
+            global::Engine.Runtime.Cluster.NbTelemetry.DeliveryFailed.Add(1, [.. tags, global::Engine.Runtime.Cluster.NbTelemetry.T("final", final ? "true" : "false")]);
+            span?.SetStatus(System.Diagnostics.ActivityStatusCode.Error, ErrorReport.Summary(ex.Message));
             var delay = TimeSpan.FromSeconds(Math.Min(900, backoff * Math.Pow(2, Math.Min(d.Attempts, 10))));
             log.LogWarning("Send failed for {Dest} (attempt {N}/{Max}): {Error}", d.DestinationName, attemptNo, max + 1, ex.Message);
-            await messages.MarkFailedAsync(d, ex.Message, final, DateTime.UtcNow + delay, CancellationToken.None);
-            rt?.Log(d.DestinationName, final ? "Failed" : "Will retry", ex.Message);
+            var dc = cfg?.Destinations.FirstOrDefault(x => x.Name.Equals(d.DestinationName, StringComparison.OrdinalIgnoreCase));
+            var report = ErrorReport.ForDelivery(rt?.Name ?? "", d.DestinationName, dc?.Type ?? "", dc is null ? "" : ErrorReport.Target(dc), attemptNo, max + 1, final, ex);
+            await messages.MarkFailedAsync(d, report, final, DateTime.UtcNow + delay, CancellationToken.None);
+            rt?.Log(d.DestinationName, final ? "Failed" : "Will retry", ErrorReport.Summary(ex.Message));
             return false;
         }
+        finally { Interlocked.Decrement(ref _inFlight); }
     }
 
     private static Dictionary<string, string> Deserialize(string json)

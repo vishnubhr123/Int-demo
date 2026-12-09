@@ -42,7 +42,7 @@ public static class ConnectionTester
                 "db" or "postgres" => await Database(cfg, o, steps, cts.Token),
                 "smtp" or "email" => await Smtp(cfg, o, steps, cts.Token),
                 "s3" => await S3(cfg, steps, cts.Token),
-                "dicom" => await Dicom(cfg, o, steps, cts.Token),
+                "dicom" or "dicom-qr" or "dicom-find" => await Dicom(cfg, o, steps, cts.Token),
                 "jms" => await JmsCheck(cfg, o, steps, cts.Token),
                 "imap" => await Imap(cfg, o, steps, cts.Token),
                 "file" or "document" => Folder(cfg, o, tenantId, steps),
@@ -273,7 +273,12 @@ public static class ConnectionTester
 
     private static async Task<string> Smtp(ConnectorConfig cfg, EngineOptions o, List<string> steps, CancellationToken ct)
     {
-        var host = cfg.Require("host");
+        var host = cfg.Get("host");
+        if (host.Length == 0)
+        {
+            steps.Add("No SMTP server entered: the mail server on the Settings page is used");
+            return "This destination uses the mail server on the Settings page. Use Send test e-mail there to check it.";
+        }
         await NetworkGuard.EnsureAllowedAsync(host, o, ct);
         steps.Add("Address is allowed");
         using var smtp = new SmtpClient { Timeout = 15000 };

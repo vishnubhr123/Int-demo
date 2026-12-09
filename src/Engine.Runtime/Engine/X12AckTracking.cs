@@ -88,7 +88,45 @@ public static class X12AckTracking
         return res;
     }
 
+    public sealed record Interchange(string Sender, string Receiver, string Control, bool Ta1Requested);
+    public sealed record Ta1(string Ta1Sender, string Ta1Receiver, string Control, string Status, string Note);
+    /// <summary>The interchanges of an outgoing file (ISA06, ISA08, ISA13, ISA14 = 1).</summary>
+    public static List<Interchange> Interchanges(string text)
+        => Segments(text).Where(f => f[0] == "ISA" && f.Length > 14).Select(f => new Interchange(E(f, 6), E(f, 8), E(f, 13), E(f, 14) == "1")).ToList();
+    /// <summary>TA1 segments of an incoming file, with the ISA sender and receiver of the interchange that carries them.</summary>
+    public static List<Ta1> Ta1s(string text)
+    {
+        var res = new List<Ta1>();
+        string[]? isa = null;
+        foreach (var f in Segments(text))
+        {
+            if (f[0] == "ISA") isa = f;
+            else if (f[0] == "TA1" && isa is not null)
+            {
+                var note = E(f, 5);
+                res.Add(new Ta1(E(isa, 6), E(isa, 8), E(f, 1), E(f, 4), note.Length > 0 ? $"{note} {Ta1Notes.Meaning(note)}".Trim() : ""));
+            }
+        }
+        return res;
+    }
     public static IX12AckStore? Store { get; set; }
+}
+/// <summary>TA105 interchange note codes (X12 envelope standard; public code values).</summary>
+public static class Ta1Notes
+{
+    private static readonly Dictionary<string, string> Codes = new(StringComparer.Ordinal)
+    {
+        ["000"] = "No error", ["001"] = "The interchange control number in the header and trailer do not match", ["002"] = "This standard as noted in the control standards identifier is not supported",
+        ["003"] = "This version of the controls is not supported", ["004"] = "The segment terminator is invalid", ["005"] = "Invalid interchange ID qualifier for sender",
+        ["006"] = "Invalid interchange sender ID", ["007"] = "Invalid interchange ID qualifier for receiver", ["008"] = "Invalid interchange receiver ID", ["009"] = "Unknown interchange receiver ID",
+        ["010"] = "Invalid authorization information qualifier value", ["011"] = "Invalid authorization information value", ["012"] = "Invalid security information qualifier value",
+        ["013"] = "Invalid security information value", ["014"] = "Invalid interchange date value", ["015"] = "Invalid interchange time value", ["016"] = "Invalid interchange standards identifier value",
+        ["017"] = "Invalid interchange version ID value", ["018"] = "Invalid interchange control number value", ["019"] = "Invalid acknowledgment requested value", ["020"] = "Invalid test indicator value",
+        ["021"] = "Invalid number of included groups value", ["022"] = "Invalid control structure", ["023"] = "Improper (premature) end-of-file (transmission)", ["024"] = "Invalid interchange content (for example an invalid GS segment)",
+        ["025"] = "Duplicate interchange control number", ["026"] = "Invalid data element separator", ["027"] = "Invalid component element separator", ["028"] = "Invalid delivery date in deferred delivery request",
+        ["029"] = "Invalid delivery time in deferred delivery request", ["030"] = "Invalid delivery time code in deferred delivery request", ["031"] = "Invalid grade of service code"
+    };
+    public static string Meaning(string code) => Codes.GetValueOrDefault(code.PadLeft(3, '0'), "");
 }
 
 public interface IX12AckStore
@@ -97,12 +135,16 @@ public interface IX12AckStore
     Task RecordAckAsync(Guid tenantId, Guid channelId, Guid messageId, string content, CancellationToken ct);
 }
 
-public sealed class X12AckStore(X12AckRepo repo, ILogger<X12AckStore> log) : IX12AckStore
+public sealed class X12AckStore(X12AckRepo repo, ILogger<X12AckStore> log, X12InterchangeRepo? interchanges = null) : IX12AckStore
 {
     public async Task RecordSentAsync(Guid tenantId, Guid channelId, Guid messageId, string destination, string payload, CancellationToken ct)
     {
         try
         {
+            // interchanges that ask for a TA1 (ISA14 = 1) wait for it
+            if (interchanges is not null)
+                foreach (var i in X12AckTracking.Interchanges(payload).Where(i => i.Ta1Requested))
+                    await interchanges.AddSentAsync(new X12InterchangeRow { TenantId = tenantId, ChannelId = channelId, MessageId = messageId, Destination = destination, Sender = i.Sender, Receiver = i.Receiver, Control = i.Control }, ct);
             foreach (var g in X12AckTracking.Groups(payload))
                 await repo.AddSentAsync(new X12AckRow
                 {
@@ -117,6 +159,13 @@ public sealed class X12AckStore(X12AckRepo repo, ILogger<X12AckStore> log) : IX1
     {
         try
         {
+            if (interchanges is not null)
+                foreach (var t in X12AckTracking.Ta1s(content))
+                {
+                    // the TA1 comes back the other way: its ISA sender is the receiver of our interchange
+                    var n = await interchanges.MatchTa1Async(tenantId, t.Ta1Receiver, t.Ta1Sender, t.Control, t.Status, t.Note, messageId, ct);
+                    if (n == 0) log.LogInformation("TA1 for interchange {Control} from {From} matched no sent interchange", t.Control, t.Ta1Sender);
+                }
             foreach (var a in X12AckTracking.Acks(content))
             {
                 // the partner's acknowledgment goes back the other way: its sender is our receiver

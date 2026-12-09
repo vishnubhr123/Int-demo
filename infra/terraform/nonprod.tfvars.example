@@ -1,0 +1,7 @@
+# Copy to nonprod.tfvars and fill in. Review `terraform plan -var-file=nonprod.tfvars` before any apply.
+region             = "us-east-1"
+environment        = "nonprod"
+account_id         = "000000000000"
+availability_zones = ["us-east-1a", "us-east-1b"]
+# existing_vpc_id = "vpc-..."; existing_private_subnet_ids = [...]; existing_public_subnet_ids = [...]
+node_count = 3

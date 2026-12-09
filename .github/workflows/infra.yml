@@ -1,0 +1,32 @@
+name: infra
+# Terraform checks without an AWS account: format, validate, and a plan with dummy credentials against a local backend.
+on:
+  pull_request:
+    paths: ["infra/terraform/**", ".github/workflows/infra.yml"]
+  push:
+    branches: [main]
+    paths: ["infra/terraform/**"]
+permissions:
+  contents: read
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+    env:
+      AWS_ACCESS_KEY_ID: dummy
+      AWS_SECRET_ACCESS_KEY: dummy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: 1.9.8 }
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+      - name: Plan against a dummy backend (no AWS calls)
+        run: |
+          printf 'terraform {\n  backend "local" {}\n}\n' > ci_backend_override.tf
+          cp nonprod.tfvars.example ci.tfvars
+          terraform init -reconfigure -input=false
+          terraform plan -input=false -refresh=false -lock=false -var-file=ci.tfvars -var=offline_plan=true

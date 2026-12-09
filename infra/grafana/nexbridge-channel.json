@@ -1,0 +1,149 @@
+{
+  "uid": "nexbridge-channel",
+  "title": "NexBridge: per channel",
+  "description": "One channel: traffic, failures and delivery time per destination.",
+  "tags": [
+    "nexbridge"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "type": "datasource",
+        "query": "prometheus",
+        "label": "Data source"
+      },
+      {
+        "name": "channel",
+        "type": "query",
+        "label": "Channel",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(nexbridge_messages_received_total, channel)",
+          "refId": "channel"
+        },
+        "refresh": 2,
+        "includeAll": false,
+        "multi": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Received, filtered and failed per minute",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(nexbridge_messages_received_total{channel=\"$channel\"}[5m])) * 60",
+          "legendFormat": "received"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(nexbridge_messages_filtered_total{channel=\"$channel\"}[5m])) * 60",
+          "legendFormat": "filtered"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(nexbridge_messages_errored_total{channel=\"$channel\"}[5m])) * 60",
+          "legendFormat": "failed"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Deliveries by destination",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (destination) (rate(nexbridge_deliveries_sent_total{channel=\"$channel\"}[5m])) * 60",
+          "legendFormat": "{{destination}} sent"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (destination) (rate(nexbridge_deliveries_failed_total{channel=\"$channel\"}[5m])) * 60",
+          "legendFormat": "{{destination}} failed"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Delivery time by destination (95th percentile)",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, destination) (rate(nexbridge_delivery_duration_seconds_bucket{channel=\"$channel\"}[5m])))",
+          "legendFormat": "{{destination}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    }
+  ]
+}

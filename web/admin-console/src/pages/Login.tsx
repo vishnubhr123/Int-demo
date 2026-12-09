@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { ApiError, api, getPublicSettings, session, type PublicSettings } from '../api'
 import { useAuth } from '../auth'
 import { ErrorText, Field } from '../ui'
+import { getAssertion, webauthnSupported } from '../webauthn'
 
 export function Login() {
   const { login } = useAuth()
@@ -28,8 +29,28 @@ export function Login() {
     catch (err) {
       // two-step sign-in: the password was right, ask for the authenticator code
       if (err instanceof ApiError && err.code === 'mfa_required') { if (needCode) setError(err.message); setNeedCode(true); setCode('') }
+      // or the passkey / security key
+      else if (err instanceof ApiError && err.code === 'webauthn_required') await withKey()
       else setError((err as Error).message)
     } finally { setBusy(false) }
+  }
+  async function withKey() {
+    try {
+      if (!webauthnSupported()) throw new Error('This browser cannot use passkeys or security keys.')
+      const r = await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) })
+      const d = await r.json()
+      if (!d.options) throw new Error(d.error ?? 'Sign-in failed.')
+      await login(email, password, undefined, await getAssertion(d.options))
+    } catch (e) { setError((e as Error).message) }
+  }
+  async function passkeyOnly() {
+    setBusy(true); setError(null)
+    try {
+      const o = await api<{ key: string; options: Record<string, unknown> }>('/api/auth/passkey/options', { body: {} })
+      const r = await api<{ token: string }>('/api/auth/passkey', { body: { key: o.key, assertion: await getAssertion(o.options) } })
+      session.token = r.token
+      location.assign('/')
+    } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
   }
 
   return (
@@ -48,6 +69,7 @@ export function Login() {
         <ErrorText error={error} />
         <button className="primary" disabled={busy || (!!pub?.requireConsent && !agreed)}>{busy ? 'Signing in…' : 'Sign in'}</button>
         {sso?.enabled && <a className="btn" href="/api/auth/sso/start" style={{ justifyContent: 'center' }}>{sso.label}</a>}
+        {webauthnSupported() && <button type="button" onClick={passkeyOnly} disabled={busy}>Sign in with a passkey</button>}
       </form>
     </div>
   )

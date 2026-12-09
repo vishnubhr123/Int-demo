@@ -89,6 +89,10 @@ public sealed class PackElement
     public Regex? Pattern { get; init; }
     public int? MinLength { get; init; }
     public int? MaxLength { get; init; }
+    /// <summary>Set when a partner overlay added or tightened this element; its issues then carry Source = overlay.</summary>
+    public string? RuleId { get; init; }
+    /// <summary>The overlay's reason, shown in the error text.</summary>
+    public string? Text { get; init; }
 }
 
 /// <summary>A situational rule: when the condition is true, the target is required (R) or not used (N).</summary>
@@ -191,7 +195,8 @@ public static class RulePackLoader
                 var usage = Opt(r, "usage", "R");
                 if (usage is not ("R" or "N")) throw ctx.Err(p + ".usage", "must be R or N.");
                 if (overlayBase.Length == 0) CheckPath(path, tree, ctx, p + ".path");
-                var cond = r["when"] is JsonObject w ? Condition(w, p + ".when", ctx, 0) : throw ctx.Err(p + ".when", "is required.");
+                // in an overlay a rule without "when" always applies (for example: REF*G1 is always required by this payer)
+                var cond = r["when"] is JsonObject w ? Condition(w, p + ".when", ctx, 0) : overlayBase.Length > 0 ? new PackCondition { And = [] } : throw ctx.Err(p + ".when", "is required.");
                 rules.Add(new PackRule { Id = Req(r, "id", p), Path = path, Usage = usage, When = cond, Text = Opt(r, "text") });
             }
         if (rules.Select(r => r.Id).GroupBy(x => x).FirstOrDefault(g => g.Count() > 1) is { } dup) throw ctx.Err("$.rules", $"rule id '{dup.Key}' is used twice.");
@@ -251,7 +256,7 @@ public static class RulePackLoader
             {
                 if (!ctx.Templates.TryGetValue(use, out var tpl)) throw ctx.Err(p + ".use", $"loop template '{use}' is not defined in loopTemplates.");
                 o = (JsonObject)tpl.DeepClone();
-                foreach (var key in new[] { "usage", "max", "min" }) if (o0[key] is { } v) o[key] = v.DeepClone();
+                foreach (var key in new[] { "usage", "max", "min", "loop", "name" }) if (o0[key] is { } v) o[key] = v.DeepClone();
                 p = $"{p}(use {use})";
             }
             var seg = o["seg"]?.GetValue<string>();
@@ -342,6 +347,7 @@ public static class RulePackLoader
     /// <summary>A rule path names a loop, a segment in a loop, or an element (two digits) of a segment.</summary>
     private static void CheckPath(string path, Dictionary<string, PackItem> tree, Ctx ctx, string jsonPath)
     {
+        path = Regex.Replace(path, @"(?<=[A-Z0-9])\*[A-Z0-9]{1,3}(?=/|$)", "");
         if (tree.ContainsKey(path)) return;
         var cut = path.LastIndexOf('/');
         if (cut > 0 && Regex.IsMatch(path[(cut + 1)..], @"^\d{2}(-\d{1,2})?$") && tree.TryGetValue(path[..cut], out var seg) && !seg.IsLoop) return;
@@ -404,7 +410,7 @@ public sealed class GuideRegistry
         lock (_lock)
         {
             if (!_byGuide.TryGetValue(pack.Guide, out var list)) _byGuide[pack.Guide] = list = [];
-            list.RemoveAll(p => p.Version == pack.Version);
+            list.RemoveAll(p => p.Version == pack.Version && p.Set == pack.Set);
             list.Add(pack);
             list.Sort((a, b) => CompareVersions(b.Version, a.Version));
         }
@@ -412,8 +418,8 @@ public sealed class GuideRegistry
 
     public IReadOnlyList<RulePack> All { get { lock (_lock) return _byGuide.Values.SelectMany(v => v).ToList(); } }
 
-    /// <summary>"005010X222A1" (newest active) or "005010X222A1@2026.1" (that version).</summary>
-    public RulePack? Resolve(string guide)
+    /// <summary>"005010X222A1" (newest active) or "005010X222A1@2026.1" (that version); with <paramref name="set"/> for guides that cover two sets (270/271).</summary>
+    public RulePack? Resolve(string guide, string? set = null)
     {
         var at = guide.IndexOf('@');
         var id = at < 0 ? guide.Trim() : guide[..at].Trim();
@@ -421,7 +427,8 @@ public sealed class GuideRegistry
         lock (_lock)
         {
             if (!_byGuide.TryGetValue(id, out var list)) return null;
-            return ver is null ? list.FirstOrDefault(p => p.Status == "active") : list.FirstOrDefault(p => p.Version == ver);
+            var bySet = set is null ? list : list.Where(p => p.Set == set);
+            return ver is null ? bySet.FirstOrDefault(p => p.Status == "active") : bySet.FirstOrDefault(p => p.Version == ver);
         }
     }
 
@@ -429,9 +436,9 @@ public sealed class GuideRegistry
     public RulePack? ForTransaction(string setId, string? st03, string? gs08)
     {
         foreach (var g in new[] { st03, gs08 })
-            if (!string.IsNullOrWhiteSpace(g) && Resolve(g.Trim()) is { } p && p.Set == setId) return p;
+            if (!string.IsNullOrWhiteSpace(g) && Resolve(g.Trim(), setId) is { } p) return p;
         // non-HIPAA sets (846, 850 and others): guide id is "<GS08>-<set>", for example 004010-846
-        return string.IsNullOrWhiteSpace(gs08) ? null : Resolve($"{gs08.Trim()}-{setId}");
+        return string.IsNullOrWhiteSpace(gs08) ? null : Resolve($"{gs08.Trim()}-{setId}", setId);
     }
 
     /// <summary>Numeric parts compared as numbers: 2026.10 is newer than 2026.9.</summary>

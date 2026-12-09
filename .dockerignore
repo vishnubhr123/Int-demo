@@ -6,3 +6,12 @@ e2e-shots
 src/Engine.Api/wwwroot
 **/data
 
+scratch
+Sample
+samples
+oncare-harness-main
+infra/terraform/.terraform
+infra/terraform/*.tfstate*
+**/*.tfvars
+docs/*.pdf
+*.log

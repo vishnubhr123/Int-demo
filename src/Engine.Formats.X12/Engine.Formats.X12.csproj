@@ -13,5 +13,6 @@
   <ItemGroup>
     <EmbeddedResource Include="Schemas\*.txt" />
     <EmbeddedResource Include="Guides\*.json" />
+    <EmbeddedResource Include="EdifactGuides\*.json" />
   </ItemGroup>
 </Project>

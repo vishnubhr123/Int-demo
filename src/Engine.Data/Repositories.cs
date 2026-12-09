@@ -35,6 +35,8 @@ public sealed class UserRow
     /// <summary>Two-step sign-in: the encrypted authenticator secret, and whether it is switched on.</summary>
     public string? TotpSecret { get; set; }
     public bool TotpEnabled { get; set; }
+    /// <summary>Set for partner portal users: the trading partner they belong to. Staff users have none.</summary>
+    public Guid? PartnerId { get; set; }
 }
 
 public sealed class ChannelRow
@@ -95,6 +97,8 @@ public sealed class DestinationRow
     /// <summary>What the destination's system answered (after the response transformer).</summary>
     public string? Response { get; set; }
     /// <summary>The channel map when the destination was queued (JSON).</summary>
+    public string? SentContent { get; set; }
+    public string? SentName { get; set; }
     public string? Map { get; set; }
     public DateTime? CreatedAt { get; set; }
 }
@@ -124,6 +128,10 @@ public sealed class DueDestination
     public string SourceMap { get; set; } = "{}";
     /// <summary>Set by the dispatcher after sending; stored with the SENT status.</summary>
     public string? Response { get; set; }
+    /// <summary>Set by the dispatcher when the destination's template made the sent content differ from the payload.</summary>
+    public string? SentContent { get; set; }
+    /// <summary>Set by the dispatcher: the name of the file a file-type destination wrote.</summary>
+    public string? SentName { get; set; }
 }
 
 public sealed class AuditRow
@@ -136,6 +144,8 @@ public sealed class AuditRow
     public string Detail { get; set; } = "{}";
     public string Ip { get; set; } = "";
     public DateTime At { get; set; }
+    /// <summary>Set when the action was done with break-glass access.</summary>
+    public Guid? BreakGlassId { get; set; }
 }
 
 public sealed record NewDestination(string Name, string Status, string Payload, string MapJson);
@@ -209,9 +219,25 @@ public sealed class UserRepo(Db db)
     public async Task<List<UserRow>> ListAsync(Guid tenantId, CancellationToken ct = default)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);
-        return (await c.QueryAsync<UserRow>("select * from users order by email")).ToList();
+        // staff users only; partner portal users are managed on the partner
+        return (await c.QueryAsync<UserRow>("select * from users where partner_id is null order by email")).ToList();
     }
 
+    /// <summary>A partner portal user (role Partner, must change the password and set up two-step sign-in).</summary>
+    public async Task<UserRow> CreatePartnerUserAsync(Guid tenantId, Guid partnerId, string email, string displayName, string passwordHash, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return await c.QuerySingleAsync<UserRow>(
+            """
+            insert into users(tenant_id, email, display_name, password_hash, role, must_change_password, partner_id)
+            values (@tenantId, @email, @displayName, @passwordHash, 'Partner', true, @partnerId) returning *
+            """, new { tenantId, email, displayName, passwordHash, partnerId });
+    }
+    public async Task<List<UserRow>> PartnerUsersAsync(Guid tenantId, Guid partnerId, CancellationToken ct = default)
+    {
+        await using var c = await db.OpenTenantAsync(tenantId, ct);
+        return (await c.QueryAsync<UserRow>("select * from users where partner_id = @partnerId order by email", new { partnerId })).ToList();
+    }
     public async Task<UserRow> CreateAsync(Guid tenantId, string email, string displayName, string passwordHash, string role, bool mustChange, CancellationToken ct = default)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);
@@ -225,7 +251,7 @@ public sealed class UserRepo(Db db)
     public async Task UpdateAsync(Guid tenantId, Guid id, string displayName, string role, bool enabled, CancellationToken ct = default)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);
-        await c.ExecuteAsync("update users set display_name=@displayName, role=@role, enabled=@enabled where id=@id",
+        await c.ExecuteAsync("update users set display_name=@displayName, role=@role, sessions_valid_after = case when enabled and not @enabled then now() else sessions_valid_after end, enabled=@enabled where id=@id",
             new { id, displayName, role, enabled });
     }
 
@@ -291,10 +317,10 @@ public sealed class ChannelRepo(Db db)
             """
             insert into channels(tenant_id, name, description, config) values (@tenantId, @name, @description, @cfg::jsonb)
             returning id, tenant_id, name, description, enabled, config::text as config, revision, created_at, updated_at, group_name, tags, paused, stats_reset_at
-            """, new { tenantId, name, description, cfg = cfg.ToJson() }, tx);
+            """, new { tenantId, name, description, cfg = cfg.ToStorageJson() }, tx);
         await c.ExecuteAsync(
             "insert into channel_versions(tenant_id, channel_id, revision, config, changed_by) values (@tenantId, @id, 1, @cfg::jsonb, @by)",
-            new { tenantId, id = row.Id, cfg = cfg.ToJson(), by }, tx);
+            new { tenantId, id = row.Id, cfg = cfg.ToStorageJson(), by }, tx);
         await tx.CommitAsync(ct);
         return row;
     }
@@ -308,11 +334,11 @@ public sealed class ChannelRepo(Db db)
             update channels set name=@name, description=@description, config=@cfg::jsonb, revision=revision+1, updated_at=now()
             where id=@id
             returning id, tenant_id, name, description, enabled, config::text as config, revision, created_at, updated_at, group_name, tags, paused, stats_reset_at
-            """, new { id, name, description, cfg = cfg.ToJson() }, tx);
+            """, new { id, name, description, cfg = cfg.ToStorageJson() }, tx);
         if (row is null) return null;
         await c.ExecuteAsync(
             "insert into channel_versions(tenant_id, channel_id, revision, config, changed_by) values (@tenantId, @id, @rev, @cfg::jsonb, @by)",
-            new { tenantId, id, rev = row.Revision, cfg = cfg.ToJson(), by }, tx);
+            new { tenantId, id, rev = row.Revision, cfg = cfg.ToStorageJson(), by }, tx);
         await tx.CommitAsync(ct);
         return row;
     }
@@ -340,23 +366,32 @@ public sealed class ChannelRepo(Db db)
 public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? blobOptions = null)
 {
     public async Task<Guid> CreateAsync(Guid tenantId, Guid channelId, string? correlationId,
-        IReadOnlyDictionary<string, string> sourceMap, string content, Guid? originalId, CancellationToken ct = default, string? dedupKey = null)
+        IReadOnlyDictionary<string, string> sourceMap, string content, Guid? originalId, CancellationToken ct = default, string? dedupKey = null, Guid? partnerId = null)
     {
         var id = Guid.NewGuid();
+        var track = ProcessTracking.IsDocument(content);
         content = await Blob.PackAsync(blobs, blobOptions, tenantId, content, ct);
         await using var c = await db.OpenTenantAsync(tenantId, ct);
         // one round trip: both inserts run as a single batch (an implicit transaction)
         await using var batch = new NpgsqlBatch(c);
-        var m = new NpgsqlBatchCommand("insert into messages(id, tenant_id, channel_id, status, correlation_id, source_map, original_message_id, dedup_key) values ($1, $2, $3, 'RECEIVED', $4, $5::jsonb, $6, $7)");
+        var m = new NpgsqlBatchCommand("insert into messages(id, tenant_id, channel_id, status, correlation_id, source_map, original_message_id, dedup_key, partner_id) values ($1, $2, $3, 'RECEIVED', $4, $5::jsonb, $6, $7, $8)");
         m.Parameters.AddWithValue(id); m.Parameters.AddWithValue(tenantId); m.Parameters.AddWithValue(channelId);
         m.Parameters.Add(new NpgsqlParameter { Value = (object?)correlationId ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         m.Parameters.Add(new NpgsqlParameter { Value = System.Text.Json.JsonSerializer.Serialize(sourceMap), NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         m.Parameters.Add(new NpgsqlParameter { Value = (object?)originalId ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid });
         m.Parameters.Add(new NpgsqlParameter { Value = (object?)dedupKey ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+        m.Parameters.Add(new NpgsqlParameter { Value = (object?)partnerId ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid });
         batch.BatchCommands.Add(m);
         var mc = new NpgsqlBatchCommand("insert into message_content(message_id, tenant_id, kind, content) values ($1, $2, 'raw', $3)");
         mc.Parameters.AddWithValue(id); mc.Parameters.AddWithValue(tenantId); mc.Parameters.Add(new NpgsqlParameter { Value = content, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         batch.BatchCommands.Add(mc);
+        if (track)
+        {
+            // business process tracking reads X12 documents later, from this outbox (same transaction, so nothing is lost)
+            var ob = new NpgsqlBatchCommand("insert into process_outbox(tenant_id, message_id, direction) values ($1, $2, 'in')");
+            ob.Parameters.AddWithValue(tenantId); ob.Parameters.AddWithValue(id);
+            batch.BatchCommands.Add(ob);
+        }
         try { await batch.ExecuteNonQueryAsync(ct); }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation && ex.ConstraintName == "ux_messages_dedup")
         {
@@ -490,11 +525,12 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
         foreach (var x in await c.QueryAsync<(string Kind, string Content)>("select kind, content from message_content where message_id=@id", new { id }))
             content[x.Kind] = await Blob.UnpackAsync(blobs, tenantId, x.Content, ct);
         var dests = (await c.QueryAsync<DestinationRow>(
-            "select id, destination_name, status, attempts, next_attempt_at, last_error, payload, sent_at, response, map::text as map, created_at from message_destinations where message_id=@id order by seq, created_at", new { id })).ToList();
+            "select id, destination_name, status, attempts, next_attempt_at, last_error, payload, sent_at, response, map::text as map, created_at, sent_content, sent_name from message_destinations where message_id=@id order by seq, created_at", new { id })).ToList();
         foreach (var d in dests)
         {
             d.Payload = await Blob.UnpackAsync(blobs, tenantId, d.Payload, ct);
             if (d.Response is not null) d.Response = await Blob.UnpackAsync(blobs, tenantId, d.Response, ct);
+            if (d.SentContent is not null) d.SentContent = await Blob.UnpackAsync(blobs, tenantId, d.SentContent, ct);
         }
         return (m, content, dests);
     }
@@ -521,7 +557,53 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
 
     // ---- dispatcher (system level) ----
 
-    public async Task<List<DueDestination>> ClaimDueAsync(Guid[] channelIds, int limit, CancellationToken ct = default)
+    /// <summary>
+    /// Fair share: first every tenant with due work gets up to its share of the batch (batch / tenants), then the rest
+    /// of the batch goes to whoever still has work. Tenants over their delivery limit are left out. Still SKIP LOCKED,
+    /// so several servers never take the same delivery.
+    /// </summary>
+    public async Task<List<DueDestination>> ClaimDueFairAsync(Guid[] channelIds, Guid[] tenants, Guid[] skipTenants, int limit, CancellationToken ct = default)
+    {
+        var ten = tenants.Except(skipTenants).ToArray();
+        if (channelIds.Length == 0 || ten.Length == 0) return [];
+        if (ten.Length == 1 && skipTenants.Length == 0) return await ClaimDueAsync(channelIds, limit, ct);
+        var per = Math.Max(1, (int)Math.Ceiling(limit / (double)ten.Length));
+        await using var c = await db.OpenSystemAsync(ct);
+        var due = (await c.QueryAsync<DueDestination>(
+            """
+            with claimed as (
+                update message_destinations d set status='SENDING', locked_until = now() + interval '5 minutes'
+                from (
+                    select x.id from unnest(@ten::uuid[]) t(tid) cross join lateral (
+                        select md.id from message_destinations md join messages m on m.id = md.message_id
+                        where md.tenant_id = t.tid and m.channel_id = any(@ids)
+                          and ((md.status in ('QUEUED','RETRY') and md.next_attempt_at <= now())
+                               or (md.status = 'SENDING' and md.locked_until < now()))
+                        order by md.next_attempt_at limit @per
+                        for update of md skip locked
+                    ) x
+                ) x
+                where d.id = x.id
+                returning d.id, d.tenant_id, d.message_id, d.destination_name, d.payload, d.attempts, d.map
+            )
+            select c.id, c.tenant_id, c.message_id, m.channel_id, c.destination_name, c.payload, c.attempts,
+                   c.map::text as map, m.source_map::text as source_map
+            from claimed c join messages m on m.id = c.message_id
+            """, new { ids = channelIds, ten, per })).ToList();
+        foreach (var d in due) d.Payload = await Blob.UnpackAsync(blobs, d.TenantId, d.Payload, ct);
+        // the rest of the batch for whoever still has work (a tenant alone still fills the batch); those come unpacked
+        if (due.Count < limit) due.AddRange(await ClaimDueAsync(channelIds, limit - due.Count, ct, ten));
+        return due;
+    }
+    /// <summary>Puts claimed deliveries back (for example when their tenant is over its delivery limit).</summary>
+    public async Task ReleaseClaimedAsync(IReadOnlyCollection<Guid> ids, TimeSpan delay, CancellationToken ct = default)
+    {
+        if (ids.Count == 0) return;
+        await using var c = await db.OpenSystemAsync(ct);
+        await c.ExecuteAsync("update message_destinations set status = case when attempts > 0 then 'RETRY' else 'QUEUED' end, locked_until = null, next_attempt_at = now() + make_interval(secs => @s) where id = any(@ids) and status = 'SENDING'",
+            new { ids = ids.ToArray(), s = delay.TotalSeconds });
+    }
+    public async Task<List<DueDestination>> ClaimDueAsync(Guid[] channelIds, int limit, CancellationToken ct = default, Guid[]? onlyTenants = null)
     {
         if (channelIds.Length == 0) return [];
         await using var c = await db.OpenSystemAsync(ct);
@@ -531,7 +613,7 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
                 update message_destinations d set status='SENDING', locked_until = now() + interval '5 minutes'
                 from (
                     select md.id from message_destinations md join messages m on m.id = md.message_id
-                    where m.channel_id = any(@ids)
+                    where m.channel_id = any(@ids) and (@only::uuid[] is null or md.tenant_id = any(@only))
                       and ((md.status in ('QUEUED','RETRY') and md.next_attempt_at <= now())
                            or (md.status = 'SENDING' and md.locked_until < now()))
                     order by md.next_attempt_at limit @limit
@@ -543,7 +625,7 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
             select c.id, c.tenant_id, c.message_id, m.channel_id, c.destination_name, c.payload, c.attempts,
                    c.map::text as map, m.source_map::text as source_map
             from claimed c join messages m on m.id = c.message_id
-            """, new { ids = channelIds, limit })).ToList();
+            """, new { ids = channelIds, limit, only = onlyTenants })).ToList();
         foreach (var d in due) d.Payload = await Blob.UnpackAsync(blobs, d.TenantId, d.Payload, ct);
         return due;
     }
@@ -565,7 +647,23 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
             await c.ExecuteAsync("update message_destinations d set response = x.r from unnest(@rids, @resp) as x(id, r) where d.id = x.id",
                 new { rids = withResponse.Select(d => d.Id).ToArray(), resp = packed.ToArray() }, tx);
         }
+        var withName = sent.Where(d => d.SentName is not null).ToList();
+        if (withName.Count > 0)
+            await c.ExecuteAsync("update message_destinations d set sent_name = x.n from unnest(@nids, @names) as x(id, n) where d.id = x.id",
+                new { nids = withName.Select(d => d.Id).ToArray(), names = withName.Select(d => d.SentName!).ToArray() }, tx);
+        var withSent = sent.Where(d => d.SentContent is not null).ToList();
+        if (withSent.Count > 0)
+        {
+            var packed = new List<string>();
+            foreach (var d in withSent) packed.Add(await Blob.PackAsync(blobs, blobOptions, d.TenantId, d.SentContent!, ct));
+            await c.ExecuteAsync("update message_destinations d set sent_content = x.s from unnest(@sids, @sc) as x(id, s) where d.id = x.id",
+                new { sids = withSent.Select(d => d.Id).ToArray(), sc = packed.ToArray() }, tx);
+        }
         await c.ExecuteAsync(ReleaseWaiting, new { messageIds }, tx);
+        var tracked = sent.Where(d => ProcessTracking.IsDocument(d.Payload)).ToList();
+        if (tracked.Count > 0)
+            await c.ExecuteAsync("insert into process_outbox(tenant_id, message_id, destination_id, direction) select * from unnest(@t, @m, @d, @dir)",
+                new { t = tracked.Select(d => d.TenantId).ToArray(), m = tracked.Select(d => d.MessageId).ToArray(), d = tracked.Select(d => d.Id).ToArray(), dir = tracked.Select(_ => "out").ToArray() }, tx);
         await c.ExecuteAsync(
             """
             update messages m set processed_at = now(), status = case
@@ -615,9 +713,9 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
         await using var c = await db.OpenSystemAsync(ct);
         await c.ExecuteAsync(
             """
-            update message_destinations set status=@status, attempts=attempts+1, last_error=@error, next_attempt_at=@next, locked_until=null
+            update message_destinations set status=@status, attempts=attempts+1, last_error=@error, next_attempt_at=@next, locked_until=null, failed_at = case when @status = 'ERROR' then now() else failed_at end
             where id=@id
-            """, new { d.Id, status = final ? DestStatus.Error : DestStatus.Retry, error = error.Length > 2000 ? error[..2000] : error, next = nextAttempt });
+            """, new { d.Id, status = final ? DestStatus.Error : DestStatus.Retry, error = error.Length > 8000 ? error[..8000] : error, next = nextAttempt });
         if (final)
             // a chain stops at a destination that failed for good: the ones waiting behind it are not sent
             await c.ExecuteAsync(
@@ -643,7 +741,7 @@ public sealed class MessageRepo(Db db, IBlobStore? blobs = null, BlobOptions? bl
     {
         await using var c = await db.OpenSystemAsync(ct);
         return await c.ExecuteAsync(
-            "delete from messages where received_at < now() - make_interval(days => @d) and status in ('SENT','FILTERED','PROCESSED','ERROR','REJECTED')",
+            $"delete from messages m where m.received_at < now() - make_interval(days => @d) and m.status in ('SENT','FILTERED','PROCESSED','ERROR','REJECTED') and not {LegalHoldRepo.HeldSql("m")}",
             new { d = retentionDays });
     }
 }
@@ -655,11 +753,11 @@ public sealed class AuditRepo(Db db)
         await using var c = await db.OpenTenantAsync(tenantId, ct);
         await c.ExecuteAsync(
             """
-            insert into audit_log(tenant_id, user_id, user_email, action, entity_type, entity_id, detail, ip)
-            values (@tenantId, @userId, @email, @action, @entityType, @entityId, @detail::jsonb, @ip)
+            insert into audit_log(tenant_id, user_id, user_email, action, entity_type, entity_id, detail, ip, break_glass_id)
+            values (@tenantId, @userId, @email, @action, @entityType, @entityId, @detail::jsonb, @ip, @bg)
             """, new
             {
-                tenantId, userId, email, action, entityType, entityId, ip,
+                tenantId, userId, email, action, entityType, entityId, ip, bg = AuditContext.BreakGlass,
                 detail = System.Text.Json.JsonSerializer.Serialize(detail ?? new { })
             });
     }
@@ -668,7 +766,7 @@ public sealed class AuditRepo(Db db)
     {
         await using var c = await db.OpenTenantAsync(tenantId, ct);
         return (await c.QueryAsync<AuditRow>(
-            "select id, user_email, action, entity_type, entity_id, detail::text as detail, ip, at from audit_log order by at desc limit @limit",
+            "select id, user_email, action, entity_type, entity_id, detail::text as detail, ip, at, break_glass_id from audit_log order by at desc limit @limit",
             new { limit = Math.Clamp(limit, 1, 500) })).ToList();
     }
 }

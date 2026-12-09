@@ -11,7 +11,25 @@ using Microsoft.Extensions.Logging;
 
 namespace Engine.Runtime.Scripting;
 
-public sealed class ScriptException(string message, Exception? inner = null) : Exception(message, inner);
+/// <summary>
+/// A script failed. Besides the message it carries what the error e-mail and the message browser show:
+/// the line in the user's script, the call frames in that script, and which connector and script it was.
+/// </summary>
+public sealed class ScriptException(string message, Exception? inner = null) : Exception(message, inner)
+{
+    /// <summary>Line in the user's script (1 = first line), when known.</summary>
+    public int? ScriptLine { get; init; }
+    /// <summary>The error itself, without the "JavaScript error:" prefix and line suffix.</summary>
+    public string Details { get; init; } = "";
+    /// <summary>Frames inside the user's script, innermost first: (function name or "", line).</summary>
+    public List<(string Function, int Line)> Frames { get; init; } = [];
+    /// <summary>The script that failed (as stored in the channel), for the source code excerpt.</summary>
+    public string Code { get; init; } = "";
+    /// <summary>"Source" or the destination name. Set by the channel.</summary>
+    public string? Connector { get; set; }
+    /// <summary>Which script: Preprocessor, Source filter, Source transformer, JavaScript Writer, Response transformer and so on. Set by the channel.</summary>
+    public string? ScriptSource { get; set; }
+}
 
 /// <summary>Thin wrapper over a dictionary, exposed to scripts as channelMap / globalMap / sourceMap.</summary>
 public sealed class MapShim(IDictionary<string, object?> d)
@@ -186,13 +204,7 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
         try
         {
             var logger = new ScriptLogger(ctx.Logs, log);
-            var engine = new Jint.Engine(o =>
-            {
-                o.TimeoutInterval(TimeSpan.FromSeconds(options.ScriptTimeoutSeconds));
-                o.LimitMemory(64L * 1024 * 1024);
-                o.LimitRecursion(256);
-                o.CancellationToken(ct);
-            });
+            var engine = new Jint.Engine(o => Limits(o, options.ScriptTimeoutSeconds, 64L * 1024 * 1024, ct));
             engine.SetValue("__cm", new MapShim(ctx.ChannelMap));
             engine.SetValue("__gm", new MapShim(ctx.GlobalMap));
             engine.SetValue("__sm", new MapShim(ctx.SourceMap));
@@ -203,12 +215,12 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
             using var db = Services(engine, ctx, ct);
             engine.Execute(PreludeP);
             // shared libraries usually come from Mirth, so they get the Mirth helpers too
-            if (ctx.Library.Length > 0) { engine.Execute(MirthP); engine.Execute(ctx.Library); }
+            if (ctx.Library.Length > 0) { engine.Execute(MirthP); engine.Execute(ctx.Library, "library"); }
 
             var defaultUndefined = filter ? "true" : "msg";
             var wrapped = "(function(msg){ var r = (function(){\n" + code + "\n})(); if (r === undefined) r = " + defaultUndefined +
                           "; var t = typeof r; return { t: t, v: (t === 'object' && r !== null) ? JSON.stringify(r) : r }; })(__input)";
-            var res = engine.Evaluate(wrapped).AsObject();
+            var res = engine.Evaluate(wrapped, "script").AsObject();
             var v = res.Get("v");
             if (v.IsNull() || v.IsUndefined()) return null;
             var value = v.ToObject();
@@ -217,7 +229,7 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
         }
         catch (Jint.Runtime.JavaScriptException ex)
         {
-            throw new ScriptException($"JavaScript error: {ex.Message} (line {ex.Location.Start.Line - 1})", ex);
+            throw JsError(ex, code, 1);
         }
         catch (TimeoutException ex)
         {
@@ -250,13 +262,7 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
     {
         try
         {
-            var engine = new Jint.Engine(o =>
-            {
-                o.TimeoutInterval(TimeSpan.FromSeconds(options.ScriptTimeoutSeconds));
-                o.LimitMemory(64L * 1024 * 1024);
-                o.LimitRecursion(256);
-                o.CancellationToken(ct);
-            });
+            var engine = new Jint.Engine(o => Limits(o, options.ScriptTimeoutSeconds, 64L * 1024 * 1024, ct));
             engine.SetValue("__cm", new MapShim(ctx.ChannelMap));
             engine.SetValue("__gm", new MapShim(ctx.GlobalMap));
             engine.SetValue("__sm", new MapShim(ctx.SourceMap));
@@ -266,7 +272,7 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
             using var db = Services(engine, ctx, ct);
             engine.Execute(PreludeP);
             engine.Execute(MirthP);
-            if (ctx.Library.Length > 0) engine.Execute(ctx.Library);
+            if (ctx.Library.Length > 0) engine.Execute(ctx.Library, "library");
             var inType = MessageXml.Normalize(script.InType);
             var outType = MessageXml.Normalize(script.OutType == "" ? script.InType : script.OutType);
             var raw = inType == "raw";
@@ -278,7 +284,7 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
                 "var r = (function(){\n" + body + "\n})();\n" +
                 (raw ? "var out = (typeof r === 'string') ? r : (tmp !== undefined ? tmp : msg);\n" : "var out = (tmp !== undefined ? tmp : msg);\n") +
                 "return { v: (typeof r === 'boolean' || typeof r === 'number') ? r : null, tree: " + (raw ? "String(out)" : "__X.toTree(out)") + " }; })()";
-            var res = engine.Evaluate(wrapped).AsObject();
+            var res = engine.Evaluate(wrapped, "script").AsObject();
             if (filter)
             {
                 var v = res.Get("v");
@@ -291,7 +297,7 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
         }
         catch (Jint.Runtime.JavaScriptException ex)
         {
-            throw new ScriptException($"JavaScript error: {ex.Message} (line {ex.Location.Start.Line - 2})", ex);
+            throw JsError(ex, script.Code, 2);
         }
         catch (Exception ex) when (ex is Jint.Runtime.ExecutionCanceledException or TimeoutException)
         {
@@ -301,6 +307,35 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
         {
             throw new ScriptException($"JavaScript error: {ex.Message}", ex);
         }
+    }
+    private static readonly System.Text.RegularExpressions.Regex FrameRx = new(@"at (?:(?<fn>\S+) \()?(?<src>[A-Za-z]+):(?<line>\d+):\d+", System.Text.RegularExpressions.RegexOptions.Compiled);
+    /// <summary>Turns a Jint error into a ScriptException with the line and frames in the user's script. offset = wrapper lines before the user's first line.</summary>
+    internal static ScriptException JsError(Jint.Runtime.JavaScriptException ex, string code, int offset)
+    {
+        var frames = new List<(string, int)>();
+        foreach (System.Text.RegularExpressions.Match f in FrameRx.Matches(ex.JavaScriptStackTrace ?? ""))
+        {
+            if (f.Groups["src"].Value != "script") continue;
+            var line = int.Parse(f.Groups["line"].Value, System.Globalization.CultureInfo.InvariantCulture) - offset;
+            var userLines = code.Split('\n').Length;
+            if (line < 1 || line > userLines) continue;
+            var fn = f.Groups["fn"].Value;
+            frames.Add((fn is "(anonymous)" or "delegate" ? "" : fn, line));
+        }
+        int? at = frames.Count > 0 ? frames[0].Item2
+            : ex.Location.SourceFile == "script" && ex.Location.Start.Line - offset >= 1 ? ex.Location.Start.Line - offset : null;
+        var text = $"JavaScript error: {ex.Message}" + (at is { } l ? $" (line {l})" : "");
+        return new ScriptException(text, ex) { ScriptLine = at, Details = ex.Message, Frames = frames, Code = code };
+    }
+    private static Jint.Options Limits(Jint.Options o, int timeoutSeconds, long memory, CancellationToken ct)
+    {
+        o.TimeoutInterval(TimeSpan.FromSeconds(timeoutSeconds));
+        o.LimitMemory(memory);
+        o.LimitRecursion(256);
+        o.CancellationToken(ct);
+        // errors of host calls (HTTP, database, files) become script errors with a line number, and scripts can catch them like in Mirth
+        Jint.OptionsExtensions.CatchClrExceptions(o, e => e is not OperationCanceledException and not ScriptException);
+        return o;
     }
     private ScriptDb Services(Jint.Engine engine, ScriptContext ctx, CancellationToken ct)
     {
@@ -327,13 +362,7 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
         {
             try
             {
-                var engine = new Jint.Engine(o =>
-                {
-                    o.TimeoutInterval(TimeSpan.FromSeconds(Math.Max(options.ScriptTimeoutSeconds, 60)));
-                    o.LimitMemory(128L * 1024 * 1024);
-                    o.LimitRecursion(256);
-                    o.CancellationToken(ct);
-                });
+                var engine = new Jint.Engine(o => Limits(o, Math.Max(options.ScriptTimeoutSeconds, 60), 128L * 1024 * 1024, ct));
                 engine.SetValue("__cm", new MapShim(ctx.ChannelMap));
                 engine.SetValue("__gm", new MapShim(ctx.GlobalMap));
                 engine.SetValue("__sm", new MapShim(ctx.SourceMap));
@@ -343,16 +372,16 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
                 using var db = Services(engine, ctx, ct);
                 engine.Execute(PreludeP);
                 engine.Execute(MirthP);
-                if (ctx.Library.Length > 0) engine.Execute(ctx.Library);
+                if (ctx.Library.Length > 0) engine.Execute(ctx.Library, "library");
                 var body = MirthPrelude.Rewrite(script.Code);
                 var wrapped = "(function(){ var msg = ''; var r = (function(){\n" + body + "\n})(); var out = [];\n" +
                     "function add(v){ if (v === null || v === undefined) return; if (__X.isList(v)) out.push(v.toXMLString()); else if (typeof v === 'object') out.push(JSON.stringify(v)); else out.push(String(v)); }\n" +
                     "if (Array.isArray(r)) r.forEach(add); else if (r && typeof r.size === 'function' && typeof r.get === 'function') { for (var i = 0; i < r.size(); i++) add(r.get(i)); } else add(r);\n" +
                     "return JSON.stringify(out); })()";
-                var json = engine.Evaluate(wrapped).AsString();
+                var json = engine.Evaluate(wrapped, "script").AsString();
                 return JsonSerializer.Deserialize<List<string>>(json) ?? new List<string>();
             }
-            catch (Jint.Runtime.JavaScriptException ex) { throw new ScriptException($"JavaScript error: {ex.Message} (line {ex.Location.Start.Line - 1})", ex); }
+            catch (Jint.Runtime.JavaScriptException ex) { throw JsError(ex, script.Code, 1); }
             catch (Exception ex) when (ex is not ScriptException && ex is not OperationCanceledException) { throw new ScriptException($"JavaScript error: {ex.Message}", ex); }
         }, ct);
     }

@@ -112,6 +112,7 @@ public sealed class SchedulerService(ScheduleRepo schedules, EngineManager engin
         var result = (kind == "missed" ? $"Started late: the run due at {due:yyyy-MM-dd HH:mm} UTC was missed while no server was running" : late > 5000 ? $"Started {late / 1000} s late (the channel was not ready at the due time)" : "Started")
             + (busy ? "; the channel was still busy with its previous check, so it checks again right after" : "");
         if (!await schedules.ClaimRunAsync(s.TenantId, s.Id, due, engine.Node, kind, result, late, ct)) return;   // another server ran it
+        global::Engine.Runtime.Cluster.NbTelemetry.ScheduleRuns.Add(1, global::Engine.Runtime.Cluster.NbTelemetry.T("result", "started"));
         engine.Trigger(s.ChannelId);
         log.LogInformation("Schedule {Name} fired for channel {Channel} ({Late} ms after the due time)", s.Name, s.ChannelName, late);
     }
@@ -154,11 +155,20 @@ public static class AlertKinds
     public const string CertExpiring = "cert-expiring";
     /// <summary>Schedule runs that were skipped (channel stopped or paused).</summary>
     public const string ScheduleSkipped = "schedule-skipped";
-    public static readonly string[] All = [Errors, NoMessages, StuckQueue, ChannelDown, ConnectionDown, HeldDocuments, SloBreach, X12Ack, CertExpiring, ScheduleSkipped];
+    /// <summary>Interchanges sent with ISA14 = 1 without a TA1 after the window, or rejected by a TA1.</summary>
+    public const string Ta1 = "ta1";
+    /// <summary>Business process tracking: a required document is missing at its deadline, or documents of one transaction disagree.</summary>
+    public const string ProcessLate = "process-late";
+    public const string ProcessMismatch = "process-mismatch";
+    /// <summary>Partner portal: a partner misses one of its service level targets.</summary>
+    public const string PartnerSlo = "partner-slo";
+    /// <summary>Someone used break-glass access (sent at once, not on a schedule).</summary>
+    public const string BreakGlass = "break-glass";
+    public static readonly string[] All = [Errors, NoMessages, StuckQueue, ChannelDown, ConnectionDown, HeldDocuments, SloBreach, X12Ack, Ta1, ProcessLate, ProcessMismatch, PartnerSlo, CertExpiring, ScheduleSkipped, BreakGlass];
 }
 
 /// <summary>Evaluates alert rules and notifies by webhook and email. Each rule has a cool-down so it does not repeat every minute.</summary>
-public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineManager engine, ConnectivityMonitor connectivity, AlertOptions options, EngineOptions engineOptions, Mailer mailer, ILogger<AlertService> log, FlowRepo? flows = null, global::Engine.Data.Db? db = null, AlertGroupRepo? groups = null) : BackgroundService
+public sealed partial class AlertService(AlertRepo alerts, ChannelRepo channels, EngineManager engine, ConnectivityMonitor connectivity, AlertOptions options, EngineOptions engineOptions, Mailer mailer, ILogger<AlertService> log, FlowRepo? flows = null, global::Engine.Data.Db? db = null, AlertGroupRepo? groups = null, MessageRepo? messages = null, SettingsRepo? settings = null) : BackgroundService
 {
     private readonly ConcurrentDictionary<Guid, DateTime> _nextCheck = new();
     private readonly HttpClient _http = SafeHttp.Create(engineOptions, 15);
@@ -179,6 +189,7 @@ public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineM
         var fired = 0;
         foreach (var r in await alerts.ListEnabledAllTenantsAsync(ct))
         {
+            if (r.Kind == AlertKinds.Errors && r.EachError) { fired += await MailEachErrorAsync(r, ct); continue; }
             if (r.LastFiredAt is { } last && nowUtc - last < TimeSpan.FromMinutes(r.CooldownMinutes)) continue;
             if (!string.IsNullOrWhiteSpace(r.CheckCron))
             {
@@ -262,6 +273,53 @@ public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineM
                     if (rejected > 0) parts.Add($"{rejected} group(s) were rejected or partly accepted by the partner in the last {r.WindowMinutes} minutes");
                     return string.Join("; ", parts) + ". See 997 tracking.";
                 }
+            case AlertKinds.Ta1:
+                {
+                    if (db is null) return null;
+                    var (overdue, rejected) = await new X12InterchangeRepo(db).ProblemsAsync(r.TenantId, r.ChannelId, r.WindowMinutes, ct);
+                    if (overdue + rejected < Math.Max(1, r.Threshold)) return null;
+                    var parts = new List<string>();
+                    if (overdue > 0) parts.Add($"{overdue} interchange(s) sent on {scope} have no TA1 after {r.WindowMinutes} minutes");
+                    if (rejected > 0) parts.Add($"{rejected} interchange(s) were rejected by the partner's TA1 in the last {r.WindowMinutes} minutes");
+                    return string.Join("; ", parts) + ". See 997 tracking, TA1 tab.";
+                }
+            case AlertKinds.ProcessLate or AlertKinds.ProcessMismatch:
+                {
+                    if (db is null) return null;
+                    var kind = r.Kind == AlertKinds.ProcessLate ? "late" : "mismatch";
+                    var rows = await new ProcessRepo(db).FlaggedSinceAsync(r.TenantId, kind, r.WindowMinutes, ct);
+                    // "Only these" (the rule's filter) narrows by process name and partner, for example "Order to invoice ACME"
+                    if (r.ErrorMatch.Length > 0)
+                    {
+                        try { var rx = new System.Text.RegularExpressions.Regex(r.ErrorMatch, System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1)); rows = rows.Where(x => rx.IsMatch($"{x.DefinitionName} {x.Partner}")).ToList(); }
+                        catch (ArgumentException) { }
+                    }
+                    if (rows.Count < Math.Max(1, r.Threshold)) return null;
+                    var what = kind == "late" ? "a required document is missing at its deadline" : "documents disagree (quantity, price or amount)";
+                    // claim keys are not put in alert texts (they can identify a patient)
+                    var list = string.Join("; ", rows.Take(10).Select(x => $"{x.DefinitionName} {(x.Kind == "claim" ? "claim" : x.Key)} with {x.Partner}"));
+                    return $"{rows.Count} business transaction(s) where {what} in the last {r.WindowMinutes} minutes: {list}{(rows.Count > 10 ? " and more" : "")}. See Transactions.";
+                }
+            case AlertKinds.PartnerSlo:
+                {
+                    if (db is null) return null;
+                    var repo = new PortalPartnerRepo(db);
+                    var days = Math.Max(1, r.WindowMinutes / 1440);
+                    var missed = new List<string>();
+                    foreach (var p in await repo.ListAsync(r.TenantId, ct))
+                    {
+                        var slo = System.Text.Json.Nodes.JsonNode.Parse(p.Slo) as System.Text.Json.Nodes.JsonObject;
+                        if (slo is null || slo.Count == 0) continue;
+                        var ackMinutes = slo["ackMinutes"]?.GetValue<int>();
+                        var (ack, err, onTime, n) = await repo.ActualsAsync(r.TenantId, p.Id, ackMinutes ?? 60, days, ct);
+                        var why = new List<string>();
+                        if (ackMinutes is not null && ack is { } a && a < 95) why.Add($"only {a}% acknowledged within {ackMinutes} min");
+                        if (slo["maxErrorPercent"]?.GetValue<double>() is { } maxErr && n > 0 && err > maxErr) why.Add($"{err}% failed (target below {maxErr}%)");
+                        if (slo["onTimePercent"]?.GetValue<double>() is { } target && onTime is { } o && o < target) why.Add($"{o}% of transactions on time (target {target}%)");
+                        if (why.Count > 0) missed.Add($"{p.Name}: {string.Join(", ", why)}");
+                    }
+                    return missed.Count >= Math.Max(1, r.Threshold) ? $"Partners missing their service levels over the last {days} day(s): {string.Join("; ", missed)}." : null;
+                }
             case AlertKinds.CertExpiring:
                 {
                     if (db is null) return null;
@@ -298,9 +356,147 @@ public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineM
         if (delivered.Count == 0) delivered.Add("shown in the console only");
         await alerts.AddEventAsync(r.TenantId, r.Id, r.Name, message, string.Join("; ", delivered), ct);
         await alerts.MarkFiredAsync(r.TenantId, r.Id, ct);
+        global::Engine.Runtime.Cluster.NbTelemetry.AlertsFired.Add(1, global::Engine.Runtime.Cluster.NbTelemetry.T("kind", r.Kind));
         log.LogWarning("Alert {Rule} fired: {Message}", r.Name, message);
     }
 
+    /// <summary>
+    /// Break-glass access was granted: every enabled break-glass alert rule fires at once, and the alert group named "Security"
+    /// (when there is one) is told even without a rule. Returns where it was delivered.
+    /// </summary>
+    public async Task<string> BreakGlassAsync(Guid tenantId, string message, CancellationToken ct)
+    {
+        var rules = (await alerts.ListAsync(tenantId, ct)).Where(r => r.Enabled && r.Kind == AlertKinds.BreakGlass).ToList();
+        var security = groups is null ? [] : (await groups.ListAsync(tenantId, ct)).Where(g => g.Name.Equals("Security", StringComparison.OrdinalIgnoreCase)).Select(g => g.Id).ToArray();
+        if (rules.Count == 0) rules.Add(new AlertRuleRow { Id = Guid.Empty, TenantId = tenantId, Name = "Break-glass access", Kind = AlertKinds.BreakGlass, Enabled = true, GroupIds = security });
+        foreach (var r in rules) await FireAsync(r, message, ct);
+        return string.Join(", ", rules.Select(r => r.Name));
+    }
+
+    /// <summary>At most this many error e-mails per rule every 30 seconds; the rest follow in the next rounds.</summary>
+    public const int ErrorMailsPerRound = 25;
+    public const string DefaultErrorSubject = "${serverName} - Error: ${channelName} - ${date}";
+    public const string DefaultErrorBody = """
+        Error Message - ${messageId}
+        ========================
+        SERVER:         ${serverName}
+        TIME:           ${date} (${timezone})
+        CHANNEL:        ${channelName}
+        CONNECTOR:      ${connectorName}
+        ERROR TYPE:     ${errorType}
+        FILE:           ${fileName}
+        CORRELATION ID: ${correlationId}
+        OPEN:           ${messageLink}
+
+        Error
+        ========================
+        ${error}
+        """;
+    /// <summary>
+    /// Mirth-style error alert: one e-mail (and webhook post) for every message that failed, and for every delivery
+    /// that failed for good, since the last round. Uses the rule's subject and body templates.
+    /// </summary>
+    public async Task<int> MailEachErrorAsync(AlertRuleRow r, CancellationToken ct)
+    {
+        var since = r.ErrorWatermark ?? r.CreatedAt;
+        var rows = await alerts.ErrorsSinceAsync(r.TenantId, r.ChannelId, since, ErrorMailsPerRound, ct);
+        if (rows.Count == 0) return 0;
+        // claim first: with several servers (or a manual check during the background round) each error is mailed once
+        if (!await alerts.ClaimErrorWatermarkAsync(r.TenantId, r.Id, r.ErrorWatermark, rows[^1].At, ct)) return 0;
+        System.Text.RegularExpressions.Regex? match = null;
+        if (r.ErrorMatch.Length > 0)
+            try { match = new System.Text.RegularExpressions.Regex(r.ErrorMatch, System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1)); }
+            catch (ArgumentException) { log.LogWarning("Alert {Rule}: the error filter is not a valid regular expression", r.Name); }
+        var server = settings is null ? new ServerSettings() : await settings.ServerAsync(ct);
+        var (hooks, emails, groupNames) = await RecipientsAsync(r.TenantId, r.GroupIds, ct);
+        if (!string.IsNullOrWhiteSpace(r.WebhookUrl)) hooks.Insert(0, r.WebhookUrl);
+        if (!string.IsNullOrWhiteSpace(r.Emails)) emails.InsertRange(0, Split(r.Emails));
+        var sent = 0;
+        foreach (var e in rows)
+        {
+            bool hit;
+            try { hit = match is null || match.IsMatch(e.Error); } catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { hit = true; }
+            if (!hit) continue;
+            var vars = ErrorVariables(r, e, server);
+            var subject = Render(r.EmailSubject.Length > 0 ? r.EmailSubject : DefaultErrorSubject, vars);
+            var body = Render(r.EmailBody.Length > 0 ? r.EmailBody : DefaultErrorBody, vars);
+            var files = r.AttachMessage ? await AttachmentAsync(r.TenantId, e, ct) : [];
+            var delivered = new List<string>();
+            await NotifyAsync(r, body, hooks, emails, delivered, ct, subject: subject, attachments: files);
+            if (groupNames.Count > 0) delivered.Add("groups: " + string.Join(", ", groupNames));
+            if (delivered.Count == 0) delivered.Add("shown in the console only");
+            await alerts.AddEventAsync(r.TenantId, r.Id, r.Name, subject + "\n" + ErrorReport.Summary(e.Error) + $" (message {e.MessageId})", string.Join("; ", delivered), ct);
+            sent++;
+        }
+        if (sent > 0) { log.LogWarning("Alert {Rule}: {N} error e-mail(s) sent", r.Name, sent); global::Engine.Runtime.Cluster.NbTelemetry.AlertsFired.Add(sent, global::Engine.Runtime.Cluster.NbTelemetry.T("kind", "errors-each")); }
+        return sent;
+    }
+    /// <summary>The ${...} values of an error e-mail. Mirth names (channelName, connectorName, error, errorMessage, date, systemTime, serverId...) plus a few more.</summary>
+    public Dictionary<string, string> ErrorVariables(AlertRuleRow r, ErrorEventRow e, ServerSettings server)
+    {
+        var tz = CronExpression.Zone(r.Timezone);
+        var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(e.At, DateTimeKind.Utc), tz);
+        var src = new Dictionary<string, string>();
+        try { src = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(e.SourceMap) ?? new(); } catch (System.Text.Json.JsonException) { }
+        var connector = e.Destination ?? Field(e.Error, "CONNECTOR") ?? "Source";
+        var scriptSource = Field(e.Error, "SCRIPT SOURCE");
+        var serverName = server.ServerName.Length > 0 ? server.ServerName : server.EnvironmentName.Length > 0 ? "NexBridge " + server.EnvironmentName : "NexBridge";
+        var link = server.ConsoleUrl.Length > 0 ? server.ConsoleUrl.TrimEnd('/') + "/messages?channel=" + e.ChannelId + "&message=" + e.MessageId : "";
+        var errorType = e.Destination is not null ? $"Destination connector ({Field(e.Error, "CONNECTOR TYPE") ?? "delivery"})"
+            : scriptSource is not null ? (connector == "Source" ? $"Source connector ({scriptSource})" : $"Destination connector ({scriptSource})") : "Source connector";
+        return new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["alertName"] = r.Name, ["channelName"] = e.ChannelName, ["channelId"] = e.ChannelId.ToString(), ["connectorName"] = connector,
+            ["messageId"] = e.MessageId.ToString(), ["correlationId"] = e.CorrelationId ?? "", ["error"] = e.Error, ["errorMessage"] = ErrorReport.Summary(e.Error),
+            ["errorType"] = errorType, ["scriptSource"] = scriptSource ?? "", ["lineNumber"] = Field(e.Error, "LINE NUMBER") ?? "",
+            ["date"] = local.ToString("MMM d, yyyy, h:mm:ss tt", System.Globalization.CultureInfo.InvariantCulture), ["timezone"] = r.Timezone,
+            ["eventTime"] = local.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture),
+            ["systemTime"] = new DateTimeOffset(DateTime.SpecifyKind(e.At, DateTimeKind.Utc)).ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["serverName"] = serverName, ["serverId"] = engine.Node, ["messageLink"] = link,
+            ["fileName"] = src.GetValueOrDefault("originalFilename") ?? src.GetValueOrDefault("fileName") ?? src.GetValueOrDefault("filename") ?? ""
+        };
+    }
+    /// <summary>Replaces ${name} and {{name}}. Lines like "FILE:   ${fileName}" are dropped when the value is empty.</summary>
+    public static string Render(string template, IReadOnlyDictionary<string, string> vars)
+    {
+        var lines = template.Replace("\r\n", "\n").Split('\n');
+        var sb = new StringBuilder();
+        foreach (var line in lines)
+        {
+            var empty = false;
+            var text = TemplateVar().Replace(line, m =>
+            {
+                var name = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+                if (!vars.TryGetValue(name, out var v)) return m.Value;
+                if (v.Length == 0) empty = true;
+                return v;
+            });
+            if (empty && LabelOnly().IsMatch(text)) continue;
+            sb.Append(text).Append('\n');
+        }
+        return sb.ToString().TrimEnd('\n');
+    }
+    [System.Text.RegularExpressions.GeneratedRegex(@"\$\{(\w+)\}|\{\{(\w+)\}\}")]
+    private static partial System.Text.RegularExpressions.Regex TemplateVar();
+    [System.Text.RegularExpressions.GeneratedRegex(@"^[\w .()/-]+:\s*$")]
+    private static partial System.Text.RegularExpressions.Regex LabelOnly();
+    private static string? Field(string report, string name)
+    {
+        foreach (var line in report.Split('\n'))
+            if (line.StartsWith(name + ":", StringComparison.Ordinal)) return line[(name.Length + 1)..].Trim() is { Length: > 0 } v ? v : null;
+        return null;
+    }
+    private async Task<List<(string, byte[])>> AttachmentAsync(Guid tenantId, ErrorEventRow e, CancellationToken ct)
+    {
+        if (messages is null) return [];
+        var (m, content, dests) = await messages.GetAsync(tenantId, e.MessageId, ct);
+        if (m is null) return [];
+        var text = e.Destination is not null ? dests.FirstOrDefault(d => d.DestinationName == e.Destination)?.Payload : null;
+        text ??= content.GetValueOrDefault("raw") ?? content.Values.FirstOrDefault();
+        if (string.IsNullOrEmpty(text)) return [];
+        var name = Templates.SafeFileName($"message-{e.MessageId.ToString()[..8]}" + (e.Destination is null ? "" : "-" + e.Destination) + ".txt");
+        return [(name, Encoding.UTF8.GetBytes(text))];
+    }
     /// <summary>Escalation: alerts nobody acknowledged in time go to the rule's escalation groups, once.</summary>
     public async Task<int> EscalateAsync(CancellationToken ct)
     {
@@ -335,9 +531,9 @@ public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineM
         return (hooks, emails, names);
     }
 
-    private async Task NotifyAsync(AlertRuleRow r, string message, List<string> hooks, List<string> emails, List<string> delivered, CancellationToken ct, bool escalation = false)
+    private async Task NotifyAsync(AlertRuleRow r, string message, List<string> hooks, List<string> emails, List<string> delivered, CancellationToken ct, bool escalation = false, string? subject = null, IReadOnlyList<(string, byte[])>? attachments = null)
     {
-        var title = escalation ? $"ESCALATED: {r.Name}" : r.Name;
+        var title = escalation ? $"ESCALATED: {r.Name}" : subject ?? r.Name;
         foreach (var hook in hooks.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var label = NotificationFormat.IsTeams(hook) ? "Teams" : "webhook";
@@ -354,7 +550,7 @@ public sealed class AlertService(AlertRepo alerts, ChannelRepo channels, EngineM
         if (!await mailer.ConfiguredAsync(ct)) { delivered.Add("email skipped: no mail server set up (Settings page)"); return; }
         try
         {
-            await mailer.SendAsync(to, $"[NexBridge] {title}", message, ct);
+            await mailer.SendAsync(to, subject is null || escalation ? $"[NexBridge] {title}" : title, message, attachments ?? [], ct);
             delivered.Add($"email ok ({to.Count})");
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { delivered.Add("email failed: " + ex.Message); }

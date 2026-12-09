@@ -1,4 +1,4 @@
-export type Role = 'SuperAdmin' | 'TenantAdmin' | 'Editor' | 'Viewer'
+export type Role = 'SuperAdmin' | 'TenantAdmin' | 'Editor' | 'Viewer' | 'Partner'
 
 export interface Me {
   mfaEnabled?: boolean

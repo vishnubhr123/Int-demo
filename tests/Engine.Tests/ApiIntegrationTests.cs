@@ -29,6 +29,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
     public const string SuperEmail = "super@test.local";
     public const string SuperPassword = "Sup3r!Passw0rd";
+    public const string PreviousJwtKey = "previous-test-signing-key-0123456789abcdef";
     public string DataRoot { get; } = Path.Combine(Path.GetTempPath(), "nb-tests-" + Guid.NewGuid().ToString("N"));
     private readonly string _dbName = "nb_test_" + Guid.NewGuid().ToString("N")[..12];
     private const string AdminCs = "Host=localhost;Port=5432;Database=postgres;Username=nexbridge;Password=nexbridge_dev";
@@ -58,6 +59,11 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
         Set("Engine__AllowAbsolutePaths", "false");
         Set("Engine__AllowCSharpScripts", "true");
         Set("RateLimits__LoginPerMinute", "1000");
+        Set("Git__AllowLocalRemotes", "true");
+        // the whole suite runs with encryption of stored secrets on, and with a previous token signing key
+        Set("Security__MasterKeyFile", Path.Combine(DataRoot, "keys", "master.key"));
+        Set("Security__ResealSeconds", "2");
+        Set("Jwt__PreviousKeys__0", PreviousJwtKey);
         Set("Sso__Enabled", "true"); Set("Sso__Authority", Idp.Authority); Set("Sso__ClientId", Idp.ClientId); Set("Sso__ClientSecret", Idp.ClientSecret);
         Set("Sso__AutoProvision", "true"); Set("Sso__AllowedDomains__0", "acme-sso.test"); Set("Sso__TenantSlug", "sso-co");
         Set("Sso__GroupRoles__nexbridge-admins", "TenantAdmin");

@@ -8,8 +8,10 @@ const [src, out] = process.argv.slice(2)
 const md = fs.readFileSync(src, 'utf8')
 const EDGE = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].find(p => fs.existsSync(p))
 const body = marked.parse(md)
+// table of contents from the numbered sections
+const toc = [...md.matchAll(/^## (.+)$/gm)].map(m => `<li>${m[1].replace(/`/g, '')}</li>`).join('')
 const date = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
-const html = `<!doctype html><html><head><meta charset="utf-8"><title>NexBridge guide</title><style>
+const html = `<!doctype html><html><head><meta charset="utf-8"><title>NexBridge product overview</title><style>
   @page { size: A4; margin: 18mm 16mm 18mm 16mm; }
   body { font-family: 'Segoe UI', Arial, sans-serif; color: #1f2937; font-size: 10.5pt; line-height: 1.45; }
   .cover { height: 245mm; display: flex; flex-direction: column; justify-content: center; page-break-after: always; border-left: 10px solid #0b2e4f; padding-left: 18mm; }
@@ -32,20 +34,39 @@ const html = `<!doctype html><html><head><meta charset="utf-8"><title>NexBridge 
   pre code { background: none; color: inherit; padding: 0; }
   ul { padding-left: 18px; } li { margin: 2px 0; }
   hr { display: none; }
+  .toc { page-break-after: always; }
+  .toc h2 { page-break-before: avoid; }
+  .toc ol { list-style: none; padding: 0; margin: 14px 0 0; font-size: 11.5pt; }
+  .toc li { padding: 7px 0; border-bottom: 1px solid #e5e7eb; color: #0b2e4f; }
+  .lead { font-size: 11.5pt; color: #374151; }
+  h2.first { page-break-before: avoid; }
   a { color: #005390; text-decoration: none; }
 </style></head><body>
-<div class="cover"><div class="logo">NB</div><h1>NexBridge</h1><div class="sub">Features and technology guide</div><div class="bar"></div>
-<div class="meta">Integration engine and mapping tool for healthcare logistics<br>${date}</div></div>
-${body.replace(/^<h1>.*?<\/h1>/s, '')}
+<div class="cover"><div class="logo">NB</div><h1>NexBridge</h1><div class="sub">Product overview</div><div class="bar"></div>
+<div class="meta">Integration engine and no-code mapping platform<br>for healthcare and healthcare logistics<br><br>${date}</div></div>
+<div class="toc"><h2>Contents</h2><ol>${toc}</ol></div>
+${body.replace(/^<h1>.*?<\/h1>/s, '').replace(/<p>/, '<p class="lead">').replace(/<h2/, '<h2 class="first"')}
 </body></html>`
 const browser = await puppeteer.launch({ executablePath: EDGE, headless: true })
 const page = await browser.newPage()
 await page.setContent(html, { waitUntil: 'load' })
 if (process.env.SHOT) { await page.setViewport({ width: 794, height: 1123 }); await page.screenshot({ path: process.env.SHOT, fullPage: false, clip: { x: 0, y: 1123, width: 794, height: 1123 } }) }
+// SHOTS=<folder>: pictures of the first pages for a visual check
+if (process.env.SHOTS) {
+  fs.mkdirSync(process.env.SHOTS, { recursive: true })
+  await page.emulateMediaType('print')
+  await page.setViewport({ width: 794, height: 1123 })
+  for (let i = 0; i < 4; i++) await page.screenshot({ path: path.join(process.env.SHOTS, `page-${i + 1}.png`), clip: { x: 0, y: i * 1123, width: 794, height: 1123 } })
+  // and the start of chosen sections (SHOT_SECTIONS=13,16)
+  for (const n of (process.env.SHOT_SECTIONS ?? '').split(',').filter(Boolean)) {
+    const y = await page.evaluate(k => { const h = [...document.querySelectorAll('h2')].find(e => e.textContent.startsWith(k + '.')); return h ? h.getBoundingClientRect().top + window.scrollY : -1 }, n)
+    if (y >= 0) await page.screenshot({ path: path.join(process.env.SHOTS, `section-${n}.png`), clip: { x: 0, y, width: 794, height: 1123 } })
+  }
+}
 await page.pdf({
   path: out, format: 'A4', printBackground: true, displayHeaderFooter: true,
   headerTemplate: '<div></div>',
-  footerTemplate: '<div style="font-family:Segoe UI,Arial;font-size:8pt;color:#6b7280;width:100%;padding:0 16mm;display:flex;justify-content:space-between"><span>NexBridge: features and technology</span><span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>',
+  footerTemplate: '<div style="font-family:Segoe UI,Arial;font-size:8pt;color:#6b7280;width:100%;padding:0 16mm;display:flex;justify-content:space-between"><span>NexBridge product overview</span><span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>',
   margin: { top: '18mm', bottom: '18mm', left: '16mm', right: '16mm' },
 })
 await browser.close()

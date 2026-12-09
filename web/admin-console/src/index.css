@@ -544,3 +544,34 @@ tr.unexplained td { background: #fff6e5; }
 .gt-dot { width: 18px; text-align: center; color: var(--muted); }
 .gt-els { display: flex; flex-wrap: wrap; gap: 4px 14px; padding-bottom: 4px; }
 .gt-el { white-space: nowrap; }
+
+/* ---------- channel debugger ---------- */
+.debug-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 16px; align-items: start; }
+.debug-grid > * { min-width: 0; }
+.debug-grid textarea, .debug-grid pre { max-width: 100%; }
+.debug-steps { display: flex; flex-wrap: wrap; gap: 6px; }
+.debug-steps button.on { border-color: var(--lp-color-primary); background: var(--lp-color-primary-highlight, #e6f0f8); font-weight: 700; }
+@media (max-width: 900px) { .debug-grid { grid-template-columns: minmax(0, 1fr); } }
+/* error e-mail preview: same layout as the mail (monospace, line breaks kept) */
+.mail-preview { font-family: Consolas, "Courier New", monospace; font-size: 12px; white-space: pre-wrap; word-break: break-word; background: var(--surface-2, #f6f7f9); border: 1px solid var(--border, #dde1e6); border-radius: 6px; padding: 10px; max-height: 360px; overflow: auto; margin: 0; }
+/* full error reports (CHANNEL, CONNECTOR, SOURCE CODE, LINE NUMBER, DETAILS) keep their layout */
+.error.pre, .error-cell { white-space: pre-wrap; font-family: Consolas, "Courier New", monospace; font-size: 12px; word-break: break-word; }
+.error-cell { max-width: 640px; }
+.good-text { color: var(--lp-color-success, #0f7b4f); }
+/* partner portal: a small, separate layout for trading partners */
+.partner-portal { min-height: 100vh; background: var(--lp-color-bg, #f4f6f8); }
+.pp-top { display: flex; align-items: center; gap: 12px; padding: 10px 20px; background: var(--lp-color-primary, #005390); color: #fff; }
+.pp-top .muted { color: #dfe8f1; }
+.pp-main { max-width: 1200px; margin: 0 auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; }
+.pp-tabs { flex-wrap: wrap; }
+@media (max-width: 640px) { .pp-main { padding: 10px; } .pp-top { padding: 8px 10px; } }
+
+
+/* mapping version diff */
+pre.diff { max-height: 420px; overflow: auto; background: #fafbfc; border: 1px solid var(--lp-color-border); border-radius: 6px; padding: 8px; }
+pre.diff > div { white-space: pre-wrap; word-break: break-all; }
+.diff-add { background: #e6f6ea; color: #14532d; }
+.diff-del { background: #fdeceb; color: #8c2018; }
+.diff-fail { color: var(--lp-color-danger); font-weight: 600; }
+
+.rel-pick { max-height: 180px; overflow: auto; }

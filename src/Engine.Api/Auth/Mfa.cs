@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Dapper;
+using Engine.Core;
 using Engine.Data;
 
 namespace Engine.Api.Auth;
@@ -64,13 +65,19 @@ public static class Totp
         $"otpauth://totp/{System.Uri.EscapeDataString(issuer)}:{System.Uri.EscapeDataString(account)}?secret={secret}&issuer={System.Uri.EscapeDataString(issuer)}&algorithm=SHA1&digits=6&period=30";
 }
 
-/// <summary>Encrypts small secrets at rest (AES-GCM, key derived from the token signing key).</summary>
+/// <summary>
+/// Encrypts small secrets at rest (MFA secrets, Git and promotion tokens). With encryption of stored secrets on, they are sealed with the
+/// data key ring (<see cref="SecretBox"/>); otherwise AES-GCM with a key derived from the token signing key ("v1:", also readable with the previous signing keys).
+/// </summary>
 public sealed class SecretProtector(JwtOptions jwt)
 {
-    private readonly byte[] _key = HKDF.DeriveKey(HashAlgorithmName.SHA256, Encoding.UTF8.GetBytes(jwt.Key), 32, info: Encoding.UTF8.GetBytes("nexbridge-secrets-v1"));
+    private readonly byte[] _key = Derive(jwt.Key);
+    private readonly byte[][] _previous = jwt.PreviousKeys.Where(k => !string.IsNullOrWhiteSpace(k)).Select(Derive).ToArray();
+    private static byte[] Derive(string signingKey) => HKDF.DeriveKey(HashAlgorithmName.SHA256, Encoding.UTF8.GetBytes(signingKey), 32, info: Encoding.UTF8.GetBytes("nexbridge-secrets-v1"));
 
     public string Protect(string plain)
     {
+        if (SecretBox.Enabled) return SecretBox.Seal(plain);
         var nonce = RandomNumberGenerator.GetBytes(12);
         var data = Encoding.UTF8.GetBytes(plain);
         var cipher = new byte[data.Length]; var tag = new byte[16];
@@ -81,15 +88,23 @@ public sealed class SecretProtector(JwtOptions jwt)
 
     public string? Unprotect(string? stored)
     {
+        if (SecretBox.IsSealed(stored)) return SecretBox.Open(stored);
         if (stored is null || !stored.StartsWith("v1:")) return null;
         var all = Convert.FromBase64String(stored[3..]);
         var plain = new byte[all.Length - 28];
-        using var aes = new AesGcm(_key, 16);
-        aes.Decrypt(all.AsSpan(0, 12), all.AsSpan(28), all.AsSpan(12, 16), plain);
-        return Encoding.UTF8.GetString(plain);
+        foreach (var key in _previous.Prepend(_key))
+        {
+            try
+            {
+                using var aes = new AesGcm(key, 16);
+                aes.Decrypt(all.AsSpan(0, 12), all.AsSpan(28), all.AsSpan(12, 16), plain);
+                return Encoding.UTF8.GetString(plain);
+            }
+            catch (AuthenticationTagMismatchException) { /* try the previous signing key */ }
+        }
+        throw new CryptographicException("The stored secret cannot be read with the current or previous signing keys.");
     }
 }
-
 /// <summary>Two-step sign-in per user. A code can be used once (the last accepted time step is remembered).</summary>
 public sealed class MfaRepo(Db db)
 {

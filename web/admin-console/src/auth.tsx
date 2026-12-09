@@ -4,7 +4,7 @@ import { api, hooks, session, type Me } from './api'
 interface AuthCtx {
   me: Me | null
   loading: boolean
-  login: (email: string, password: string, code?: string) => Promise<Me>
+  login: (email: string, password: string, code?: string, assertion?: unknown) => Promise<Me>
   logout: () => void
   refresh: () => Promise<void>
   can: (min: 'Viewer' | 'Editor' | 'Admin' | 'Super') => boolean
@@ -38,8 +38,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [logout, refresh])
   useEffect(() => { hooks.passwordChange = () => setMe(m => (m ? { ...m, mustChangePassword: true } : m)) }, [])
 
-  const login = useCallback(async (email: string, password: string, code?: string) => {
-    const r = await api<{ token: string; user: Me }>('/api/auth/login', { body: { email, password, code } })
+  const login = useCallback(async (email: string, password: string, code?: string, assertion?: unknown) => {
+    const r = await api<{ token: string; user: Me }>('/api/auth/login', { body: { email, password, code, assertion } })
     session.token = r.token
     session.tenant = null
     setTenant(null)

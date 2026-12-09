@@ -1,0 +1,53 @@
+name: images
+# Builds the API and worker images; on main and on version tags pushes them to ECR (GitHub OIDC role, no stored keys),
+# then starts the API image against a throw-away PostgreSQL and runs the smoke test.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    paths: ["Dockerfile", "src/**", "web/admin-console/**", ".github/workflows/images.yml"]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_USER: nexbridge, POSTGRES_PASSWORD: nexbridge_ci, POSTGRES_DB: nexbridge }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U nexbridge" --health-interval 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          docker build --target api -t nexbridge-api:${{ github.sha }} .
+          docker build --target worker -t nexbridge-worker:${{ github.sha }} .
+      - name: Smoke test the API image
+        run: |
+          docker run -d --name nb --network host \
+            -e ConnectionStrings__Owner="Host=localhost;Database=nexbridge;Username=nexbridge;Password=nexbridge_ci" \
+            -e ConnectionStrings__App="Host=localhost;Database=nexbridge;Username=nexbridge_app;Password=app_ci_pw_1" \
+            -e Jwt__Key=ci-only-signing-key-0123456789abcdef0123 \
+            -e Seed__AdminEmail=smoke@ci.local -e Seed__AdminPassword='Smoke!Test#Pass1' -e ASPNETCORE_URLS=http://+:8080 \
+            nexbridge-api:${{ github.sha }}
+          NB_URL=http://localhost:8080 NB_EMAIL=smoke@ci.local NB_PASSWORD='Smoke!Test#Pass1' node infra/smoke-test.mjs
+      - name: Container logs
+        if: failure()
+        run: docker logs nb
+      - name: Push to ECR
+        if: github.event_name == 'push' && vars.AWS_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with: { role-to-assume: "${{ vars.AWS_ROLE_ARN }}", aws-region: "${{ vars.AWS_REGION }}" }
+      - if: github.event_name == 'push' && vars.AWS_ROLE_ARN != ''
+        run: |
+          registry=$(aws sts get-caller-identity --query Account --output text).dkr.ecr.${{ vars.AWS_REGION }}.amazonaws.com
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          tag=${GITHUB_REF_NAME//\//-}
+          for img in api worker; do
+            docker tag nexbridge-$img:${{ github.sha }} "$registry/nexbridge-$img:${{ github.sha }}"
+            docker tag nexbridge-$img:${{ github.sha }} "$registry/nexbridge-$img:$tag"
+            docker push "$registry/nexbridge-$img:${{ github.sha }}"; docker push "$registry/nexbridge-$img:$tag"
+          done

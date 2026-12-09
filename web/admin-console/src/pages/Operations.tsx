@@ -1,4 +1,5 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { ImportFiles } from '../components/ImportFiles'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import type { ColDef } from 'ag-grid-community'
 import { api, type Channel } from '../api'
 import { useAuth } from '../auth'
@@ -125,7 +126,8 @@ function ScheduleForm({ initial, onClose, onDone }: { initial: Partial<Schedule>
 }
 
 // ====================== alerts ======================
-interface Rule { id: string; name: string; kind: string; channelId?: string | null; threshold: number; windowMinutes: number; cooldownMinutes: number; checkCron?: string | null; timezone: string; webhookUrl?: string | null; emails?: string | null; enabled: boolean; groupIds?: string[]; escalateMinutes?: number | null; escalateGroupIds?: string[] }
+interface Rule { id: string; name: string; kind: string; channelId?: string | null; threshold: number; windowMinutes: number; cooldownMinutes: number; checkCron?: string | null; timezone: string; webhookUrl?: string | null; emails?: string | null; enabled: boolean; groupIds?: string[]; escalateMinutes?: number | null; escalateGroupIds?: string[]; eachError?: boolean; emailSubject?: string; emailBody?: string; errorMatch?: string; attachMessage?: boolean }
+interface ErrorPreview { subject: string; body: string; basedOn: string; defaultSubject: string; defaultBody: string; variables: string[] }
 interface AlertEvent { id: number; ruleName: string; at: string; message: string; delivered: string; ackedBy?: string | null; ackedAt?: string | null; ackNote?: string; escalatedAt?: string | null }
 interface AlertGroup { id: string; name: string; description: string; emails: string; webhookUrl: string }
 interface Kind { kind: string; label: string; help: string }
@@ -144,7 +146,7 @@ export function Alerts() {
   const ruleCols = useMemo<ColDef<Rule>[]>(() => [
     linkCol<Rule>({ colId: 'name', headerName: 'Name', field: 'name', onOpen: r => can('Admin') && setEditing(r) }),
     plainCol<Rule>({ colId: 'kind', headerName: 'Type', valueGetter: p => kinds.data?.find(k => k.kind === p.data?.kind)?.label ?? p.data?.kind }),
-    plainCol<Rule>({ colId: 'limit', headerName: 'Limit', valueGetter: p => (p.data ? `${p.data.threshold} in ${p.data.windowMinutes} min${p.data.checkCron ? `, checked at ${p.data.checkCron}` : ''}` : '') }),
+    plainCol<Rule>({ colId: 'limit', headerName: 'Limit', valueGetter: p => (p.data?.eachError ? 'every error, one e-mail each' + (p.data.errorMatch ? ` (matching ${p.data.errorMatch})` : '') : p.data ? `${p.data.threshold} in ${p.data.windowMinutes} min${p.data.checkCron ? `, checked at ${p.data.checkCron}` : ''}` : '') }),
     plainCol<Rule>({ colId: 'notify', headerName: 'Notify', valueGetter: p => ([p.data?.webhookUrl && 'webhook', p.data?.emails, ...(p.data?.groupIds ?? []).map(g => groups.data?.find(x => x.id === g)?.name)].filter(Boolean).join(', ') || 'console only') }),
     plainCol<Rule>({ colId: 'escalate', headerName: 'Escalate', valueGetter: p => (p.data?.escalateMinutes ? `after ${p.data.escalateMinutes} min to ${(p.data.escalateGroupIds ?? []).map(g => groups.data?.find(x => x.id === g)?.name).filter(Boolean).join(', ')}` : '') }),
     tagCol<Rule>({ colId: 'status', headerName: 'Status', valueGetter: p => (p.data?.enabled ? 'ACTIVE' : 'DISABLED'), options: ['ACTIVE', 'DISABLED'] }),
@@ -250,19 +252,23 @@ function AlertForm({ initial, kinds, groups, onClose, onDone }: { initial: Parti
     } catch (err) { setError((err as Error).message) }
   }
   const num = (k: keyof Rule) => <input type="number" min={0} value={Number(f[k] ?? 0)} onChange={e => setF({ ...f, [k]: Number(e.target.value) })} />
+  const each = f.kind === 'errors' && !!f.eachError
   return (
-    <Modal title={initial.id ? 'Edit alert' : 'New alert'} onClose={onClose}>
+    <Modal title={initial.id ? 'Edit alert' : 'New alert'} onClose={onClose} wide={each}>
       <form className="stack" onSubmit={submit}>
         <Field label="Name *"><input required value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></Field>
         <Field label="Tell me when" help={kind?.help}><select value={f.kind} onChange={e => setF({ ...f, kind: e.target.value })}>{kinds.map(k => <option key={k.kind} value={k.kind}>{k.label}</option>)}</select></Field>
         <Field label="Channel"><select value={f.channelId ?? ''} onChange={e => setF({ ...f, channelId: e.target.value || null })}><option value="">Any channel</option>{channels.data?.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
-        <div className="grid2">
+        {f.kind === 'errors' && <label className="check" data-testid="each-error"><input type="checkbox" checked={!!f.eachError} onChange={e => setF({ ...f, eachError: e.target.checked })} /> Send one e-mail for every error, with the full details (like Mirth error alerts)</label>}
+        {!each && <div className="grid2">
           <Field label="Number of messages">{num('threshold')}</Field>
           <Field label="Within the last (minutes)">{num('windowMinutes')}</Field>
           <Field label="Do not repeat for (minutes)">{num('cooldownMinutes')}</Field>
           <Field label="Only check at these times" help="Optional schedule, e.g. 0 6 * * 1-5"><input value={f.checkCron ?? ''} onChange={e => setF({ ...f, checkCron: e.target.value })} /></Field>
-        </div>
-        <Field label="Time zone for the check times"><input value={f.timezone ?? 'UTC'} onChange={e => setF({ ...f, timezone: e.target.value })} /></Field>
+        </div>}
+        {each && <ErrorMailFields f={f} setF={setF} />}
+        {(f.kind === 'process-late' || f.kind === 'process-mismatch') && <Field label="Only these processes or partners" help="Optional regular expression on the process name and partner, for example Order to invoice|BUYER01. Empty = all."><input value={f.errorMatch ?? ''} onChange={e => setF({ ...f, errorMatch: e.target.value })} placeholder="all processes and partners" /></Field>}
+        <Field label={each ? 'Time zone for the time in the e-mail' : 'Time zone for the check times'}><input value={f.timezone ?? 'UTC'} onChange={e => setF({ ...f, timezone: e.target.value })} /></Field>
         <Field label="Email addresses" help="Comma separated. Needs an SMTP server set up on the platform."><input value={f.emails ?? ''} onChange={e => setF({ ...f, emails: e.target.value })} /></Field>
         <Field label="Microsoft Teams or chat webhook URL" help="Teams: in the channel choose Workflows, then 'Post to a channel when a webhook request is received', and paste the address here. Older Teams connector addresses (webhook.office.com) and Slack addresses also work. Teams gets a formatted card."><input value={f.webhookUrl ?? ''} placeholder="https://...logic.azure.com/workflows/..." onChange={e => setF({ ...f, webhookUrl: e.target.value })} /></Field>
         <GroupPicker label="Also tell these groups" value={f.groupIds ?? []} groups={groups} onChange={v => setF({ ...f, groupIds: v })} />
@@ -280,25 +286,85 @@ function AlertForm({ initial, kinds, groups, onClose, onDone }: { initial: Parti
   )
 }
 
+/** Per-error e-mail: filter, attachment, subject and body templates, and a preview built from the latest real error. */
+function ErrorMailFields({ f, setF }: { f: Partial<Rule>; setF: (r: Partial<Rule>) => void }) {
+  const [preview, setPreview] = useState<ErrorPreview | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [target, setTarget] = useState<'subject' | 'body'>('body')
+  const key = JSON.stringify([f.channelId, f.emailSubject, f.emailBody, f.timezone, f.name])
+  useEffect(() => {
+    const t = setTimeout(() => {
+      api<ErrorPreview>('/api/alerts/error-preview', { body: { name: f.name || 'Error alert', kind: 'errors', channelId: f.channelId || null, threshold: 1, windowMinutes: 60, cooldownMinutes: 60, timezone: f.timezone || 'UTC', enabled: true, emailSubject: f.emailSubject ?? '', emailBody: f.emailBody ?? '' } })
+        .then(p => { setPreview(p); setError(null) }).catch(e => setError((e as Error).message))
+    }, 350)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
+  const insert = (v: string) => {
+    const token = '${' + v + '}'
+    if (target === 'subject') setF({ ...f, emailSubject: (f.emailSubject || preview?.defaultSubject || '') + token })
+    else setF({ ...f, emailBody: (f.emailBody || preview?.defaultBody || '') + token })
+  }
+  return (
+    <div className="card stack" data-testid="error-mail">
+      <div className="grid2">
+        <Field label="Only errors that match" help="Optional regular expression on the error text, for example 401|403|refused. Empty = every error.">
+          <input value={f.errorMatch ?? ''} onChange={e => setF({ ...f, errorMatch: e.target.value })} placeholder="every error" />
+        </Field>
+        <Field label="Attachment" help="Off by default: the message may hold patient or business data.">
+          <label className="check"><input type="checkbox" checked={!!f.attachMessage} onChange={e => setF({ ...f, attachMessage: e.target.checked })} /> Attach the message (or what the destination tried to send)</label>
+        </Field>
+      </div>
+      <Field label="Subject" help="Empty = the default shown in the preview.">
+        <input value={f.emailSubject ?? ''} onFocus={() => setTarget('subject')} onChange={e => setF({ ...f, emailSubject: e.target.value })} placeholder={preview?.defaultSubject} data-testid="error-subject" />
+      </Field>
+      <Field label="Body" help="Empty = the default. Lines like FILE: ${fileName} are left out when the value is empty.">
+        <textarea rows={8} className="mono" value={f.emailBody ?? ''} onFocus={() => setTarget('body')} onChange={e => setF({ ...f, emailBody: e.target.value })} placeholder={preview?.defaultBody} />
+      </Field>
+      {preview && <div className="row wrap small" data-testid="error-vars"><span className="muted">Insert into the {target}:</span>{preview.variables.map(v => <button key={v} type="button" className="sm" onClick={() => insert(v)}>{'${' + v + '}'}</button>)}</div>}
+      <ErrorText error={error} />
+      {preview && <div className="stack" data-testid="error-preview">
+        <div className="small muted">Preview from {preview.basedOn}</div>
+        <div><strong>{preview.subject}</strong></div>
+        <pre className="mail-preview">{preview.body}</pre>
+      </div>}
+    </div>
+  )
+}
+
 // ====================== import ======================
 interface ImportChannel { name: string; description: string; complete: boolean; warnings: string[]; unsupported: string[]; config: { source: { type: string }; destinations: { name: string; type: string }[] } }
 interface ImportResponse { channels: ImportChannel[]; created: { name: string; created: boolean; reason?: string }[] }
 
+interface AlertImport { alerts: { name: string; enabled: boolean; emails: string[]; subject: string; channels: string[]; warnings: string[]; created: { id: string; name: string; channel: string; enabled: boolean }[] }[] }
 interface TemplateResult { templates: { name: string; description: string; enabled: boolean; warnings: string[]; lines: number }[]; created: number }
 
 export function ImportMirth() {
   const [xml, setXml] = useState('')
-  const [files, setFiles] = useState<{ name: string; xml: string }[]>([])
+  const [files] = useState<{ name: string; xml: string }[]>([])
   const [res, setRes] = useState<ImportResponse | null>(null)
   const [tpl, setTpl] = useState<TemplateResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   // a code template library has no channels in it
   const isTemplates = xml.includes('<codeTemplate') && !xml.includes('<sourceConnector')
+  // Mirth alerts (Export Alert, or a server backup that also holds channels)
+  const [alerts, setAlerts] = useState<AlertImport | null>(null)
+  const [picked, setPicked] = useState<File[] | null>(null)
+  const texts = files.length > 0 ? files.map(f => f.xml) : [xml]
+  const hasAlerts = texts.some(t => t.includes('<alertModel'))
+  const onlyAlerts = hasAlerts && !texts.some(t => t.includes('<sourceConnector'))
+  async function importAlerts(create: boolean) {
+    const all: AlertImport = { alerts: [] }
+    for (const t of texts.filter(x => x.includes('<alertModel'))) all.alerts.push(...(await api<AlertImport>('/api/import/mirth-alerts', { body: { xml: t, create } })).alerts)
+    setAlerts(all)
+    if (create) toast.success(`${all.alerts.reduce((n, a) => n + a.created.length, 0)} alert(s) created: one e-mail per error, like in Mirth.`)
+  }
   async function go(create: boolean) {
-    setError(null); setBusy(true); setRes(null); setTpl(null)
+    setError(null); setBusy(true); setRes(null); setTpl(null); setAlerts(null)
     try {
-      if (isTemplates) { const r = await api<TemplateResult>('/api/import/mirth-code-templates', { body: { xml, create } }); setTpl(r); if (create) toast.success(`${r.created} code template(s) added to the Code library.`) }
+      if (onlyAlerts) await importAlerts(create)
+      else if (isTemplates) { const r = await api<TemplateResult>('/api/import/mirth-code-templates', { body: { xml, create } }); setTpl(r); if (create) toast.success(`${r.created} code template(s) added to the Code library.`) }
       else {
         const list = files.length > 0 ? files : [{ name: 'pasted', xml }]
         const b = await api<{ files: { file: string; error?: string; channels: ImportChannel[]; created: ImportResponse['created'] }[] }>('/api/import/mirth-batch', { body: { files: list, create } })
@@ -307,6 +373,8 @@ export function ImportMirth() {
         if (bad.length) setError(bad.map(f => `${f.file}: ${f.error}`).join(' '))
         setRes(r)
         if (create) toast.success(`${r.created.filter(c => c.created).length} channel(s) created, switched off.`)
+        // after the channels, so the alerts find the channels they watch
+        if (hasAlerts) await importAlerts(create)
       }
     } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
   }
@@ -315,15 +383,13 @@ export function ImportMirth() {
       <PageHead title="Import from Mirth Connect" />
       <p className="muted">In Mirth, open <em>Channels</em>, select channels and choose <em>Export Channel</em> (or export a channel group). For shared functions use <em>Settings, Code Templates, Export Library</em>. Upload the file here. First press <strong>Check</strong> to see what would be converted. Nothing is created until you press <strong>Create</strong>, and imported channels start switched off.</p>
       <div className="card stack">
-        <input type="file" multiple accept=".xml,text/xml" data-testid="import-files" onChange={async e => {
-          const picked = [...(e.target.files ?? [])]
-          const read = await Promise.all(picked.map(f => f.text().then(t => ({ name: f.name, xml: t }))))
-          setFiles(read); setXml(read.length === 1 ? read[0]!.xml : '')
-        }} />
+        <input type="file" multiple data-testid="import-files" onChange={e => { const fs = [...(e.target.files ?? [])]; e.target.value = ''; if (fs.length) setPicked(fs) }} />
+        <div className="small muted">Choose any number of files: channel exports, channel groups, a server backup, code template libraries, alert exports, or a ZIP of them. NexBridge recognises each file by its content.</div>
         <textarea className="code" rows={8} value={xml} onChange={e => setXml(e.target.value)} placeholder="…or paste the XML here" spellCheck={false} />
-        {(xml || files.length > 0) && <div className="small muted">{files.length > 1 ? `${files.length} files chosen. They are imported together, so channels that send to each other find each other.` : `Detected: ${isTemplates ? 'a code template library' : 'channel export'}`}</div>}
-        <div className="row"><button disabled={(!xml && files.length === 0) || busy} onClick={() => go(false)}>Check</button><button className="primary" disabled={(!xml && files.length === 0) || busy} onClick={() => go(true)}>Create {isTemplates ? 'code templates' : 'channels'}</button></div>
+        {(xml || files.length > 0) && <div className="small muted">{files.length > 1 ? `${files.length} files chosen. They are imported together, so channels that send to each other find each other.` : `Detected: ${onlyAlerts ? 'Mirth alerts' : isTemplates ? 'a code template library' : hasAlerts ? 'channels and alerts (server backup)' : 'channel export'}`}</div>}
+        <div className="row"><button disabled={(!xml && files.length === 0) || busy} onClick={() => go(false)}>Check</button><button className="primary" disabled={(!xml && files.length === 0) || busy} onClick={() => go(true)}>Create {onlyAlerts ? 'alerts' : isTemplates ? 'code templates' : hasAlerts ? 'channels and alerts' : 'channels'}</button></div>
       </div>
+      {picked && <ImportFiles files={picked} onClose={() => setPicked(null)} onDone={() => {}} />}
       <ErrorText error={error} />
       {tpl && (
         <div className="card stack" style={{ marginTop: 12 }}>
@@ -331,6 +397,20 @@ export function ImportMirth() {
           {tpl.templates.map((t, i) => (
             <div key={i} className="row between"><span>{t.name} <span className="small muted">{t.lines} line(s)</span></span><Badge status={t.enabled ? 'ACTIVE' : 'DISABLED'} />
               {t.warnings.map((w, k) => <div key={k} className="small notice" style={{ width: '100%' }}>{w}</div>)}</div>
+          ))}
+        </div>
+      )}
+      {alerts && (
+        <div className="card stack" style={{ marginTop: 12 }} data-testid="alert-import">
+          <strong>{alerts.alerts.length} Mirth alert(s) found</strong>
+          <p className="small muted">Each becomes an error alert that e-mails every error with its full details, using the Mirth subject and template. Imported channels must exist first so the alert can watch them.</p>
+          {alerts.alerts.map((a, i) => (
+            <div key={i} className="stack" style={{ borderTop: '1px solid var(--border, #e3e6ea)', paddingTop: 8 }}>
+              <div className="row between"><span><strong>{a.name}</strong> <span className="small muted">to {a.emails.join(', ') || 'nobody yet'} · watches {a.channels.join(', ')}</span></span><Badge status={a.enabled ? 'ACTIVE' : 'DISABLED'} /></div>
+              {a.subject && <div className="small mono">{a.subject}</div>}
+              {a.warnings.length > 0 && <div className="notice"><ul>{a.warnings.map((w, k) => <li key={k}>{w}</li>)}</ul></div>}
+              {a.created.map(c => <div key={c.id} className="small">Created "{c.name}" ({c.enabled ? 'switched on' : 'switched off'}).</div>)}
+            </div>
           ))}
         </div>
       )}

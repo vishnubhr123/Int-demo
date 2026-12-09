@@ -47,5 +47,24 @@ services:
     profiles: ["oracle"]
     environment: { ORACLE_PASSWORD: oracle_dev, APP_USER: nexbridge, APP_USER_PASSWORD: nexbridge_dev }
     ports: ["1521:1521"]
+  # DICOM PACS for the DICOM query/retrieve source (DICOM on 4242, web/REST on 8042). It knows the test listener NBTEST
+  # (this computer, port 11113) as a C-MOVE destination; NBTEST is also the AE title the tests query with.
+  orthanc:
+    image: orthancteam/orthanc:26.11.1
+    environment:
+      ORTHANC__NAME: nexbridge-test
+      ORTHANC__DICOM_AET: ORTHANC
+      ORTHANC__AUTHENTICATION_ENABLED: "false"
+      ORTHANC__DICOM_ALWAYS_ALLOW_FIND: "true"
+      ORTHANC__DICOM_ALWAYS_ALLOW_GET: "true"
+      ORTHANC__DICOM_ALWAYS_ALLOW_STORE: "true"
+      ORTHANC__DICOM_MODALITIES: '{"NBTEST": {"AET": "NBTEST", "Host": "host.docker.internal", "Port": 11113}}'
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports: ["4242:4242", "8042:8042"]
+  # AWS KMS and S3 emulation (LocalStack) for the KMS-wrapped data keys and S3 tests; not real AWS
+  localstack:
+    image: localstack/localstack:4.4
+    environment: { SERVICES: "kms,s3" }
+    ports: ["4566:4566"]
 volumes:
   pgdata:

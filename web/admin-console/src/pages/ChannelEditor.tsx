@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { ApiError, api, authHeaders, emptyConfig, type GuideSummary, type AttachmentOptions, type MetadataColumn, type Channel, type ChannelConfig, type Connector, type ConnectorDef, type InvoiceRuleInfo, type InvoiceRuleRef, type MappingRef, type MappingSummary, type Script } from '../api'
 import { useAuth } from '../auth'
 import { toast } from '../components/Toast'
+import { ChannelDebugger } from '../components/ChannelDebugger'
 import { SendMessageModal } from '../components/SendMessageModal'
 import { RuleBuilder } from '../components/RuleBuilder'
 import { Badge, ErrorText, Field, Modal, fmt, useAsync } from '../ui'
@@ -102,7 +103,14 @@ function ConnectorForm({ defs, role, value, onChange, channelId, name, destNames
     <div className="stack">
       <TestConnection value={value} role={role} channelId={channelId} name={name} />
       <Field label="Type" help={def?.description}>
-        <select value={value.type} onChange={e => onChange({ ...value, type: e.target.value, settings: {} })}>
+        <select value={value.type} onChange={e => {
+          // keep what the new type also has (for example the File content template and the file name), so a change of type loses nothing it could use
+          const next = list.find(d => d.type === e.target.value)
+          const keep = Object.fromEntries(Object.entries(value.settings).filter(([k, v]) => v !== '' && next?.fields.some(f => f.key === k)))
+          const dropped = Object.keys(value.settings).filter(k => value.settings[k] && !(k in keep))
+          if (dropped.length && !confirm(`${next?.label ?? e.target.value} has no ${dropped.join(', ')} setting; those values are removed. Change the type?`)) return
+          onChange({ ...value, type: e.target.value, settings: keep })
+        }}>
           {list.map(d => <option key={d.type} value={d.type}>{d.label}</option>)}
         </select>
       </Field>
@@ -311,7 +319,7 @@ function MappingPicker({ label, value, list, onChange }: { label: string; value?
   )
 }
 
-type Tab = 'general' | 'source' | 'steps' | 'destinations' | 'lifecycle' | 'reliability' | 'metadata' | 'access' | 'history'
+type Tab = 'general' | 'source' | 'steps' | 'destinations' | 'lifecycle' | 'reliability' | 'metadata' | 'access' | 'history' | 'debug' | 'debug'
 
 interface UserLite { id: string; email: string; displayName: string; role: string }
 
@@ -426,7 +434,7 @@ export function ChannelEditor() {
   if (!loaded || !catalog.data) return error ? <div className="error">{error}</div> : <p className="muted">Loading…</p>
   const defs = catalog.data
   const canCs = me?.role === 'SuperAdmin'
-  const tabs: [Tab, string][] = [['general', 'General'], ['source', 'Source'], ['steps', 'Filter & transform'], ['destinations', 'Destinations'], ['lifecycle', 'Start, stop & after'], ['reliability', 'Retries & pruning'], ['metadata', 'Metadata'], ...(!isNew ? [['history', 'History'] as [Tab, string]] : []), ...(can('Admin') && !isNew ? [['access', 'Access'] as [Tab, string]] : [])]
+  const tabs: [Tab, string][] = [['general', 'General'], ['source', 'Source'], ['steps', 'Filter & transform'], ['destinations', 'Destinations'], ['lifecycle', 'Start, stop & after'], ['reliability', 'Retries & pruning'], ['metadata', 'Metadata'], ...(!isNew && editable ? [['debug', 'Debug'] as [Tab, string]] : []), ...(!isNew ? [['history', 'History'] as [Tab, string]] : []), ...(can('Admin') && !isNew ? [['access', 'Access'] as [Tab, string]] : [])]
 
   return (
     <>
@@ -476,7 +484,7 @@ export function ChannelEditor() {
               <select value={config.x12.guide ?? ''} onChange={e => edit(c => ({ ...c, x12: { ...c.x12!, guide: e.target.value } }))} aria-label="Implementation guide" data-testid="x12-guide">
                 <option value="">None (base X12 checks)</option>
                 <option value="auto">Automatic (from ST03 / GS08)</option>
-                {(guides.data ?? []).filter(g => g.status === 'active').map(g => <option key={g.id} value={g.guide}>{g.guide} · {g.title}</option>)}
+                {(guides.data ?? []).filter(g => g.status === 'active').filter((g, i, a) => a.findIndex(x => x.guide === g.guide) === i).map(g => <option key={g.guide} value={g.guide}>{g.guide} · {a(g, guides.data ?? [])}</option>)}
               </select>
             </Field>
                 <label className="check"><input type="checkbox" checked={config.x12.rejectInvalid} onChange={e => edit(c => ({ ...c, x12: { ...c.x12!, rejectInvalid: e.target.checked } }))} /> Stop files that have errors (and send a rejecting acknowledgment)</label>
@@ -564,6 +572,7 @@ export function ChannelEditor() {
           </div>
         )}
       </fieldset>
+      {tab === 'debug' && !isNew && editable && <ChannelDebugger channelId={id!} dirty={dirty} />}
       {tab === 'access' && !isNew && <AccessPanel channelId={id!} />}
       {tab === 'history' && !isNew && <ChannelHistory channelId={id!} current={config} canEdit={editable && !dirty} onReverted={() => location.reload()} />}
       {generating && <GenerateModal channelId={id!} onClose={() => setGenerating(false)} />}
@@ -680,3 +689,6 @@ function GenerateModal({ channelId, onClose }: { channelId: string; onClose: () 
     </Modal>
   )
 }
+
+/** The titles of the sets one guide covers, for example 270 and 271. */
+function a(g: GuideSummary, all: GuideSummary[]) { return all.filter(x => x.guide === g.guide).map(x => x.title).join(' / ') }

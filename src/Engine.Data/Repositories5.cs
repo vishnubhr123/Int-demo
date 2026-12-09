@@ -48,7 +48,7 @@ public sealed class ArchiveRepo(Db db, IBlobStore? blobs = null)
         while (true)
         {
             var rows = (await c.QueryAsync<ArchivedMessage>(
-                """
+                $"""
                 select m.id, m.tenant_id, m.channel_id, ch.name as channel_name, m.received_at, m.status, m.correlation_id, m.error,
                        (ch.config->>'archiveBeforePrune')::boolean as archive_flag
                 from messages m join channels ch on ch.id = m.channel_id
@@ -57,6 +57,7 @@ public sealed class ArchiveRepo(Db db, IBlobStore? blobs = null)
                   and coalesce((ch.config->>'retentionDays')::int, @retentionDays) <> 0
                   and m.status in ('SENT','FILTERED','PROCESSED','ERROR','REJECTED')
                   and (@tenantId::uuid is null or m.tenant_id = @tenantId)
+                  and not {LegalHoldRepo.HeldSql("m")}
                 order by m.received_at limit @batch
                 """, new { retentionDays, tenantId, batch, minDays })).ToList();
             if (rows.Count == 0) return total;
@@ -80,7 +81,7 @@ public sealed class ArchiveRepo(Db db, IBlobStore? blobs = null)
     {
         await using var c = await db.OpenSystemAsync(ct);
         return await c.ExecuteAsync(
-            """
+            $"""
             with old as (
               select m.id from messages m join channels ch on ch.id = m.channel_id
               where (ch.config->>'contentRetentionDays')::int > 0
@@ -88,6 +89,7 @@ public sealed class ArchiveRepo(Db db, IBlobStore? blobs = null)
                 and m.status in ('SENT','FILTERED','PROCESSED','ERROR','REJECTED')
                 and (@tenantId::uuid is null or m.tenant_id = @tenantId)
                 and exists (select 1 from message_content mc where mc.message_id = m.id)
+                and not {LegalHoldRepo.HeldSql("m")}
               limit 5000
             ), gone as (delete from message_content mc using old where mc.message_id = old.id returning mc.message_id)
             select count(distinct message_id) from gone

@@ -1,3 +1,4 @@
+using Engine.Api.Auth;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -66,6 +67,7 @@ public static partial class FhirEndpoints
         {
             var rt = engine.Get(channelId);
             if (rt?.Source is not HttpSource src || rt.Config.Source.Type != "fhir") return Outcome(404, "error", "not-found", "No FHIR listener at this address.");
+            if (await ClientCertGate.ProblemAsync(req.HttpContext, src, channelId) is { } mtls) return Outcome(403, "error", "security", "Client certificate refused: " + mtls);
             var parts = (path ?? "").Split('/', StringSplitOptions.RemoveEmptyEntries);
             var types = rt.Config.Source.Get("resourceTypes").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             if (HttpMethods.IsGet(req.Method) && parts is ["metadata"])

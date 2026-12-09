@@ -42,22 +42,29 @@ spec:
   strategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
   selector: { matchLabels: { app: nexbridge } }
   template:
-    metadata: { labels: { app: nexbridge } }
+    metadata:
+      labels: { app: nexbridge }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "8081", prometheus.io/path: /metrics }
     spec:
       serviceAccountName: nexbridge   # annotate with an IAM role (IRSA) that allows S3, Bedrock and KMS as needed
-      terminationGracePeriodSeconds: 60   # lets a pod finish its batch and release its source leases
+      terminationGracePeriodSeconds: 60   # SIGTERM starts the drain (Cluster__DrainSeconds, 30 s): no new work, leases released, deliveries finished
       securityContext: { runAsNonRoot: true, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
       topologySpreadConstraints:
         - { maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway, labelSelector: { matchLabels: { app: nexbridge } } }
       containers:
         - name: nexbridge
           image: <account>.dkr.ecr.<region>.amazonaws.com/nexbridge-api:latest
-          ports: [{ name: http, containerPort: 8080 }, { name: mllp, containerPort: 2575 }]
+          ports: [{ name: http, containerPort: 8080 }, { name: internal, containerPort: 8081 }, { name: mllp, containerPort: 2575 }]
           envFrom: [{ secretRef: { name: nexbridge-secrets } }]
           env:
             - { name: ASPNETCORE_ENVIRONMENT, value: Production }
             - { name: Engine__RunEngine, value: "true" }
             - { name: Engine__NodeName, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+            - { name: POD_IP, valueFrom: { fieldRef: { fieldPath: status.podIP } } }
+            # server-to-server calls (Run now forwarding, drain) and /metrics; Cluster__Secret comes from nexbridge-secrets
+            - { name: Cluster__InternalPort, value: "8081" }
+            - { name: Cluster__InternalUrl, value: "http://$(POD_IP):8081" }
+            - { name: Cluster__DrainSeconds, value: "30" }
             - { name: Engine__DataRoot, value: /app/data }
             - { name: Engine__BlobBucket, value: "<nexbridge-message-bodies>" }   # add a lifecycle rule that expires objects after the retention period
             - { name: Engine__BlobRegion, value: "us-east-1" }
@@ -66,7 +73,7 @@ spec:
             - { name: Ai__Provider, value: "bedrock" }
             - { name: Ai__Region, value: "us-east-1" }
           volumeMounts: [{ name: data, mountPath: /app/data }, { name: tmp, mountPath: /tmp }]
-          readinessProbe: { httpGet: { path: /health, port: 8080 }, periodSeconds: 10 }
+          readinessProbe: { httpGet: { path: /ready, port: 8080 }, periodSeconds: 5 }   # 503 while draining
           livenessProbe: { httpGet: { path: /health, port: 8080 }, initialDelaySeconds: 30, periodSeconds: 20 }
           resources: { requests: { cpu: 500m, memory: 768Mi }, limits: { memory: 3Gi } }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
@@ -125,3 +132,15 @@ spec:
   rules:
     - host: nexbridge.example.com
       http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: nexbridge, port: { number: 80 } } } }] }
+---
+# the internal port (8081) only from other NexBridge pods and from Prometheus
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: nexbridge-internal, namespace: nexbridge }
+spec:
+  podSelector: { matchLabels: { app: nexbridge } }
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{ port: 8080 }, { port: 2575 }]
+    - from: [{ podSelector: { matchLabels: { app: nexbridge } } }, { namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } } }]
+      ports: [{ port: 8081 }]

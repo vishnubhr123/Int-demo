@@ -22,6 +22,10 @@ public static class ServiceRegistration
         var ai = cfg.GetSection("Ai").Get<AiOptions>() ?? new AiOptions();
         s.AddSingleton(db).AddSingleton(engine).AddSingleton(ai);
         s.AddSingleton<Db>();
+        // encryption of stored secrets (off unless Security:MasterKeyFile or Security:KmsKeyId is set)
+        s.AddSingleton(cfg.GetSection("Security").Get<global::Engine.Runtime.Security.EncryptionOptions>() ?? new global::Engine.Runtime.Security.EncryptionOptions());
+        s.AddSingleton<SecretKeyRepo>().AddSingleton<global::Engine.Runtime.Security.KeyRing>().AddSingleton<global::Engine.Runtime.Security.SecretResealService>()
+         .AddHostedService(sp => sp.GetRequiredService<global::Engine.Runtime.Security.SecretResealService>());
         s.AddSingleton(new BlobOptions { Root = engine.DataRoot, InlineLimit = engine.InlineContentLimit });
         s.AddSingleton<IBlobStore>(sp => string.IsNullOrWhiteSpace(engine.BlobBucket)
             ? new FileBlobStore(sp.GetRequiredService<BlobOptions>())
@@ -29,7 +33,7 @@ public static class ServiceRegistration
         s.AddSingleton<LeaseRepo>().AddSingleton<SsoStateRepo>().AddSingleton<ChannelOpsRepo>().AddSingleton<SettingsRepo>().AddSingleton<UserProfileRepo>();
         s.AddSingleton<TenantRepo>().AddSingleton<UserRepo>().AddSingleton<ChannelRepo>().AddSingleton<MessageRepo>().AddSingleton<AuditRepo>()
          .AddSingleton<MappingRepo>().AddSingleton<ControlNumberRepo>().AddSingleton<AlertRepo>().AddSingleton<ScheduleRepo>().AddSingleton<KbRepo>().AddSingleton<CodeTemplateRepo>().AddSingleton<ChannelAccessRepo>().AddSingleton<ArchiveRepo>().AddSingleton<PartnerRepo>().AddSingleton<VendorProfileRepo>().AddSingleton<DocumentRepo>().AddSingleton<FlowRepo>().AddSingleton<HealthRepo>().AddSingleton<ConfigRepo>()
-         .AddSingleton<AlertGroupRepo>().AddSingleton<AttachmentRepo>().AddSingleton<CertificateRepo>().AddSingleton<FhirRepo>().AddSingleton<UserColorRepo>();
+         .AddSingleton<AlertGroupRepo>().AddSingleton<AttachmentRepo>().AddSingleton<CertificateRepo>().AddSingleton<FhirRepo>().AddSingleton<UserColorRepo>().AddSingleton<LegalHoldRepo>().AddSingleton<BreakGlassRepo>();
         s.AddSingleton<MessageArchiver>();
         s.AddSingleton<TemplateLibrary>();
         s.AddSingleton<MappingResolver>();
@@ -50,7 +54,18 @@ public static class ServiceRegistration
         s.AddSingleton<As2ReceiptRepo>().AddSingleton<global::Engine.Runtime.Connectors.IAs2ReceiptStore, global::Engine.Runtime.Connectors.As2ReceiptStore>();
         s.AddHostedService<global::Engine.Runtime.Connectors.As2StoreInit>();
         // 997 / 999 reconciliation
-        s.AddSingleton<X12AckRepo>().AddSingleton<IX12AckStore, X12AckStore>().AddHostedService<X12AckInit>();
+        s.AddSingleton<X12AckRepo>().AddSingleton<X12InterchangeRepo>().AddSingleton<IX12AckStore, X12AckStore>().AddHostedService<X12AckInit>().AddHostedService<global::Engine.Runtime.Engine.MailerInit>()
+            .AddSingleton<X12OverlayRepo>().AddHostedService<global::Engine.Runtime.Engine.X12OverlayInit>();
+        // cluster: node registry, server-to-server calls, graceful drain
+        var cluster = cfg.GetSection("Cluster").Get<global::Engine.Runtime.Cluster.ClusterOptions>() ?? new global::Engine.Runtime.Cluster.ClusterOptions();
+        cluster.Validate();
+        s.AddSingleton(cluster).AddSingleton<global::Engine.Runtime.Cluster.ClusterState>().AddSingleton<NodeRepo>()
+            .AddHostedService<global::Engine.Runtime.Cluster.NodeRegistry>();
+        s.AddHostedService<global::Engine.Runtime.Cluster.QueueMetrics>();
+        s.AddSingleton<PortalPartnerRepo>().AddHostedService<global::Engine.Runtime.Portal.PartnerDirectoryInit>();
+        s.AddSingleton<QuotaRepo>().AddSingleton<global::Engine.Runtime.Cluster.QuotaService>().AddHostedService(sp => sp.GetRequiredService<global::Engine.Runtime.Cluster.QuotaService>());
+        // business process tracking (order to invoice, claim to payment), off the delivery path
+        s.AddSingleton<ProcessRepo>().AddSingleton<global::Engine.Runtime.Tracking.ProcessTracker>().AddHostedService(sp => sp.GetRequiredService<global::Engine.Runtime.Tracking.ProcessTracker>());
         s.AddSingleton<EngineManager>();
         s.AddSingleton<IChannelRouter>(sp => sp.GetRequiredService<EngineManager>());
         s.AddHostedService(sp => sp.GetRequiredService<EngineManager>());

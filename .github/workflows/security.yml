@@ -1,0 +1,85 @@
+name: security
+# Static analysis, dependency, secret and image scanning. Fails on high or critical findings.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"   # weekly, for advisories published after the last change
+permissions:
+  contents: read
+jobs:
+  codeql:
+    runs-on: ubuntu-latest
+    permissions: { contents: read, security-events: write }
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [csharp, javascript-typescript]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        if: matrix.language == 'csharp'
+        with: { dotnet-version: 10.0.x }
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.language == 'csharp' && 'manual' || 'none' }}
+          queries: security-extended
+      - if: matrix.language == 'csharp'
+        run: dotnet build NexBridge.slnx -c Release
+      - uses: github/codeql-action/analyze@v3
+        with: { category: "/language:${{ matrix.language }}" }
+
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+        with: { fail-on-severity: high }
+
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: NuGet packages with known vulnerabilities (high or critical fails)
+        run: |
+          dotnet restore NexBridge.slnx
+          dotnet list NexBridge.slnx package --vulnerable --include-transitive --format json > vulnerable.json
+          python3 tools/security/check_nuget.py vulnerable.json
+      - name: npm packages with known vulnerabilities (high or critical fails)
+        working-directory: web/admin-console
+        run: |
+          npm ci
+          npm audit --omit=dev --audit-level=high
+      - name: Third-party licence list is up to date
+        run: |
+          python3 tools/security/licenses.py --check
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: gitleaks (whole history)
+        run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.24.3 git /repo --config /repo/.gitleaks.toml --redact --exit-code 1
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the API and worker images
+        run: |
+          docker build --target api -t nexbridge-api:scan .
+          docker build --target worker -t nexbridge-worker:scan .
+      - name: Trivy (high or critical with a fix fails)
+        run: |
+          for img in nexbridge-api:scan nexbridge-worker:scan; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.58.1 image \
+              --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress "$img"
+          done

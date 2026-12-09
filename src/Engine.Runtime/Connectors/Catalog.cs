@@ -27,7 +27,25 @@ public static class ConnectorCatalog
     private static readonly FieldDef To = new("activeTo", "Only until (HH:mm)", "text", false, null, "End of the window (not included).");
     private static readonly FieldDef After = new("afterRead", "After reading", "select", false, "move", "move = keep a copy in a 'processed' folder.", ["move", "delete"]);
 
-    public static readonly ConnectorDef[] All =
+    /// <summary>Inbound mutual TLS on listeners: the client certificate must chain to a trusted CA of the store, and may be pinned.</summary>
+    private static readonly FieldDef[] InboundMtls =
+    [
+        new("requireClientCertificate", "Require a client certificate (mutual TLS)", "bool", false, "false", "Callers must present a certificate that chains to the trusted CA below. For HTTP listeners the server must ask for client certificates (an HTTPS endpoint with ClientCertificateMode, or a proxy that forwards the certificate, see docs)."),
+        new("trustedCaName", "Trusted CA from the store", "text", false, null, "The CA certificate (Certificates page) that issued the callers' certificates."),
+        new("clientCertificateThumbprints", "Allowed certificates (thumbprints)", "text", false, null, "Optional: only these certificates (SHA-1 or SHA-256 thumbprints, comma separated)."),
+    ];
+    private static readonly FieldDef[] MllpTls =
+    [
+        new("tls", "TLS", "bool", false, "false", "Listener: encrypt with the server certificate below."),
+        new("clientCertificateName", "Server certificate from the store", "text", false, null, "Listener with TLS: our certificate (PFX with private key) from the Certificates page."),
+    ];
+    private static ConnectorDef[]? _all;
+    public static ConnectorDef[] All => _all ??= Raw.Select(d =>
+        d.Role != "destination" && d.Type is "http" or "soap" or "fhir" or "as2" ? d with { Fields = [.. d.Fields.Where(f => f.Key != "trustedCaName"), .. InboundMtls] }
+        : d.Type == "mllp" ? d with { Fields = [.. d.Fields.Where(f => f.Key is not ("trustedCaName" or "clientCertificateName" or "tls")), .. MllpTls, .. InboundMtls] }
+        : d).ToArray();
+
+    private static readonly ConnectorDef[] Raw =
     [
         new("file", "File / Folder", "both", "Reads or writes files in your tenant folder.",
         [
@@ -115,15 +133,18 @@ public static class ConnectorCatalog
             new("endpoint", "Custom endpoint (MinIO/LocalStack)", "text"), new("kmsKeyId", "KMS key id (encryption)", "text"),
             Poll, Cron, Tz, OnStart, Days, Dom, From, To, After, Mode, Batch, BatchEl
         ]),
-        new("smtp", "Email (SMTP)", "destination", "Sends the message as an email, optionally as an attachment.",
+        new("smtp", "Email (SMTP)", "destination", "Sends the message as an email, or as a file attached to an email. With a File, SFTP or S3 source it mails every file that arrives, automatically.",
         [
-            new("host", "SMTP server *", "text", true), new("port", "Port", "number", false, "587"),
+            new("host", "SMTP server", "text", false, null, "Empty = the mail server on the Settings page."), new("port", "Port", "number", false, "587"),
             new("security", "Security", "select", false, "auto", null, ["auto", "starttls", "ssl", "none"]),
             new("username", "Username", "text"), new("password", "Password", "password"),
-            new("from", "From *", "text", true), new("to", "To * (comma separated)", "text", true),
-            new("subject", "Subject", "text", false, "NexBridge message {{messageId}}"),
-            new("body", "Body", "textarea", false, null, "Empty = the message itself. {{content}} inserts it."),
-            new("attachAs", "Attach as file name", "text", false, null, "For example {{messageId}}.edi")
+            new("from", "From", "text", false, null, "Empty = the From address on the Settings page."), new("to", "To * (comma separated)", "text", true),
+            new("cc", "Cc", "text"), new("bcc", "Bcc", "text"), new("replyTo", "Reply to", "text"),
+            new("subject", "Subject", "text", false, "NexBridge message {{messageId}}", "{{filename}} = the name of the file that arrived; {{channel}}, {{date}}, {{source.x}}, {{map.x}} also work."),
+            new("body", "Body", "textarea", false, null, "Empty = the message itself (or 'See attachment.' when attached). {{content}} inserts it."),
+            new("attachAs", "Attach as file name", "text", false, null, "For example {{filename}} to keep the name of the file that arrived, or {{messageId}}.edi"),
+            new("attachContent", "Attachment content", "select", false, "text", "base64 = the message is Base64 (binary files such as PDF or Excel read in binary mode) and is attached as the original bytes.", ["text", "base64"]),
+            new("html", "Body is HTML", "select", false, "false", null, ["false", "true"])
         ]),
         new("soap", "SOAP web service", "destination", "Calls a SOAP service. Plain XML is wrapped in an envelope for you; a SOAP fault makes the delivery retry.",
         [
@@ -146,6 +167,26 @@ public static class ConnectorCatalog
         [
             new("port", "Port", "number", true, "11112"), new("host", "Host (destination)", "text"),
             new("calledAE", "Called AE title (destination)", "text", false, "ANY-SCP"), new("callingAE", "Our AE title (destination)", "text", false, "NEXBRIDGE"),
+            new("timeoutSeconds", "Timeout (seconds)", "number", false, "60")
+        ]),
+        new("dicom-qr", "DICOM query/retrieve (PACS)", "source", "Asks a PACS with C-FIND on a schedule which studies match, then sends each new study once: its attributes as JSON, its images (C-GET, one message per image), or a C-MOVE to an AE title.",
+        [
+            new("host", "PACS host *", "text", true), new("port", "PACS port", "number", false, "104"),
+            new("calledAE", "PACS AE title", "text", false, "ANY-SCP"), new("callingAE", "Our AE title", "text", false, "NEXBRIDGE"),
+            new("patientId", "Patient ID", "text"), new("modality", "Modality", "text", false, null, "For example CT or MR"), new("accessionNumber", "Accession number", "text"),
+            new("studyDate", "Study date", "text", false, "today", "today, -7 for the last 7 days, or a range such as 20260101-20260131"),
+            new("query", "More filters", "textarea", false, null, "One per line: Keyword=value, for example StudyDescription=*CHEST*"),
+            new("retrieve", "Retrieve", "select", false, "none", "none: one message per study with its attributes. get: the images (C-GET). move: ask the PACS to send them to an AE title (C-MOVE).", ["none", "get", "move"]),
+            new("moveDestinationAE", "Move to AE title", "text", false, null, "For C-MOVE: an AE title the PACS knows, for example a NexBridge DICOM listener."),
+            new("maxResults", "Most studies per query", "number", false, "200"),
+            new("pollSeconds", "Ask every (seconds)", "number", false, "300"), new("cron", "Or ask at these times (schedule)", "text"), new("timezone", "Time zone", "text", false, "UTC"),
+            new("timeoutSeconds", "Timeout (seconds)", "number", false, "60")
+        ]),
+        new("dicom-find", "DICOM query (C-FIND)", "destination", "Sends the message, a JSON object of attributes such as {\"PatientID\": \"123\"}, as a C-FIND and answers with the matches as JSON.",
+        [
+            new("host", "PACS host *", "text", true), new("port", "PACS port", "number", false, "104"),
+            new("calledAE", "PACS AE title", "text", false, "ANY-SCP"), new("callingAE", "Our AE title", "text", false, "NEXBRIDGE"),
+            new("level", "Level", "select", false, "study", null, ["patient", "study", "series", "image"]), new("maxResults", "Most matches", "number", false, "500"),
             new("timeoutSeconds", "Timeout (seconds)", "number", false, "60")
         ]),
         new("soap", "Web Service Listener (SOAP)", "source", "Receives SOAP calls on /ws/{channel id}; the WSDL is at /ws/{channel id}?wsdl. Callers send the API key in X-Api-Key, or as the password with Basic authentication.",

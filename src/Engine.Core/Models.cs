@@ -9,6 +9,8 @@ public static class Roles
     public const string TenantAdmin = "TenantAdmin";
     public const string Editor = "Editor";
     public const string Viewer = "Viewer";
+    /// <summary>A trading partner's portal user: only the partner portal, never staff screens. Not in <see cref="All"/>.</summary>
+    public const string Partner = "Partner";
     public static readonly string[] All = [SuperAdmin, TenantAdmin, Editor, Viewer];
 }
 
@@ -231,7 +233,15 @@ public sealed class ChannelConfig
     };
 
     public string ToJson() => JsonSerializer.Serialize(this, Json);
-    public static ChannelConfig FromJson(string json) => JsonSerializer.Deserialize<ChannelConfig>(json, Json) ?? new();
+    /// <summary>JSON for the database: secret settings sealed when encryption of stored secrets is on.</summary>
+    public string ToStorageJson() => SecretBox.Enabled ? SecretBox.SealedCopy(this).ToJson() : ToJson();
+    /// <summary>Reads a configuration; sealed secret settings (as stored) are decrypted.</summary>
+    public static ChannelConfig FromJson(string json)
+    {
+        var c = JsonSerializer.Deserialize<ChannelConfig>(json, Json) ?? new();
+        if (json.Contains(SecretBox.Prefix, StringComparison.Ordinal)) SecretBox.OpenSettings(c);
+        return c;
+    }
 
     /// <summary>Returns validation errors, empty when the config is usable.</summary>
     public List<string> Validate()

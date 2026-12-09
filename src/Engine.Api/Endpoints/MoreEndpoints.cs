@@ -11,8 +11,10 @@ using Npgsql;
 namespace Engine.Api.Endpoints;
 
 public sealed record ScheduleRequest(string Name, Guid? ChannelId, string Cron, string? Timezone, bool Enabled, bool CatchUp = false);
-public sealed record AlertRequest(string Name, string Kind, Guid? ChannelId, int Threshold, int WindowMinutes, int CooldownMinutes, string? CheckCron, string? Timezone, string? WebhookUrl, string? Emails, bool Enabled, Guid[]? GroupIds = null, int? EscalateMinutes = null, Guid[]? EscalateGroupIds = null);
+public sealed record AlertRequest(string Name, string Kind, Guid? ChannelId, int Threshold, int WindowMinutes, int CooldownMinutes, string? CheckCron, string? Timezone, string? WebhookUrl, string? Emails, bool Enabled, Guid[]? GroupIds = null, int? EscalateMinutes = null, Guid[]? EscalateGroupIds = null,
+    bool EachError = false, string? EmailSubject = null, string? EmailBody = null, string? ErrorMatch = null, bool AttachMessage = false);
 public sealed record AlertGroupRequest(string Name, string? Description, string? Emails, string? WebhookUrl);
+public sealed record DebugRequest(string? Message, Guid? MessageId, Dictionary<string, string>? SourceMap);
 public sealed record AckRequest(string? Note);
 public sealed record ImportRequest(string Xml, bool Create);
 public sealed record BatchFile(string? Name, string? Xml);
@@ -27,14 +29,41 @@ public static class MoreEndpoints
     public static void Map(WebApplication app)
     {
         // ---------- run now ----------
-        app.MapPost("/api/channels/{id:guid}/run-now", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit, ChannelAccessRepo access) =>
+        app.MapPost("/api/channels/{id:guid}/run-now", async (Guid id, HttpContext http, ChannelRepo repo, EngineManager engine, AuditRepo audit, ChannelAccessRepo access, NodeRepo nodes, Engine.Runtime.Cluster.ClusterOptions cluster, CancellationToken ct) =>
         {
             var tid = http.TenantId();
             if (!(await access.DeniedAsync(http)).CanEdit(id)) return Results.NotFound();
             if (await repo.GetAsync(tid, id) is null) return Results.NotFound();
+            // another server reads this channel's source: ask it
+            if (!engine.CanTrigger(id) && await ClusterEndpoints.ForwardAsync($"/internal/channels/{id}/trigger", id, engine, nodes, cluster, ct) is { } fwd)
+            {
+                await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.run_now", "channel", id.ToString(), new { forwarded = fwd.Message }, http.Ip());
+                return fwd.Started ? Results.Accepted(value: new { result = fwd.Message }) : Results.Conflict(new { error = fwd.Message });
+            }
             if (!engine.Trigger(id)) return Results.Conflict(new { error = "The channel is not running, or its source does not check for data on request (only file, SFTP, FTP, database, API and S3 sources do)." });
             await audit.WriteAsync(tid, http.UserId(), http.Email(), "channel.run_now", "channel", id.ToString(), null, http.Ip());
             return Results.Accepted();
+        }).RequireAuthorization(Policies.Editor);
+
+        // ---------- channel debugger: every step is recorded, nothing is delivered ----------
+        app.MapPost("/api/channels/{id:guid}/debug", async (Guid id, DebugRequest req, HttpContext http, ChannelRepo repo, MessageRepo messages, EngineManager engine, ChannelAccessRepo access, CancellationToken ct) =>
+        {
+            var tid = http.TenantId();
+            if (!(await access.DeniedAsync(http)).CanEdit(id)) return Results.NotFound();
+            var row = await repo.GetAsync(tid, id);
+            if (row is null) return Results.NotFound();
+            string text; IReadOnlyDictionary<string, string>? map = req.SourceMap;
+            if (req.MessageId is { } mid)
+            {
+                var (m, content, _) = await messages.GetAsync(tid, mid);
+                if (m is null || m.ChannelId != id) return Results.NotFound();
+                text = content.GetValueOrDefault("raw") ?? "";
+                map ??= System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(m.SourceMap) ?? new();
+            }
+            else text = req.Message ?? "";
+            if (string.IsNullOrWhiteSpace(text)) return Results.BadRequest(new { error = "Paste a message or choose a stored message." });
+            if (text.Length > 5_000_000) return Results.BadRequest(new { error = "The message is too large for the debugger (5 MB)." });
+            return Results.Ok(await engine.DebugAsync(row, text, map, new DryRunDestinationStub(), ct));
         }).RequireAuthorization(Policies.Editor);
 
         // ---------- schedules ----------
@@ -49,11 +78,14 @@ public static class MoreEndpoints
         });
         sg.MapGet("/{id:guid}/runs", async (Guid id, int? limit, HttpContext http, ScheduleRepo repo) =>
             (await repo.ListAsync(http.TenantId())).Any(s => s.Id == id) ? Results.Ok(await repo.RunsAsync(http.TenantId(), id, limit ?? 100)) : Results.NotFound());
-        sg.MapPost("/{id:guid}/run", async (Guid id, HttpContext http, ScheduleRepo repo, SchedulerService scheduler, AuditRepo audit, CancellationToken ct) =>
+        sg.MapPost("/{id:guid}/run", async (Guid id, HttpContext http, ScheduleRepo repo, SchedulerService scheduler, AuditRepo audit, EngineManager engine, NodeRepo nodes, Engine.Runtime.Cluster.ClusterOptions cluster, CancellationToken ct) =>
         {
             var s = (await repo.ListAsync(http.TenantId())).FirstOrDefault(x => x.Id == id);
             if (s is null) return Results.NotFound();
-            var result = await scheduler.RunNowAsync(s, ct);
+            // the schedule runs on the server that reads the channel's source
+            var result = !engine.CanTrigger(s.ChannelId) && await ClusterEndpoints.ForwardAsync($"/internal/schedules/{id}/run-now?tenant={http.TenantId()}", s.ChannelId, engine, nodes, cluster, ct) is { } fwd
+                ? (fwd.Started ? "Started" : fwd.Message)
+                : await scheduler.RunNowAsync(s, ct);
             await audit.WriteAsync(http.TenantId(), http.UserId(), http.Email(), "schedule.run_now", "schedule", id.ToString(), new { result }, http.Ip());
             return result == "Started" ? Results.Accepted(value: new { result }) : Results.Conflict(new { error = result });
         }).RequireAuthorization(Policies.Editor);
@@ -107,6 +139,10 @@ public static class MoreEndpoints
             new { kind = AlertKinds.HeldDocuments, label = "Documents are held too long", help = "Fires when N or more documents have been held (vendor profile check) for longer than X minutes. See Held documents." },
             new { kind = AlertKinds.SloBreach, label = "A flow misses its service level", help = "Fires when a flow of the Integration Portal misses one of its service levels (on-time delivery, failed messages, held documents resolved in time)." },
             new { kind = AlertKinds.X12Ack, label = "A 997 or 999 is overdue or rejects a group", help = "Fires when X12 groups sent have no 997/999 after the window (minutes), or the partner rejected them. Limit = number of groups." },
+            new { kind = AlertKinds.Ta1, label = "A TA1 is overdue or rejects an interchange", help = "Fires when interchanges sent with ISA14 = 1 have no TA1 after the window (minutes), or the partner's TA1 rejected them. Limit = number of interchanges." },
+            new { kind = AlertKinds.ProcessLate, label = "A business document is late", help = "Fires when an order or claim misses a required document at its deadline (for example no 856 within 72 hours of the 850). Optional filter: process name and partner, as a regular expression." },
+            new { kind = AlertKinds.ProcessMismatch, label = "Business documents disagree", help = "Fires when documents of one order or claim disagree (for example the 810 invoices more than the 856 shipped). Optional filter: process name and partner, as a regular expression." },
+            new { kind = AlertKinds.PartnerSlo, label = "A partner misses its service level", help = "Fires when a portal partner misses a target set on the partner (acknowledged in time, error rate, transactions on time). The window is counted in days of 1440 minutes." },
             new { kind = AlertKinds.CertExpiring, label = "A certificate expires soon", help = "Fires when a certificate on the Certificates page (AS2, TLS) expires within the window, counted in DAYS here." },
             new { kind = AlertKinds.ScheduleSkipped, label = "A scheduled run was skipped", help = "Fires when a schedule could not run its channel (stopped or paused) within the window (minutes)." },
         }));
@@ -149,10 +185,36 @@ public static class MoreEndpoints
             return Results.Ok(new { removedFrom = used });
         }).RequireAuthorization(Policies.Admin);
 
+        // what an error e-mail looks like, built from the latest real error in scope (or an example when there is none)
+        ag.MapPost("/error-preview", async (AlertRequest req, HttpContext http, AlertRepo repo, AlertService svc, SettingsRepo settings, CancellationToken ct) =>
+        {
+            var rule = ToRow(req with { Name = string.IsNullOrWhiteSpace(req.Name) ? "Error alert" : req.Name, Kind = AlertKinds.Errors, EachError = true }, Guid.Empty);
+            var latest = (await repo.ErrorsSinceAsync(http.TenantId(), req.ChannelId, DateTime.UtcNow.AddDays(-30), 500, ct)).LastOrDefault();
+            var example = latest is null;
+            latest ??= new ErrorEventRow
+            {
+                MessageId = Guid.Empty, ChannelId = req.ChannelId ?? Guid.Empty, ChannelName = "Inbound_856_Sender", At = DateTime.UtcNow, Destination = null,
+                Error = "JavaScript error: Server returned HTTP response code: 401 for URL: https://partner.example.com/api/purchase-orders/1234/shipment (line 6)\n\nCHANNEL:        Inbound_856_Sender\nCONNECTOR:      Send xml\nSCRIPT SOURCE:  JavaScript Writer\nSOURCE CODE:\n1:    var conn = url.openConnection();\n5:    outWriter.close();\n6: >> var inputStream = conn.getInputStream();\nLINE NUMBER:    6\nDETAILS:        Server returned HTTP response code: 401 for URL: https://partner.example.com/api/purchase-orders/1234/shipment\n    at Send xml JavaScript Writer:6 (apiRequestFn)\n\nWHAT TO CHECK:  " + (ErrorReport.Hint("HTTP 401") ?? "")
+            };
+            var vars = svc.ErrorVariables(rule, latest, await settings.ServerAsync(ct));
+            return Results.Ok(new
+            {
+                subject = AlertService.Render(rule.EmailSubject.Length > 0 ? rule.EmailSubject : AlertService.DefaultErrorSubject, vars),
+                body = AlertService.Render(rule.EmailBody.Length > 0 ? rule.EmailBody : AlertService.DefaultErrorBody, vars),
+                basedOn = example ? "an example error (no errors in the last 30 days)" : $"the latest error: message {latest.MessageId} on {latest.ChannelName}",
+                defaultSubject = AlertService.DefaultErrorSubject, defaultBody = AlertService.DefaultErrorBody,
+                variables = vars.Keys.OrderBy(k => k).ToArray()
+            });
+        });
         ag.MapPost("/{id:guid}/test", async (Guid id, HttpContext http, AlertRepo repo, AlertService svc, CancellationToken ct) =>
         {
             var rule = (await repo.ListAsync(http.TenantId())).FirstOrDefault(a => a.Id == id);
             if (rule is null) return Results.NotFound();
+            if (rule.EachError)
+            {
+                var waiting = await repo.ErrorsSinceAsync(http.TenantId(), rule.ChannelId, rule.ErrorWatermark ?? rule.CreatedAt, AlertService.ErrorMailsPerRound, ct);
+                return Results.Ok(new { wouldFire = waiting.Count > 0, message = waiting.Count > 0 ? $"{waiting.Count}{(waiting.Count == AlertService.ErrorMailsPerRound ? " or more" : "")} error(s) will be e-mailed within 30 seconds, one e-mail each." : "No new errors since the last e-mail. Each new error is e-mailed within 30 seconds." });
+            }
             var msg = await svc.CheckAsync(rule, ct);
             return Results.Ok(new { wouldFire = msg is not null, message = msg ?? "Everything is within the limits right now." });
         }).RequireAuthorization(Policies.Editor);
@@ -190,6 +252,54 @@ public static class MoreEndpoints
             });
         }).RequireAuthorization(Policies.Editor);
 
+        // ---------- Mirth alerts: error e-mails with their subject, template and recipients ----------
+        app.MapPost("/api/import/mirth-alerts", async (ImportRequest req, HttpContext http, AlertRepo alerts, ChannelRepo channels, Engine.Data.Db db, AuditRepo audit) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.Xml)) return Results.BadRequest(new { error = "Upload a Mirth alert export or server backup (.xml)." });
+            if (req.Xml.Length > 20_000_000) return Results.BadRequest(new { error = "File is too large." });
+            List<MirthAlert> parsed;
+            try { parsed = MirthAlertImporter.Parse(req.Xml); }
+            catch (FormatException ex) { return Results.BadRequest(new { error = ex.Message }); }
+            var tid = http.TenantId();
+            // Mirth channel id -> NexBridge channel, from the channels imported earlier
+            var byMirth = new Dictionary<string, (Guid Id, string Name)>(StringComparer.OrdinalIgnoreCase);
+            await using (var c = await db.OpenTenantAsync(tid))
+            {
+                var rows = await Dapper.SqlMapper.QueryAsync<(string MirthId, string EntityId)>(c,
+                    "select coalesce(detail->>'MirthId', detail->>'mirthId', '') as mirth_id, entity_id from audit_log where action = 'channel.imported' order by at");
+                var live = (await channels.ListAsync(tid)).ToDictionary(x => x.Id);
+                foreach (var (mid, eid) in rows)
+                    if (mid.Length > 0 && Guid.TryParse(eid, out var g) && live.TryGetValue(g, out var ch)) byMirth[mid] = (ch.Id, ch.Name);
+            }
+            var result = new List<object>();
+            foreach (var a in parsed)
+            {
+                var warnings = new List<string>(a.Warnings);
+                var targets = new List<(Guid? Id, string Name)>();
+                if (a.ChannelIds.Count == 0) targets.Add((null, "every channel"));
+                foreach (var id in a.ChannelIds)
+                    if (byMirth.TryGetValue(id, out var ch)) targets.Add((ch.Id, ch.Name));
+                    else warnings.Add($"Mirth channel {id} has not been imported yet; import it first, then import the alert again.");
+                var enabled = a.Enabled && targets.Count > 0;
+                if (targets.Count == 0) { targets.Add((null, "every channel")); warnings.Add("None of its channels is here yet, so the alert is saved switched off for every channel."); }
+                var created = new List<object>();
+                if (req.Create)
+                    foreach (var (chId, chName) in targets)
+                    {
+                        var name = (targets.Count > 1 ? $"{a.Name} - {chName}" : a.Name) is { Length: > 0 } n ? (n.Length > 100 ? n[..100] : n) : "Mirth alert";
+                        var row = await alerts.SaveAsync(tid, new AlertRuleRow
+                        {
+                            Name = name, Kind = AlertKinds.Errors, ChannelId = chId, Threshold = 1, WindowMinutes = 60, CooldownMinutes = 60, Timezone = "UTC",
+                            Emails = a.Emails.Count > 0 ? string.Join(", ", a.Emails) : null, Enabled = enabled, EachError = true,
+                            EmailSubject = a.Subject.Length > 500 ? a.Subject[..500] : a.Subject, EmailBody = a.Template.Length > 20_000 ? a.Template[..20_000] : a.Template, ErrorMatch = a.Regex
+                        });
+                        await audit.WriteAsync(tid, http.UserId(), http.Email(), "alert.imported", "alert", row.Id.ToString(), new { from = "mirth", a.Name }, http.Ip());
+                        created.Add(new { id = row.Id, name, channel = chName, enabled });
+                    }
+                result.Add(new { a.Name, a.Enabled, a.Emails, a.Subject, a.Template, a.Regex, channels = targets.Select(t => t.Name), warnings, created });
+            }
+            return Results.Ok(new { alerts = result });
+        }).RequireAuthorization(Policies.Admin);
         // ---------- several Mirth exports at once ----------
         app.MapPost("/api/import/mirth-batch", async (BatchImportRequest req, HttpContext http, ChannelRepo channels, AuditRepo audit) =>
         {
@@ -312,6 +422,13 @@ public static class MoreEndpoints
         if (!string.IsNullOrWhiteSpace(r.WebhookUrl) && (!Uri.TryCreate(r.WebhookUrl, UriKind.Absolute, out var u) || (u.Scheme != "https" && u.Scheme != "http"))) return Results.BadRequest(new { error = "The webhook must be an http(s) address." });
         if (r.EscalateMinutes is < 1 or > 10080) return Results.BadRequest(new { error = "Escalate after 1 to 10080 minutes, or leave it empty." });
         if (r.EscalateMinutes is not null && (r.EscalateGroupIds ?? []).Length == 0) return Results.BadRequest(new { error = "Choose the group to escalate to." });
+        if ((r.EmailSubject ?? "").Length > 500 || (r.EmailBody ?? "").Length > 20_000) return Results.BadRequest(new { error = "The e-mail subject may have 500 characters and the body 20,000." });
+        if (!string.IsNullOrWhiteSpace(r.ErrorMatch))
+        {
+            if (r.ErrorMatch.Length > 500) return Results.BadRequest(new { error = "The error filter may have 500 characters." });
+            try { _ = new System.Text.RegularExpressions.Regex(r.ErrorMatch, System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)); }
+            catch (ArgumentException ex) { return Results.BadRequest(new { error = "The error filter is not a valid regular expression: " + ex.Message }); }
+        }
         return null;
     }
 
@@ -341,6 +458,7 @@ public static class MoreEndpoints
         Id = id, Name = r.Name.Trim(), Kind = r.Kind, ChannelId = r.ChannelId, Threshold = r.Threshold, WindowMinutes = r.WindowMinutes, CooldownMinutes = r.CooldownMinutes,
         CheckCron = string.IsNullOrWhiteSpace(r.CheckCron) ? null : r.CheckCron.Trim(), Timezone = r.Timezone ?? "UTC",
         WebhookUrl = string.IsNullOrWhiteSpace(r.WebhookUrl) ? null : r.WebhookUrl.Trim(), Emails = string.IsNullOrWhiteSpace(r.Emails) ? null : r.Emails.Trim(), Enabled = r.Enabled,
-        GroupIds = (r.GroupIds ?? []).Distinct().ToArray(), EscalateMinutes = r.EscalateMinutes, EscalateGroupIds = (r.EscalateGroupIds ?? []).Distinct().ToArray()
+        GroupIds = (r.GroupIds ?? []).Distinct().ToArray(), EscalateMinutes = r.EscalateMinutes, EscalateGroupIds = (r.EscalateGroupIds ?? []).Distinct().ToArray(),
+        EachError = r.EachError && r.Kind == AlertKinds.Errors, EmailSubject = (r.EmailSubject ?? "").Trim(), EmailBody = (r.EmailBody ?? "").TrimEnd(), ErrorMatch = (r.ErrorMatch ?? "").Trim(), AttachMessage = r.AttachMessage
     };
 }

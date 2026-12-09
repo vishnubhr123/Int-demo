@@ -191,21 +191,17 @@ public sealed class SmtpDestination(ConnectorContext ctx) : IDestinationConnecto
     public async Task SendAsync(OutboundMessage m, CancellationToken ct)
     {
         var cfg = ctx.Config;
-        var host = cfg.Require("host");
-        await NetworkGuard.EnsureAllowedAsync(host, ctx.Options, ct);
-        var msg = new MimeMessage();
-        msg.From.Add(MailboxAddress.Parse(cfg.Require("from")));
-        foreach (var to in cfg.Require("to").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) msg.To.Add(MailboxAddress.Parse(to));
-        msg.Subject = Templates.Render(cfg.Get("subject", "NexBridge message {{messageId}}"), m, ctx.ChannelName).Replace('\r', ' ').Replace('\n', ' ');
-        var body = new BodyBuilder();
-        if (cfg.Get("attachAs").Length > 0)
+        var msg = Build(cfg, m, ctx.ChannelName);
+        var host = cfg.Get("host");
+        if (host.Length == 0)
         {
-            body.TextBody = Templates.Render(cfg.Get("body", "See attachment."), m, ctx.ChannelName);
-            body.Attachments.Add(Templates.SafeFileName(Templates.Render(cfg.Get("attachAs"), m, ctx.ChannelName)), Encoding.UTF8.GetBytes(m.Content));
+            // the mail server from the Settings page
+            if (Engine.Mailer.Server is not { } server) throw new InvalidOperationException("Enter the SMTP server, or set up the mail server on the Settings page.");
+            await server.SendMimeAsync(msg, ct);
+            return;
         }
-        else body.TextBody = string.IsNullOrEmpty(cfg.Get("body")) ? m.Content : Templates.Render(cfg.Get("body"), m, ctx.ChannelName).Replace("{{content}}", m.Content);
-        msg.Body = body.ToMessageBody();
-
+        if (msg.From.Count == 0) throw new InvalidOperationException("Enter the From address (or leave the SMTP server empty to use the Settings page).");
+        await NetworkGuard.EnsureAllowedAsync(host, ctx.Options, ct);
         using var smtp = new SmtpClient();
         var tls = cfg.Get("security", "auto").ToLowerInvariant() switch
         {
@@ -217,10 +213,46 @@ public sealed class SmtpDestination(ConnectorContext ctx) : IDestinationConnecto
         await smtp.SendAsync(msg, ct);
         await smtp.DisconnectAsync(true, ct);
     }
-
+    private static readonly char[] AddressSeparators = [',', ';'];
+    private static void AddAll(InternetAddressList list, string value)
+    {
+        foreach (var a in value.Split(AddressSeparators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) list.Add(MailboxAddress.Parse(a));
+    }
+    /// <summary>Builds the e-mail: recipients, subject, body, and the message as an attachment when "attach as" is set.</summary>
+    public static MimeMessage Build(ConnectorConfig cfg, OutboundMessage m, string channel)
+    {
+        var msg = new MimeMessage();
+        var from = Templates.Render(cfg.Get("from"), m, channel).Trim();
+        if (from.Length > 0) msg.From.Add(MailboxAddress.Parse(from));
+        AddAll(msg.To, Templates.Render(cfg.Require("to"), m, channel));
+        AddAll(msg.Cc, Templates.Render(cfg.Get("cc"), m, channel));
+        AddAll(msg.Bcc, Templates.Render(cfg.Get("bcc"), m, channel));
+        AddAll(msg.ReplyTo, Templates.Render(cfg.Get("replyTo"), m, channel));
+        if (msg.To.Count == 0) throw new InvalidOperationException("The e-mail has no recipient (To is empty after the {{...}} values were filled in).");
+        msg.Subject = Templates.Render(cfg.Get("subject", "NexBridge message {{messageId}}"), m, channel).Replace('\r', ' ').Replace('\n', ' ');
+        var html = cfg.Get("html") == "true";
+        var body = new BodyBuilder();
+        string text;
+        if (cfg.Get("attachAs").Length > 0)
+        {
+            text = Templates.Render(cfg.Get("body", "See attachment."), m, channel);
+            var name = Templates.SafeFileName(Templates.Render(cfg.Get("attachAs"), m, channel));
+            byte[] bytes;
+            if (cfg.Get("attachContent") == "base64")
+            {
+                try { bytes = Convert.FromBase64String(m.Content.Trim()); }
+                catch (FormatException) { throw new InvalidOperationException("The attachment is set to Base64, but the message is not Base64. Read the file in binary mode, or set the attachment content to text."); }
+            }
+            else bytes = Encoding.UTF8.GetBytes(m.Content);
+            body.Attachments.Add(name, bytes);
+        }
+        else text = string.IsNullOrEmpty(cfg.Get("body")) ? m.Content : Templates.Render(cfg.Get("body"), m, channel).Replace("{{content}}", m.Content);
+        if (html) body.HtmlBody = text; else body.TextBody = text;
+        msg.Body = body.ToMessageBody();
+        return msg;
+    }
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
-
 // ---------------- DICOM ----------------
 
 /// <summary>DICOM Storage SCP. Each received instance becomes one message: a Part-10 file as base64 plus readable metadata in the source map.</summary>

@@ -222,10 +222,10 @@ try {
     await page.goto(BASE + '/import', { waitUntil: 'networkidle0' })
     const input = await page.$('[data-testid=import-files]')
     await input.uploadFile(...picks)
-    await page.waitForFunction(() => document.body.innerText.includes('files chosen'), { timeout: 10000 })
-    await clickText('button', 'Check')
-    await page.waitForFunction(n => document.querySelectorAll('.card.stack strong').length >= n, { timeout: 30000 }, picks.length)
-    check(await page.evaluate(() => document.body.innerText.includes('Source:') && document.body.innerText.includes('Please check')), 'several Mirth exports are checked together')
+    // the import dialog checks the files at once (nothing is created yet)
+    await page.waitForFunction(() => document.querySelector('[data-testid=import-result]')?.innerText.includes('channel(s) found'), { timeout: 30000 })
+    check(await page.evaluate(n => { const t = document.querySelector('[data-testid=import-result]').innerText; return t.includes('Mirth channels') && document.querySelectorAll('[data-testid=import-result] tbody tr').length >= n }, picks.length), 'several Mirth exports are checked together')
+    await page.keyboard.press('Escape')
     await shot('12-import-batch')
   }
   // ---- configuration values and Mirth-style channel scripts ----
@@ -446,6 +446,9 @@ try {
   // ---- Integration Portal: onboard a partner flow, test path, move to production with approval ----
   await page.goto(BASE + '/portal', { waitUntil: 'networkidle0' })
   await clickText('button', 'Onboard a partner')
+  // flows left by earlier runs would push this one to the grid's second page
+  for (const old of await (await fetch(`${BASE}/api/portal/flows`, { headers: H })).json())
+    if (old.name?.startsWith('E2E Portal ')) await fetch(`${BASE}/api/portal/flows/${old.id}`, { method: 'DELETE', headers: H })
   const flowName = 'E2E Portal ' + Date.now()
   await setValue('input[aria-label="Partner"]', 'Portal Supply')
   await setValue('input[aria-label="Flow name"]', flowName)
@@ -620,6 +623,40 @@ try {
   await page.click('[data-testid="user-color"] button[aria-label="None"]')
   await page.evaluate(() => [...document.querySelectorAll('[data-testid="user-color"] button')].find(b => b.textContent === 'Save')?.click())
   await sleep(500)
+  // ---- channel debugger: Debug tab runs a message step by step, nothing is delivered ----
+  {
+    const auth = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
+    const name = 'dbg-' + Date.now()
+    const mk = await fetch(`${BASE}/api/channels`, { method: 'POST', headers: auth, body: JSON.stringify({ name, config: {
+      source: { type: 'http', settings: { apiKey: 'k-dbg' } },
+      preprocessor: { language: 'javascript', code: "logger.info('pre'); return msg.trim();" },
+      transformer: { language: 'javascript', code: "channelMap.put('po', 'PO-9'); return msg.toUpperCase();" },
+      destinations: [{ name: 'out', type: 'file', settings: { directory: 'dbg-out', fileName: '{{messageId}}.txt' } }] } }) })
+    const chId = (await mk.json()).id
+    await page.goto(BASE + `/channels/${chId}`, { waitUntil: 'networkidle0' })
+    await clickText('.tabs button', 'Debug')
+    await page.waitForSelector('[data-testid="debug-input"]', { timeout: 5000 })
+    await setValue('[data-testid="debug-input"]', '  <a>hello</a>  ')
+    await page.click('[data-testid="debug-run"]')
+    await page.waitForSelector('[data-testid="debug-steps"] button', { timeout: 8000 })
+    await sleep(300)
+    check(await page.evaluate(() => document.querySelectorAll('[data-testid="debug-steps"] button').length === 3), 'debugger: one entry per step (received, preprocessor, transformer)')
+    await clickText('[data-testid="debug-steps"] button', '3.')
+    await sleep(200)
+    check(await page.evaluate(() => { const t = document.querySelector('[data-testid="debug-step"]').innerText; return t.includes('PO-9') && document.querySelector('[data-testid="debug-step"] textarea').value === '<A>HELLO</A>' }), 'debugger: shows the message and channel map after a step')
+    await clickText('[data-testid="debug-steps"] button', '2.')
+    await sleep(200)
+    check(await page.evaluate(() => document.querySelector('[data-testid="debug-step"]').innerText.includes('INFO pre')), 'debugger: shows the log of a step')
+    check(await page.evaluate(() => document.querySelector('[data-testid="debugger"]').innerText.includes('nothing was delivered')), 'debugger: says nothing was delivered')
+    await setValue('[data-testid="debug-input"]', '<b>again</b>')
+    await page.click('[data-testid="debug-run"]'); await sleep(800)
+    check(await page.evaluate(() => document.querySelector('[data-testid="debugger"]').innerText.includes('<B>AGAIN</B>')), 'debugger: changing the input and running again works')
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'debugger: fits the screen')
+    await shot('45-debugger')
+    const msgs = await (await fetch(`${BASE}/api/messages?channelId=${chId}`, { headers: auth })).json()
+    check((msgs.items ?? []).length === 0, 'debugger: no message was stored')
+    await fetch(`${BASE}/api/channels/${chId}`, { method: 'DELETE', headers: auth })
+  }
   // ---- phone layout ----
   await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true })
   await page.goto(BASE + '/messages', { waitUntil: 'networkidle0' })

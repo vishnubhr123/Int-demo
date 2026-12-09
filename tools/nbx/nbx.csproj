@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Nbx</RootNamespace>
+    <AssemblyName>nbx</AssemblyName>
+    <!-- install: dotnet pack tools/nbx, then dotnet tool install with the global and add-source options (see docs/NBX.md) -->
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>nbx</ToolCommandName>
+    <PackageId>nbx</PackageId>
+    <Version>0.1.0</Version>
+    <Description>NexBridge command line: list, export, import, deploy, send, tail, releases.</Description>
+  </PropertyGroup>
+</Project>

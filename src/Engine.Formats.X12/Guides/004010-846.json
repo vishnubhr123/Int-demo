@@ -1,0 +1,32 @@
+{
+  "guide": "004010-846", "standard": "X12", "version": "2026.1", "set": "846", "functionalId": "IB",
+  "title": "Inventory Inquiry/Advice (846)", "status": "active",
+  "source": "NexBridge starter pack for the 004010 846 as commonly used by distributors and retailers. Partner guides differ; add a partner overlay for their rules.",
+  "coverage": {
+    "covered": ["header (BIA) purpose and report type codes", "party (N1) loop", "item (LIN) loop with product id qualifiers", "quantity (QTY) loop with quantity qualifiers and units", "dates"],
+    "notCovered": ["retailer-specific item id and quantity qualifier requirements (add them as an overlay)"]
+  },
+  "segmentDefs": { "BIA": { "name": "Beginning Segment for Inventory Inquiry/Advice", "elements": 6 }, "SCH": { "elements": 12 } },
+  "codeLists": { "PRODUCT_ID": ["BP", "CB", "EN", "IN", "MG", "SK", "UA", "UK", "UP", "VA", "VC", "VN", "VP"] },
+  "items": [
+    { "seg": "BIA", "usage": "R", "elements": [ { "pos": 1, "usage": "R", "codes": ["00", "05", "07", "22"] }, { "pos": 2, "usage": "R", "codes": ["DD", "MB", "MM", "SI"] }, { "pos": 3, "usage": "R" }, { "pos": 4, "usage": "R", "check": "date" } ] },
+    { "seg": "CUR", "usage": "S" },
+    { "seg": "REF", "usage": "S", "max": 12 },
+    { "seg": "PER", "usage": "S", "max": 3 },
+    { "seg": "DTM", "usage": "S", "max": 10 },
+    { "loop": "N1", "name": "Party Identification", "usage": "S", "max": 200, "items": [
+      { "seg": "N1", "usage": "R" }, { "seg": "N2", "usage": "S", "max": 2 }, { "seg": "N3", "usage": "S", "max": 2 }, { "seg": "N4", "usage": "S" }, { "seg": "REF", "usage": "S", "max": 12 }, { "seg": "PER", "usage": "S", "max": 3 } ] },
+    { "loop": "LIN", "name": "Item Identification", "usage": "R", "max": "unbounded", "items": [
+      { "seg": "LIN", "usage": "R", "elements": [ { "pos": 2, "usage": "R", "codeList": "PRODUCT_ID" }, { "pos": 3, "usage": "R" } ], "syntax": ["P0405", "P0607", "P0809"] },
+      { "seg": "PID", "usage": "S", "max": 200 },
+      { "seg": "PO4", "usage": "S", "max": 10 },
+      { "seg": "CTP", "usage": "S", "max": 25 },
+      { "seg": "REF", "usage": "S", "max": 12 },
+      { "seg": "DTM", "usage": "S", "max": 10 },
+      { "loop": "QTY", "name": "Quantity", "usage": "S", "max": "unbounded", "items": [
+        { "seg": "QTY", "usage": "R", "elements": [ { "pos": 1, "usage": "R", "codes": ["02", "17", "33", "37", "38", "63", "BQ", "IQ", "QA", "QH", "QT", "V3"] }, { "pos": 2, "usage": "R", "pattern": "-?\\d{1,15}(\\.\\d+)?" } ] },
+        { "seg": "SCH", "usage": "S", "max": 25 },
+        { "seg": "DTM", "usage": "S", "max": 5 } ] } ] },
+    { "seg": "CTT", "usage": "S" }
+  ]
+}

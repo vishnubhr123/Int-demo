@@ -1,0 +1,9 @@
+# Example scrape configuration: every NexBridge server's internal port (8081). In Kubernetes use the pod annotations
+# (prometheus.io/scrape, prometheus.io/port) or a ServiceMonitor instead of static targets.
+global: { scrape_interval: 15s }
+rule_files: [alerts.yml]
+scrape_configs:
+  - job_name: nexbridge
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["nexbridge-1:8081", "nexbridge-2:8081", "nexbridge-3:8081"]

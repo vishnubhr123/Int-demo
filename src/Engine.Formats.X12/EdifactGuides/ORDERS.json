@@ -1,0 +1,2217 @@
+{
+ "message": "ORDERS",
+ "title": "Purchase order message",
+ "version": "2026.1",
+ "versions": [
+  "D96A",
+  "D01B"
+ ],
+ "source": "NexBridge starter guide, written from the public UN/EDIFACT directory structure (segment order, segment groups, mandatory segments, element formats and lengths). Segment groups are named after their trigger segment.",
+ "coverage": {
+  "covered": [
+   "segment order and segment groups with their maximum repeats",
+   "mandatory segments and groups",
+   "element presence, numeric format and maximum length for the common segments",
+   "DTM values checked against their format code (102, 203, 204, 101)",
+   "UNS section codes D and S, TAX function codes",
+   "CNT 2 (number of line items) against the LIN groups"
+  ],
+  "notCovered": [
+   "code value lists beyond the closed ones (UNS sections, TAX function); open qualifier lists are checked for form only",
+   "EANCOM or retailer-specific profiles (add a partner overlay when available)",
+   "dependency notes between elements (for example D5 conditions)",
+   "segment group numbers (SG25 and so on) are not shown, because they differ between directory versions"
+  ]
+ },
+ "counts": [
+  {
+   "segment": "CNT",
+   "qualifier": "2",
+   "of": "LIN",
+   "text": "CNT 2 is the number of line items."
+  }
+ ],
+ "items": [
+  {
+   "seg": "BGM",
+   "status": "M",
+   "max": 1,
+   "elements": [
+    {
+     "pos": 1,
+     "name": "Document name code",
+     "status": "M",
+     "sub": 1,
+     "pattern": "[A-Z0-9]{1,3}"
+    },
+    {
+     "pos": 2,
+     "name": "Document identifier",
+     "status": "M",
+     "sub": 1,
+     "maxLength": 35
+    },
+    {
+     "pos": 3,
+     "name": "Message function code",
+     "status": "C",
+     "pattern": "[0-9]{1,3}"
+    }
+   ]
+  },
+  {
+   "seg": "DTM",
+   "status": "M",
+   "max": 35,
+   "elements": [
+    {
+     "pos": 1,
+     "name": "Date or time or period function code qualifier",
+     "status": "M",
+     "sub": 1,
+     "pattern": "[0-9]{1,3}",
+     "check": "dtm"
+    },
+    {
+     "pos": 1,
+     "name": "Date or time or period value",
+     "status": "C",
+     "sub": 2,
+     "maxLength": 35
+    },
+    {
+     "pos": 1,
+     "name": "Date or time or period format code",
+     "status": "C",
+     "sub": 3,
+     "pattern": "[0-9]{3}"
+    }
+   ]
+  },
+  {
+   "seg": "PAI",
+   "status": "C",
+   "max": 1
+  },
+  {
+   "seg": "ALI",
+   "status": "C",
+   "max": 5
+  },
+  {
+   "seg": "IMD",
+   "status": "C",
+   "max": 1
+  },
+  {
+   "seg": "FTX",
+   "status": "C",
+   "max": 99
+  },
+  {
+   "group": "RFF group",
+   "name": "RFF group",
+   "status": "C",
+   "max": 9999,
+   "items": [
+    {
+     "seg": "RFF",
+     "status": "M",
+     "max": 1,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Reference code qualifier",
+       "status": "M",
+       "sub": 1,
+       "pattern": "[A-Z0-9]{1,3}"
+      },
+      {
+       "pos": 1,
+       "name": "Reference identifier",
+       "status": "C",
+       "sub": 2,
+       "maxLength": 70
+      }
+     ]
+    },
+    {
+     "seg": "DTM",
+     "status": "C",
+     "max": 5,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Date or time or period function code qualifier",
+       "status": "M",
+       "sub": 1,
+       "pattern": "[0-9]{1,3}",
+       "check": "dtm"
+      },
+      {
+       "pos": 1,
+       "name": "Date or time or period value",
+       "status": "C",
+       "sub": 2,
+       "maxLength": 35
+      },
+      {
+       "pos": 1,
+       "name": "Date or time or period format code",
+       "status": "C",
+       "sub": 3,
+       "pattern": "[0-9]{3}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "group": "NAD group",
+   "name": "NAD group",
+   "status": "C",
+   "max": 99,
+   "items": [
+    {
+     "seg": "NAD",
+     "status": "M",
+     "max": 1,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Party function code qualifier",
+       "status": "M",
+       "pattern": "[A-Z0-9]{1,3}"
+      },
+      {
+       "pos": 2,
+       "name": "Party identifier",
+       "status": "C",
+       "sub": 1,
+       "maxLength": 35
+      },
+      {
+       "pos": 2,
+       "name": "Code list responsible agency code",
+       "status": "C",
+       "sub": 3,
+       "pattern": "[0-9A-Z]{1,3}"
+      }
+     ]
+    },
+    {
+     "seg": "LOC",
+     "status": "C",
+     "max": 25,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Location function code qualifier",
+       "status": "M",
+       "pattern": "[0-9]{1,3}"
+      }
+     ]
+    },
+    {
+     "seg": "FII",
+     "status": "C",
+     "max": 5
+    },
+    {
+     "group": "RFF group",
+     "name": "RFF group",
+     "status": "C",
+     "max": 9999,
+     "items": [
+      {
+       "seg": "RFF",
+       "status": "M",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Reference code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[A-Z0-9]{1,3}"
+        },
+        {
+         "pos": 1,
+         "name": "Reference identifier",
+         "status": "C",
+         "sub": 2,
+         "maxLength": 70
+        }
+       ]
+      },
+      {
+       "seg": "DTM",
+       "status": "C",
+       "max": 5,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Date or time or period function code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[0-9]{1,3}",
+         "check": "dtm"
+        },
+        {
+         "pos": 1,
+         "name": "Date or time or period value",
+         "status": "C",
+         "sub": 2,
+         "maxLength": 35
+        },
+        {
+         "pos": 1,
+         "name": "Date or time or period format code",
+         "status": "C",
+         "sub": 3,
+         "pattern": "[0-9]{3}"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "group": "DOC group",
+     "name": "DOC group",
+     "status": "C",
+     "max": 5,
+     "items": [
+      {
+       "seg": "DOC",
+       "status": "M",
+       "max": 1
+      },
+      {
+       "seg": "DTM",
+       "status": "C",
+       "max": 5,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Date or time or period function code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[0-9]{1,3}",
+         "check": "dtm"
+        },
+        {
+         "pos": 1,
+         "name": "Date or time or period value",
+         "status": "C",
+         "sub": 2,
+         "maxLength": 35
+        },
+        {
+         "pos": 1,
+         "name": "Date or time or period format code",
+         "status": "C",
+         "sub": 3,
+         "pattern": "[0-9]{3}"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "group": "CTA group",
+     "name": "CTA group",
+     "status": "C",
+     "max": 5,
+     "items": [
+      {
+       "seg": "CTA",
+       "status": "M",
+       "max": 1
+      },
+      {
+       "seg": "COM",
+       "status": "C",
+       "max": 5
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "group": "TAX group",
+   "name": "TAX group",
+   "status": "C",
+   "max": 5,
+   "items": [
+    {
+     "seg": "TAX",
+     "status": "M",
+     "max": 1,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Duty or tax or fee function code qualifier",
+       "status": "M",
+       "codes": [
+        "5",
+        "6",
+        "7",
+        "9",
+        "11"
+       ]
+      }
+     ]
+    },
+    {
+     "seg": "MOA",
+     "status": "C",
+     "max": 1,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Monetary amount type code qualifier",
+       "status": "M",
+       "sub": 1,
+       "pattern": "[0-9]{1,3}"
+      },
+      {
+       "pos": 1,
+       "name": "Monetary amount",
+       "status": "C",
+       "sub": 2,
+       "format": "n",
+       "maxLength": 35
+      },
+      {
+       "pos": 1,
+       "name": "Currency identification code",
+       "status": "C",
+       "sub": 3,
+       "pattern": "[A-Z]{3}"
+      }
+     ]
+    },
+    {
+     "seg": "LOC",
+     "status": "C",
+     "max": 5,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Location function code qualifier",
+       "status": "M",
+       "pattern": "[0-9]{1,3}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "group": "CUX group",
+   "name": "CUX group",
+   "status": "C",
+   "max": 5,
+   "items": [
+    {
+     "seg": "CUX",
+     "status": "M",
+     "max": 1,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Currency usage code qualifier",
+       "status": "M",
+       "sub": 1,
+       "pattern": "[0-9]{1,3}"
+      },
+      {
+       "pos": 1,
+       "name": "Currency identification code",
+       "status": "C",
+       "sub": 2,
+       "pattern": "[A-Z]{3}"
+      }
+     ]
+    },
+    {
+     "seg": "PCD",
+     "status": "C",
+     "max": 5,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Percentage type code qualifier",
+       "status": "M",
+       "sub": 1
+      },
+      {
+       "pos": 1,
+       "name": "Percentage",
+       "status": "C",
+       "sub": 2,
+       "format": "n",
+       "maxLength": 10
+      }
+     ]
+    },
+    {
+     "seg": "DTM",
+     "status": "C",
+     "max": 5,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Date or time or period function code qualifier",
+       "status": "M",
+       "sub": 1,
+       "pattern": "[0-9]{1,3}",
+       "check": "dtm"
+      },
+      {
+       "pos": 1,
+       "name": "Date or time or period value",
+       "status": "C",
+       "sub": 2,
+       "maxLength": 35
+      },
+      {
+       "pos": 1,
+       "name": "Date or time or period format code",
+       "status": "C",
+       "sub": 3,
+       "pattern": "[0-9]{3}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "group": "PAT group",
+   "name": "PAT group",
+   "status": "C",
+   "max": 10,
+   "items": [
+    {
+     "seg": "PAT",
+     "status": "M",
+     "max": 1
+    },
+    {
+     "seg": "DTM",
+     "status": "C",
+     "max": 5,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Date or time or period function code qualifier",
+       "status": "M",
+       "sub": 1,
+       "pattern": "[0-9]{1,3}",
+       "check": "dtm"
+      },
+      {
+       "pos": 1,
+       "name": "Date or time or period value",
+       "status": "C",
+       "sub": 2,
+       "maxLength": 35
+      },
+      {
+       "pos": 1,
+       "name": "Date or time or period format code",
+       "status": "C",
+       "sub": 3,
+       "pattern": "[0-9]{3}"
+      }
+     ]
+    },
+    {
+     "seg": "PCD",
+     "status": "C",
+     "max": 1,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Percentage type code qualifier",
+       "status": "M",
+       "sub": 1
+      },
+      {
+       "pos": 1,
+       "name": "Percentage",
+       "status": "C",
+       "sub": 2,
+       "format": "n",
+       "maxLength": 10
+      }
+     ]
+    },
+    {
+     "seg": "MOA",
+     "status": "C",
+     "max": 1,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Monetary amount type code qualifier",
+       "status": "M",
+       "sub": 1,
+       "pattern": "[0-9]{1,3}"
+      },
+      {
+       "pos": 1,
+       "name": "Monetary amount",
+       "status": "C",
+       "sub": 2,
+       "format": "n",
+       "maxLength": 35
+      },
+      {
+       "pos": 1,
+       "name": "Currency identification code",
+       "status": "C",
+       "sub": 3,
+       "pattern": "[A-Z]{3}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "group": "TDT group",
+   "name": "TDT group",
+   "status": "C",
+   "max": 10,
+   "items": [
+    {
+     "seg": "TDT",
+     "status": "M",
+     "max": 1,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Transport stage code qualifier",
+       "status": "M",
+       "pattern": "[0-9]{1,3}"
+      }
+     ]
+    },
+    {
+     "group": "LOC group",
+     "name": "LOC group",
+     "status": "C",
+     "max": 10,
+     "items": [
+      {
+       "seg": "LOC",
+       "status": "M",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Location function code qualifier",
+         "status": "M",
+         "pattern": "[0-9]{1,3}"
+        }
+       ]
+      },
+      {
+       "seg": "DTM",
+       "status": "C",
+       "max": 5,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Date or time or period function code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[0-9]{1,3}",
+         "check": "dtm"
+        },
+        {
+         "pos": 1,
+         "name": "Date or time or period value",
+         "status": "C",
+         "sub": 2,
+         "maxLength": 35
+        },
+        {
+         "pos": 1,
+         "name": "Date or time or period format code",
+         "status": "C",
+         "sub": 3,
+         "pattern": "[0-9]{3}"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "group": "TOD group",
+   "name": "TOD group",
+   "status": "C",
+   "max": 5,
+   "items": [
+    {
+     "seg": "TOD",
+     "status": "M",
+     "max": 1
+    },
+    {
+     "seg": "LOC",
+     "status": "C",
+     "max": 2,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Location function code qualifier",
+       "status": "M",
+       "pattern": "[0-9]{1,3}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "group": "ALC group",
+   "name": "ALC group",
+   "status": "C",
+   "max": 15,
+   "items": [
+    {
+     "seg": "ALC",
+     "status": "M",
+     "max": 1,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Allowance or charge code qualifier",
+       "status": "M",
+       "pattern": "[A-Z]{1,3}"
+      }
+     ]
+    },
+    {
+     "seg": "ALI",
+     "status": "C",
+     "max": 5
+    },
+    {
+     "seg": "DTM",
+     "status": "C",
+     "max": 5,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Date or time or period function code qualifier",
+       "status": "M",
+       "sub": 1,
+       "pattern": "[0-9]{1,3}",
+       "check": "dtm"
+      },
+      {
+       "pos": 1,
+       "name": "Date or time or period value",
+       "status": "C",
+       "sub": 2,
+       "maxLength": 35
+      },
+      {
+       "pos": 1,
+       "name": "Date or time or period format code",
+       "status": "C",
+       "sub": 3,
+       "pattern": "[0-9]{3}"
+      }
+     ]
+    },
+    {
+     "group": "QTY group",
+     "name": "QTY group",
+     "status": "C",
+     "max": 1,
+     "items": [
+      {
+       "seg": "QTY",
+       "status": "M",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Quantity type code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[0-9A-Z]{1,3}"
+        },
+        {
+         "pos": 1,
+         "name": "Quantity",
+         "status": "M",
+         "sub": 2,
+         "format": "n",
+         "maxLength": 35
+        }
+       ]
+      },
+      {
+       "seg": "RNG",
+       "status": "C",
+       "max": 1
+      }
+     ]
+    },
+    {
+     "group": "PCD group",
+     "name": "PCD group",
+     "status": "C",
+     "max": 1,
+     "items": [
+      {
+       "seg": "PCD",
+       "status": "M",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Percentage type code qualifier",
+         "status": "M",
+         "sub": 1
+        },
+        {
+         "pos": 1,
+         "name": "Percentage",
+         "status": "C",
+         "sub": 2,
+         "format": "n",
+         "maxLength": 10
+        }
+       ]
+      },
+      {
+       "seg": "RNG",
+       "status": "C",
+       "max": 1
+      }
+     ]
+    },
+    {
+     "group": "MOA group",
+     "name": "MOA group",
+     "status": "C",
+     "max": 2,
+     "items": [
+      {
+       "seg": "MOA",
+       "status": "M",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Monetary amount type code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[0-9]{1,3}"
+        },
+        {
+         "pos": 1,
+         "name": "Monetary amount",
+         "status": "C",
+         "sub": 2,
+         "format": "n",
+         "maxLength": 35
+        },
+        {
+         "pos": 1,
+         "name": "Currency identification code",
+         "status": "C",
+         "sub": 3,
+         "pattern": "[A-Z]{3}"
+        }
+       ]
+      },
+      {
+       "seg": "RNG",
+       "status": "C",
+       "max": 1
+      }
+     ]
+    },
+    {
+     "group": "RTE group",
+     "name": "RTE group",
+     "status": "C",
+     "max": 1,
+     "items": [
+      {
+       "seg": "RTE",
+       "status": "M",
+       "max": 1
+      },
+      {
+       "seg": "RNG",
+       "status": "C",
+       "max": 1
+      }
+     ]
+    },
+    {
+     "group": "TAX group",
+     "name": "TAX group",
+     "status": "C",
+     "max": 5,
+     "items": [
+      {
+       "seg": "TAX",
+       "status": "M",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Duty or tax or fee function code qualifier",
+         "status": "M",
+         "codes": [
+          "5",
+          "6",
+          "7",
+          "9",
+          "11"
+         ]
+        }
+       ]
+      },
+      {
+       "seg": "MOA",
+       "status": "C",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Monetary amount type code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[0-9]{1,3}"
+        },
+        {
+         "pos": 1,
+         "name": "Monetary amount",
+         "status": "C",
+         "sub": 2,
+         "format": "n",
+         "maxLength": 35
+        },
+        {
+         "pos": 1,
+         "name": "Currency identification code",
+         "status": "C",
+         "sub": 3,
+         "pattern": "[A-Z]{3}"
+        }
+       ]
+      },
+      {
+       "seg": "LOC",
+       "status": "C",
+       "max": 5,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Location function code qualifier",
+         "status": "M",
+         "pattern": "[0-9]{1,3}"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "group": "LIN group",
+   "name": "LIN group",
+   "status": "C",
+   "max": 200000,
+   "items": [
+    {
+     "seg": "LIN",
+     "status": "M",
+     "max": 1,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Line item identifier",
+       "status": "C",
+       "maxLength": 6
+      },
+      {
+       "pos": 3,
+       "name": "Item identifier",
+       "status": "C",
+       "sub": 1,
+       "maxLength": 35
+      },
+      {
+       "pos": 3,
+       "name": "Item type identification code",
+       "status": "C",
+       "sub": 2,
+       "pattern": "[A-Z0-9]{1,3}"
+      }
+     ]
+    },
+    {
+     "seg": "PIA",
+     "status": "C",
+     "max": 25
+    },
+    {
+     "seg": "IMD",
+     "status": "C",
+     "max": 99
+    },
+    {
+     "seg": "MEA",
+     "status": "C",
+     "max": 99
+    },
+    {
+     "seg": "QTY",
+     "status": "C",
+     "max": 99,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Quantity type code qualifier",
+       "status": "M",
+       "sub": 1,
+       "pattern": "[0-9A-Z]{1,3}"
+      },
+      {
+       "pos": 1,
+       "name": "Quantity",
+       "status": "M",
+       "sub": 2,
+       "format": "n",
+       "maxLength": 35
+      }
+     ]
+    },
+    {
+     "seg": "PCD",
+     "status": "C",
+     "max": 5,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Percentage type code qualifier",
+       "status": "M",
+       "sub": 1
+      },
+      {
+       "pos": 1,
+       "name": "Percentage",
+       "status": "C",
+       "sub": 2,
+       "format": "n",
+       "maxLength": 10
+      }
+     ]
+    },
+    {
+     "seg": "ALI",
+     "status": "C",
+     "max": 5
+    },
+    {
+     "seg": "DTM",
+     "status": "C",
+     "max": 35,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Date or time or period function code qualifier",
+       "status": "M",
+       "sub": 1,
+       "pattern": "[0-9]{1,3}",
+       "check": "dtm"
+      },
+      {
+       "pos": 1,
+       "name": "Date or time or period value",
+       "status": "C",
+       "sub": 2,
+       "maxLength": 35
+      },
+      {
+       "pos": 1,
+       "name": "Date or time or period format code",
+       "status": "C",
+       "sub": 3,
+       "pattern": "[0-9]{3}"
+      }
+     ]
+    },
+    {
+     "seg": "MOA",
+     "status": "C",
+     "max": 10,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Monetary amount type code qualifier",
+       "status": "M",
+       "sub": 1,
+       "pattern": "[0-9]{1,3}"
+      },
+      {
+       "pos": 1,
+       "name": "Monetary amount",
+       "status": "C",
+       "sub": 2,
+       "format": "n",
+       "maxLength": 35
+      },
+      {
+       "pos": 1,
+       "name": "Currency identification code",
+       "status": "C",
+       "sub": 3,
+       "pattern": "[A-Z]{3}"
+      }
+     ]
+    },
+    {
+     "seg": "GIN",
+     "status": "C",
+     "max": 127
+    },
+    {
+     "seg": "GIR",
+     "status": "C",
+     "max": 1000
+    },
+    {
+     "seg": "QVR",
+     "status": "C",
+     "max": 1
+    },
+    {
+     "seg": "DOC",
+     "status": "C",
+     "max": 5
+    },
+    {
+     "seg": "PAI",
+     "status": "C",
+     "max": 1
+    },
+    {
+     "seg": "FTX",
+     "status": "C",
+     "max": 99
+    },
+    {
+     "group": "PRI group",
+     "name": "PRI group",
+     "status": "C",
+     "max": 25,
+     "items": [
+      {
+       "seg": "PRI",
+       "status": "M",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Price code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[A-Z]{3}"
+        },
+        {
+         "pos": 1,
+         "name": "Price amount",
+         "status": "C",
+         "sub": 2,
+         "format": "n",
+         "maxLength": 15
+        }
+       ]
+      },
+      {
+       "seg": "CUX",
+       "status": "C",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Currency usage code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[0-9]{1,3}"
+        },
+        {
+         "pos": 1,
+         "name": "Currency identification code",
+         "status": "C",
+         "sub": 2,
+         "pattern": "[A-Z]{3}"
+        }
+       ]
+      },
+      {
+       "seg": "APR",
+       "status": "C",
+       "max": 1
+      },
+      {
+       "seg": "RNG",
+       "status": "C",
+       "max": 1
+      },
+      {
+       "seg": "DTM",
+       "status": "C",
+       "max": 5,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Date or time or period function code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[0-9]{1,3}",
+         "check": "dtm"
+        },
+        {
+         "pos": 1,
+         "name": "Date or time or period value",
+         "status": "C",
+         "sub": 2,
+         "maxLength": 35
+        },
+        {
+         "pos": 1,
+         "name": "Date or time or period format code",
+         "status": "C",
+         "sub": 3,
+         "pattern": "[0-9]{3}"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "group": "RFF group",
+     "name": "RFF group",
+     "status": "C",
+     "max": 10,
+     "items": [
+      {
+       "seg": "RFF",
+       "status": "M",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Reference code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[A-Z0-9]{1,3}"
+        },
+        {
+         "pos": 1,
+         "name": "Reference identifier",
+         "status": "C",
+         "sub": 2,
+         "maxLength": 70
+        }
+       ]
+      },
+      {
+       "seg": "DTM",
+       "status": "C",
+       "max": 5,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Date or time or period function code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[0-9]{1,3}",
+         "check": "dtm"
+        },
+        {
+         "pos": 1,
+         "name": "Date or time or period value",
+         "status": "C",
+         "sub": 2,
+         "maxLength": 35
+        },
+        {
+         "pos": 1,
+         "name": "Date or time or period format code",
+         "status": "C",
+         "sub": 3,
+         "pattern": "[0-9]{3}"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "group": "PAC group",
+     "name": "PAC group",
+     "status": "C",
+     "max": 10,
+     "items": [
+      {
+       "seg": "PAC",
+       "status": "M",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Package quantity",
+         "status": "C",
+         "format": "n",
+         "maxLength": 8
+        }
+       ]
+      },
+      {
+       "seg": "MEA",
+       "status": "C",
+       "max": 10
+      },
+      {
+       "seg": "QTY",
+       "status": "C",
+       "max": 5,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Quantity type code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[0-9A-Z]{1,3}"
+        },
+        {
+         "pos": 1,
+         "name": "Quantity",
+         "status": "M",
+         "sub": 2,
+         "format": "n",
+         "maxLength": 35
+        }
+       ]
+      },
+      {
+       "seg": "DTM",
+       "status": "C",
+       "max": 5,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Date or time or period function code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[0-9]{1,3}",
+         "check": "dtm"
+        },
+        {
+         "pos": 1,
+         "name": "Date or time or period value",
+         "status": "C",
+         "sub": 2,
+         "maxLength": 35
+        },
+        {
+         "pos": 1,
+         "name": "Date or time or period format code",
+         "status": "C",
+         "sub": 3,
+         "pattern": "[0-9]{3}"
+        }
+       ]
+      },
+      {
+       "group": "PCI group",
+       "name": "PCI group",
+       "status": "C",
+       "max": 10,
+       "items": [
+        {
+         "seg": "PCI",
+         "status": "M",
+         "max": 1
+        },
+        {
+         "seg": "RFF",
+         "status": "C",
+         "max": 1,
+         "elements": [
+          {
+           "pos": 1,
+           "name": "Reference code qualifier",
+           "status": "M",
+           "sub": 1,
+           "pattern": "[A-Z0-9]{1,3}"
+          },
+          {
+           "pos": 1,
+           "name": "Reference identifier",
+           "status": "C",
+           "sub": 2,
+           "maxLength": 70
+          }
+         ]
+        },
+        {
+         "seg": "DTM",
+         "status": "C",
+         "max": 5,
+         "elements": [
+          {
+           "pos": 1,
+           "name": "Date or time or period function code qualifier",
+           "status": "M",
+           "sub": 1,
+           "pattern": "[0-9]{1,3}",
+           "check": "dtm"
+          },
+          {
+           "pos": 1,
+           "name": "Date or time or period value",
+           "status": "C",
+           "sub": 2,
+           "maxLength": 35
+          },
+          {
+           "pos": 1,
+           "name": "Date or time or period format code",
+           "status": "C",
+           "sub": 3,
+           "pattern": "[0-9]{3}"
+          }
+         ]
+        },
+        {
+         "seg": "GIN",
+         "status": "C",
+         "max": 10
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "group": "LOC group",
+     "name": "LOC group",
+     "status": "C",
+     "max": 9999,
+     "items": [
+      {
+       "seg": "LOC",
+       "status": "M",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Location function code qualifier",
+         "status": "M",
+         "pattern": "[0-9]{1,3}"
+        }
+       ]
+      },
+      {
+       "seg": "QTY",
+       "status": "C",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Quantity type code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[0-9A-Z]{1,3}"
+        },
+        {
+         "pos": 1,
+         "name": "Quantity",
+         "status": "M",
+         "sub": 2,
+         "format": "n",
+         "maxLength": 35
+        }
+       ]
+      },
+      {
+       "seg": "DTM",
+       "status": "C",
+       "max": 5,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Date or time or period function code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[0-9]{1,3}",
+         "check": "dtm"
+        },
+        {
+         "pos": 1,
+         "name": "Date or time or period value",
+         "status": "C",
+         "sub": 2,
+         "maxLength": 35
+        },
+        {
+         "pos": 1,
+         "name": "Date or time or period format code",
+         "status": "C",
+         "sub": 3,
+         "pattern": "[0-9]{3}"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "group": "TAX group",
+     "name": "TAX group",
+     "status": "C",
+     "max": 10,
+     "items": [
+      {
+       "seg": "TAX",
+       "status": "M",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Duty or tax or fee function code qualifier",
+         "status": "M",
+         "codes": [
+          "5",
+          "6",
+          "7",
+          "9",
+          "11"
+         ]
+        }
+       ]
+      },
+      {
+       "seg": "MOA",
+       "status": "C",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Monetary amount type code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[0-9]{1,3}"
+        },
+        {
+         "pos": 1,
+         "name": "Monetary amount",
+         "status": "C",
+         "sub": 2,
+         "format": "n",
+         "maxLength": 35
+        },
+        {
+         "pos": 1,
+         "name": "Currency identification code",
+         "status": "C",
+         "sub": 3,
+         "pattern": "[A-Z]{3}"
+        }
+       ]
+      },
+      {
+       "seg": "LOC",
+       "status": "C",
+       "max": 5,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Location function code qualifier",
+         "status": "M",
+         "pattern": "[0-9]{1,3}"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "group": "NAD group",
+     "name": "NAD group",
+     "status": "C",
+     "max": 999,
+     "items": [
+      {
+       "seg": "NAD",
+       "status": "M",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Party function code qualifier",
+         "status": "M",
+         "pattern": "[A-Z0-9]{1,3}"
+        },
+        {
+         "pos": 2,
+         "name": "Party identifier",
+         "status": "C",
+         "sub": 1,
+         "maxLength": 35
+        },
+        {
+         "pos": 2,
+         "name": "Code list responsible agency code",
+         "status": "C",
+         "sub": 3,
+         "pattern": "[0-9A-Z]{1,3}"
+        }
+       ]
+      },
+      {
+       "seg": "LOC",
+       "status": "C",
+       "max": 5,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Location function code qualifier",
+         "status": "M",
+         "pattern": "[0-9]{1,3}"
+        }
+       ]
+      },
+      {
+       "seg": "FII",
+       "status": "C",
+       "max": 5
+      },
+      {
+       "group": "RFF group",
+       "name": "RFF group",
+       "status": "C",
+       "max": 9999,
+       "items": [
+        {
+         "seg": "RFF",
+         "status": "M",
+         "max": 1,
+         "elements": [
+          {
+           "pos": 1,
+           "name": "Reference code qualifier",
+           "status": "M",
+           "sub": 1,
+           "pattern": "[A-Z0-9]{1,3}"
+          },
+          {
+           "pos": 1,
+           "name": "Reference identifier",
+           "status": "C",
+           "sub": 2,
+           "maxLength": 70
+          }
+         ]
+        },
+        {
+         "seg": "DTM",
+         "status": "C",
+         "max": 5,
+         "elements": [
+          {
+           "pos": 1,
+           "name": "Date or time or period function code qualifier",
+           "status": "M",
+           "sub": 1,
+           "pattern": "[0-9]{1,3}",
+           "check": "dtm"
+          },
+          {
+           "pos": 1,
+           "name": "Date or time or period value",
+           "status": "C",
+           "sub": 2,
+           "maxLength": 35
+          },
+          {
+           "pos": 1,
+           "name": "Date or time or period format code",
+           "status": "C",
+           "sub": 3,
+           "pattern": "[0-9]{3}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "group": "DOC group",
+       "name": "DOC group",
+       "status": "C",
+       "max": 5,
+       "items": [
+        {
+         "seg": "DOC",
+         "status": "M",
+         "max": 1
+        },
+        {
+         "seg": "DTM",
+         "status": "C",
+         "max": 5,
+         "elements": [
+          {
+           "pos": 1,
+           "name": "Date or time or period function code qualifier",
+           "status": "M",
+           "sub": 1,
+           "pattern": "[0-9]{1,3}",
+           "check": "dtm"
+          },
+          {
+           "pos": 1,
+           "name": "Date or time or period value",
+           "status": "C",
+           "sub": 2,
+           "maxLength": 35
+          },
+          {
+           "pos": 1,
+           "name": "Date or time or period format code",
+           "status": "C",
+           "sub": 3,
+           "pattern": "[0-9]{3}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "group": "CTA group",
+       "name": "CTA group",
+       "status": "C",
+       "max": 5,
+       "items": [
+        {
+         "seg": "CTA",
+         "status": "M",
+         "max": 1
+        },
+        {
+         "seg": "COM",
+         "status": "C",
+         "max": 5
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "group": "ALC group",
+     "name": "ALC group",
+     "status": "C",
+     "max": 99,
+     "items": [
+      {
+       "seg": "ALC",
+       "status": "M",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Allowance or charge code qualifier",
+         "status": "M",
+         "pattern": "[A-Z]{1,3}"
+        }
+       ]
+      },
+      {
+       "seg": "ALI",
+       "status": "C",
+       "max": 5
+      },
+      {
+       "seg": "DTM",
+       "status": "C",
+       "max": 5,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Date or time or period function code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[0-9]{1,3}",
+         "check": "dtm"
+        },
+        {
+         "pos": 1,
+         "name": "Date or time or period value",
+         "status": "C",
+         "sub": 2,
+         "maxLength": 35
+        },
+        {
+         "pos": 1,
+         "name": "Date or time or period format code",
+         "status": "C",
+         "sub": 3,
+         "pattern": "[0-9]{3}"
+        }
+       ]
+      },
+      {
+       "group": "QTY group",
+       "name": "QTY group",
+       "status": "C",
+       "max": 1,
+       "items": [
+        {
+         "seg": "QTY",
+         "status": "M",
+         "max": 1,
+         "elements": [
+          {
+           "pos": 1,
+           "name": "Quantity type code qualifier",
+           "status": "M",
+           "sub": 1,
+           "pattern": "[0-9A-Z]{1,3}"
+          },
+          {
+           "pos": 1,
+           "name": "Quantity",
+           "status": "M",
+           "sub": 2,
+           "format": "n",
+           "maxLength": 35
+          }
+         ]
+        },
+        {
+         "seg": "RNG",
+         "status": "C",
+         "max": 1
+        }
+       ]
+      },
+      {
+       "group": "PCD group",
+       "name": "PCD group",
+       "status": "C",
+       "max": 1,
+       "items": [
+        {
+         "seg": "PCD",
+         "status": "M",
+         "max": 1,
+         "elements": [
+          {
+           "pos": 1,
+           "name": "Percentage type code qualifier",
+           "status": "M",
+           "sub": 1
+          },
+          {
+           "pos": 1,
+           "name": "Percentage",
+           "status": "C",
+           "sub": 2,
+           "format": "n",
+           "maxLength": 10
+          }
+         ]
+        },
+        {
+         "seg": "RNG",
+         "status": "C",
+         "max": 1
+        }
+       ]
+      },
+      {
+       "group": "MOA group",
+       "name": "MOA group",
+       "status": "C",
+       "max": 2,
+       "items": [
+        {
+         "seg": "MOA",
+         "status": "M",
+         "max": 1,
+         "elements": [
+          {
+           "pos": 1,
+           "name": "Monetary amount type code qualifier",
+           "status": "M",
+           "sub": 1,
+           "pattern": "[0-9]{1,3}"
+          },
+          {
+           "pos": 1,
+           "name": "Monetary amount",
+           "status": "C",
+           "sub": 2,
+           "format": "n",
+           "maxLength": 35
+          },
+          {
+           "pos": 1,
+           "name": "Currency identification code",
+           "status": "C",
+           "sub": 3,
+           "pattern": "[A-Z]{3}"
+          }
+         ]
+        },
+        {
+         "seg": "RNG",
+         "status": "C",
+         "max": 1
+        }
+       ]
+      },
+      {
+       "group": "RTE group",
+       "name": "RTE group",
+       "status": "C",
+       "max": 1,
+       "items": [
+        {
+         "seg": "RTE",
+         "status": "M",
+         "max": 1
+        },
+        {
+         "seg": "RNG",
+         "status": "C",
+         "max": 1
+        }
+       ]
+      },
+      {
+       "group": "TAX group",
+       "name": "TAX group",
+       "status": "C",
+       "max": 5,
+       "items": [
+        {
+         "seg": "TAX",
+         "status": "M",
+         "max": 1,
+         "elements": [
+          {
+           "pos": 1,
+           "name": "Duty or tax or fee function code qualifier",
+           "status": "M",
+           "codes": [
+            "5",
+            "6",
+            "7",
+            "9",
+            "11"
+           ]
+          }
+         ]
+        },
+        {
+         "seg": "MOA",
+         "status": "C",
+         "max": 1,
+         "elements": [
+          {
+           "pos": 1,
+           "name": "Monetary amount type code qualifier",
+           "status": "M",
+           "sub": 1,
+           "pattern": "[0-9]{1,3}"
+          },
+          {
+           "pos": 1,
+           "name": "Monetary amount",
+           "status": "C",
+           "sub": 2,
+           "format": "n",
+           "maxLength": 35
+          },
+          {
+           "pos": 1,
+           "name": "Currency identification code",
+           "status": "C",
+           "sub": 3,
+           "pattern": "[A-Z]{3}"
+          }
+         ]
+        },
+        {
+         "seg": "LOC",
+         "status": "C",
+         "max": 5,
+         "elements": [
+          {
+           "pos": 1,
+           "name": "Location function code qualifier",
+           "status": "M",
+           "pattern": "[0-9]{1,3}"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "group": "TDT group",
+     "name": "TDT group",
+     "status": "C",
+     "max": 10,
+     "items": [
+      {
+       "seg": "TDT",
+       "status": "M",
+       "max": 1,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Transport stage code qualifier",
+         "status": "M",
+         "pattern": "[0-9]{1,3}"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "group": "SCC group",
+     "name": "SCC group",
+     "status": "C",
+     "max": 100,
+     "items": [
+      {
+       "seg": "SCC",
+       "status": "M",
+       "max": 1
+      },
+      {
+       "seg": "FTX",
+       "status": "C",
+       "max": 5
+      },
+      {
+       "seg": "RFF",
+       "status": "C",
+       "max": 5,
+       "elements": [
+        {
+         "pos": 1,
+         "name": "Reference code qualifier",
+         "status": "M",
+         "sub": 1,
+         "pattern": "[A-Z0-9]{1,3}"
+        },
+        {
+         "pos": 1,
+         "name": "Reference identifier",
+         "status": "C",
+         "sub": 2,
+         "maxLength": 70
+        }
+       ]
+      },
+      {
+       "group": "QTY group",
+       "name": "QTY group",
+       "status": "C",
+       "max": 10,
+       "items": [
+        {
+         "seg": "QTY",
+         "status": "M",
+         "max": 1,
+         "elements": [
+          {
+           "pos": 1,
+           "name": "Quantity type code qualifier",
+           "status": "M",
+           "sub": 1,
+           "pattern": "[0-9A-Z]{1,3}"
+          },
+          {
+           "pos": 1,
+           "name": "Quantity",
+           "status": "M",
+           "sub": 2,
+           "format": "n",
+           "maxLength": 35
+          }
+         ]
+        },
+        {
+         "seg": "DTM",
+         "status": "C",
+         "max": 2,
+         "elements": [
+          {
+           "pos": 1,
+           "name": "Date or time or period function code qualifier",
+           "status": "M",
+           "sub": 1,
+           "pattern": "[0-9]{1,3}",
+           "check": "dtm"
+          },
+          {
+           "pos": 1,
+           "name": "Date or time or period value",
+           "status": "C",
+           "sub": 2,
+           "maxLength": 35
+          },
+          {
+           "pos": 1,
+           "name": "Date or time or period format code",
+           "status": "C",
+           "sub": 3,
+           "pattern": "[0-9]{3}"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "seg": "UNS",
+   "status": "M",
+   "max": 1,
+   "elements": [
+    {
+     "pos": 1,
+     "name": "Section identification",
+     "status": "M",
+     "codes": [
+      "D",
+      "S"
+     ]
+    }
+   ]
+  },
+  {
+   "seg": "MOA",
+   "status": "C",
+   "max": 12,
+   "elements": [
+    {
+     "pos": 1,
+     "name": "Monetary amount type code qualifier",
+     "status": "M",
+     "sub": 1,
+     "pattern": "[0-9]{1,3}"
+    },
+    {
+     "pos": 1,
+     "name": "Monetary amount",
+     "status": "C",
+     "sub": 2,
+     "format": "n",
+     "maxLength": 35
+    },
+    {
+     "pos": 1,
+     "name": "Currency identification code",
+     "status": "C",
+     "sub": 3,
+     "pattern": "[A-Z]{3}"
+    }
+   ]
+  },
+  {
+   "seg": "CNT",
+   "status": "C",
+   "max": 10,
+   "elements": [
+    {
+     "pos": 1,
+     "name": "Control total type code qualifier",
+     "status": "M",
+     "sub": 1,
+     "pattern": "[0-9A-Z]{1,3}"
+    },
+    {
+     "pos": 1,
+     "name": "Control total quantity",
+     "status": "M",
+     "sub": 2,
+     "format": "n",
+     "maxLength": 18
+    }
+   ]
+  },
+  {
+   "group": "ALC group",
+   "name": "ALC group",
+   "status": "C",
+   "max": 10,
+   "items": [
+    {
+     "seg": "ALC",
+     "status": "M",
+     "max": 1,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Allowance or charge code qualifier",
+       "status": "M",
+       "pattern": "[A-Z]{1,3}"
+      }
+     ]
+    },
+    {
+     "seg": "ALI",
+     "status": "C",
+     "max": 1
+    },
+    {
+     "seg": "MOA",
+     "status": "C",
+     "max": 2,
+     "elements": [
+      {
+       "pos": 1,
+       "name": "Monetary amount type code qualifier",
+       "status": "M",
+       "sub": 1,
+       "pattern": "[0-9]{1,3}"
+      },
+      {
+       "pos": 1,
+       "name": "Monetary amount",
+       "status": "C",
+       "sub": 2,
+       "format": "n",
+       "maxLength": 35
+      },
+      {
+       "pos": 1,
+       "name": "Currency identification code",
+       "status": "C",
+       "sub": 3,
+       "pattern": "[A-Z]{3}"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

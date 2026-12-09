@@ -13,11 +13,18 @@ public sealed class JwtOptions
     public string Issuer { get; set; } = "nexbridge";
     public string Audience { get; set; } = "nexbridge-ui";
     public int ExpiryMinutes { get; set; } = 480;
+    /// <summary>Signing keys used before the current one. Tokens signed with them stay valid until they expire (key rotation).</summary>
+    public List<string> PreviousKeys { get; set; } = [];
 }
 
 public sealed class TokenService(JwtOptions o)
 {
-    public SymmetricSecurityKey SigningKey => new(Encoding.UTF8.GetBytes(o.Key));
+    /// <summary>The current signing key, with its key id (kid) in every token header.</summary>
+    public SymmetricSecurityKey SigningKey => Key(o.Key);
+    /// <summary>Keys that validate tokens: the current one and the previous ones.</summary>
+    public IEnumerable<SecurityKey> ValidationKeys => o.PreviousKeys.Where(k => !string.IsNullOrWhiteSpace(k)).Select(Key).Prepend(SigningKey);
+    public static string KeyId(string key) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..12].ToLowerInvariant();
+    private static SymmetricSecurityKey Key(string k) => new(Encoding.UTF8.GetBytes(k)) { KeyId = KeyId(k) };
 
     public (string Token, DateTime Expires) Create(UserRow u, TenantRow t)
     {
@@ -32,7 +39,9 @@ public sealed class TokenService(JwtOptions o)
             new("tenant", t.Name)
         };
         if (u.MustChangePassword) claims.Add(new Claim("mcp", "1"));
-        var token = new JwtSecurityToken(o.Issuer, o.Audience, claims, expires: expires,
+        // partner portal users: their partner, and whether two-step sign-in is on (the portal needs it)
+        if (u.PartnerId is { } pid) { claims.Add(new Claim("pid", pid.ToString())); claims.Add(new Claim("mfa", u.TotpEnabled ? "1" : "0")); }
+        var token = new JwtSecurityToken(o.Issuer, o.Audience, claims, notBefore: DateTime.UtcNow, expires: expires,
             signingCredentials: new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256));
         return (new JwtSecurityTokenHandler().WriteToken(token), expires);
     }
@@ -56,6 +65,7 @@ public static class HttpContextExtensions
     public static string Email(this HttpContext h) => h.User.FindFirstValue("email") ?? "";
     public static string Role(this HttpContext h) => h.User.FindFirstValue("role") ?? "";
     public static bool IsSuper(this HttpContext h) => h.Role() == Roles.SuperAdmin;
+    public static Guid? PartnerId(this HttpContext h) => Guid.TryParse(h.User.FindFirstValue("pid"), out var p) ? p : null;
     public static string Ip(this HttpContext h) => h.Connection.RemoteIpAddress?.ToString() ?? "";
 
     /// <summary>The tenant this request acts on. Super admins may target any tenant with the X-Tenant-Id header.</summary>

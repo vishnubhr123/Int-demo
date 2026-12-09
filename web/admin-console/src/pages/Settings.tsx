@@ -8,6 +8,7 @@ import { ErrorText, Field, PageHead } from '../ui'
 interface Server {
   environmentName: string; environmentColor: string; autoLogoutMinutes: number; loginNotice: string; requireConsent: boolean
   smtpHost: string; smtpPort: number; smtpSecurity: string; smtpUser: string; smtpPassword: string; smtpFrom: string; smtpTimeoutSeconds: number
+  serverName?: string; consoleUrl?: string
 }
 interface TenantSettings { globalDeploy?: Script | null; globalUndeploy?: Script | null; globalPreprocessor?: Script | null; globalPostprocessor?: Script | null }
 
@@ -33,6 +34,10 @@ function ServerTab() {
           <Field label="Environment name" help="Shown in a coloured bar at the top of every page, for example Production or Test."><input value={s.environmentName} maxLength={40} onChange={e => set({ environmentName: e.target.value })} /></Field>
           <Field label="Bar colour"><span className="row"><input type="color" value={s.environmentColor} onChange={e => set({ environmentColor: e.target.value })} style={{ width: 60, padding: 2 }} /><code>{s.environmentColor}</code></span></Field>
         </div>
+        <div className="grid2">
+          <Field label="Server name in e-mails" help="Used in error e-mails as ${serverName}, for example NexBridge Prod. Empty = NexBridge plus the environment name."><input value={s.serverName ?? ''} maxLength={80} onChange={e => set({ serverName: e.target.value })} placeholder="NexBridge Prod" /></Field>
+          <Field label="Console address" help="Error e-mails link to the failed message here, for example https://nexbridge.example.com. Empty = no link."><input value={s.consoleUrl ?? ''} onChange={e => set({ consoleUrl: e.target.value })} placeholder="https://nexbridge.example.com" /></Field>
+        </div>
         <Field label="Sign people out after this many idle minutes" help="0 keeps them signed in until the session ends."><input type="number" min={0} max={1440} value={s.autoLogoutMinutes} onChange={e => set({ autoLogoutMinutes: Number(e.target.value) })} style={{ maxWidth: 160 }} /></Field>
       </div>
       <div className="card stack">
@@ -42,7 +47,7 @@ function ServerTab() {
       </div>
       <div className="card stack">
         <h3>Mail server</h3>
-        <p className="muted small">Used for alert e-mails. When empty, the Alerts:Smtp* settings from the server configuration are used.</p>
+        <p className="muted small">Used for alert and error e-mails, and by Email destinations that leave the SMTP server empty. When empty, the Alerts:Smtp* settings from the server configuration are used.</p>
         <div className="grid2">
           <Field label="SMTP host"><input value={s.smtpHost} onChange={e => set({ smtpHost: e.target.value })} placeholder="email-smtp.us-east-1.amazonaws.com" /></Field>
           <Field label="Port"><input type="number" value={s.smtpPort} onChange={e => set({ smtpPort: Number(e.target.value) })} /></Field>
