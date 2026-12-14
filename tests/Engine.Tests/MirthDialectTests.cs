@@ -119,7 +119,7 @@ public class MirthDialectTests
     public async Task Database_queries_and_configuration_values_work_from_mirth_scripts()
     {
         var runner = new ScriptRunner(new EngineOptions { ScriptTimeoutSeconds = 10, AllowPrivateNetworkTargets = true }, NullLogger<ScriptRunner>.Instance);
-        var ctx = new ScriptContext { Msg = "x", Config = new Dictionary<string, string> { ["DB.url"] = "jdbc:postgresql://localhost:5432/nexbridge", ["DB.user"] = "nexbridge_app", ["DB.pw"] = "app_dev_pw_ChangeMe1" } };
+        var ctx = new ScriptContext { Msg = "x", Config = new Dictionary<string, string> { ["DB.url"] = "jdbc:postgresql://localhost:5432/nexbridge", ["DB.user"] = "nexbridge", ["DB.pw"] = "nexbridge_dev" } };
         const string code = """
             var props = globalMap.get('props');
             var db = DatabaseConnectionFactory.createDatabaseConnection('org.postgresql.Driver', props.getProperty('DB.url'), $cfg('DB.user'), configurationMap.get('DB.pw'));
