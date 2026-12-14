@@ -108,6 +108,11 @@ public class CoreTests
         Assert.StartsWith(Path.GetFullPath(o.DataRoot), PathGuard.Resolve(o, tid, "in/810"));
         Assert.Throws<ArgumentException>(() => PathGuard.Resolve(o, tid, "../../etc"));
         Assert.Throws<ArgumentException>(() => PathGuard.Resolve(o, tid, @"C:\Windows"));
+        // the same on Linux servers, where \ is not a folder separator
+        Assert.Throws<ArgumentException>(() => PathGuard.Resolve(o, tid, @"..\..\etc"));
+        Assert.Throws<ArgumentException>(() => PathGuard.Resolve(o, tid, @"\\fileserver\share"));
+        Assert.Throws<ArgumentException>(() => PathGuard.Resolve(o, tid, "/etc"));
+        Assert.EndsWith(Path.Combine("in", "810"), PathGuard.Resolve(o, tid, @"in\810"));
         o.AllowAbsolutePaths = true;
         Assert.Equal(@"C:\Windows", PathGuard.Resolve(o, tid, @"C:\Windows"));
     }

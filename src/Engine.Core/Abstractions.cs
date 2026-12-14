@@ -147,12 +147,18 @@ public static class PathGuard
     public static string Resolve(EngineOptions o, Guid tenantId, string dir)
     {
         var root = Path.GetFullPath(Path.Combine(o.DataRoot, tenantId.ToString("N")));
-        if (Path.IsPathRooted(dir))
+        dir ??= "";
+        // the same rules on every server: a setting written on Windows (C:\in, \\share\in, ..\..\etc) is not a harmless
+        // file name on Linux, so drive and network paths count as absolute and \ separates folders everywhere
+        var windowsAbsolute = System.Text.RegularExpressions.Regex.IsMatch(dir, @"^[A-Za-z]:[\\/]") || dir.StartsWith(@"\\", StringComparison.Ordinal);
+        var path = OperatingSystem.IsWindows() ? dir : dir.Replace('\\', '/');
+        if (windowsAbsolute || Path.IsPathRooted(path))
         {
             if (!o.AllowAbsolutePaths) throw new ArgumentException("Absolute paths are not allowed. Use a path relative to your tenant folder.");
-            return Path.GetFullPath(dir);
+            // a Windows drive path cannot be resolved on Linux; it is kept as written and fails where it is used
+            return windowsAbsolute && !OperatingSystem.IsWindows() ? dir : Path.GetFullPath(path);
         }
-        var full = Path.GetFullPath(Path.Combine(root, dir));
+        var full = Path.GetFullPath(Path.Combine(root, path));
         if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) && !string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Path escapes the tenant folder.");
         return full;

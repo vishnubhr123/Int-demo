@@ -3,9 +3,32 @@ on: [push, pull_request]
 jobs:
   dotnet:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: 10.0.x }
+      # the integration tests need the same services as a developer machine (PostgreSQL, Kafka, SFTP, ActiveMQ, MariaDB,
+      # LDAP, mail, Orthanc, LocalStack); Oracle is optional (compose profile "oracle") and its tests skip without it
+      - name: Start test services
+        run: docker compose -f infra/local/docker-compose.yml up -d
       - run: dotnet build NexBridge.slnx -c Release
-      - run: dotnet test NexBridge.slnx -c Release --no-build
+      - name: Wait for test services
+        run: |
+          for i in $(seq 1 90); do docker compose -f infra/local/docker-compose.yml exec -T postgres pg_isready -U nexbridge && break; sleep 2; done
+          for port in 9092 2222 61616 3307 389 3025 3143 4242 4566; do
+            for i in $(seq 1 90); do (echo > /dev/tcp/127.0.0.1/$port) 2>/dev/null && break; sleep 2; done
+          done
+          for i in $(seq 1 90); do docker compose -f infra/local/docker-compose.yml exec -T mysql mariadb-admin ping -unexbridge -pnexbridge_dev --silent && break; sleep 2; done
+          for i in $(seq 1 60); do curl -sf http://localhost:4566/_localstack/health > /dev/null && break; sleep 2; done
+          sleep 10
+          docker compose -f infra/local/docker-compose.yml ps
+      - run: dotnet test NexBridge.slnx -c Release --no-build --logger "trx;LogFileName=results.trx"
+      - name: Service logs on failure
+        if: failure()
+        run: docker compose -f infra/local/docker-compose.yml logs --tail 80
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results
+          path: "**/TestResults/*.trx"
