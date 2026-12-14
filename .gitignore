@@ -512,3 +512,6 @@ infra/terraform/*.tfstate*
 infra/terraform/*.tfvars
 !infra/terraform/*.tfvars.example
 infra/terraform/ci_backend_override.tf
+
+# product documentation is kept locally, not in the repository
+docs/

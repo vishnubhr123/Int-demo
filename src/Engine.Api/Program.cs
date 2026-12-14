@@ -211,6 +211,9 @@ LegalHoldEndpoints.Map(app);
 BreakGlassEndpoints.Map(app);
 WebAuthnEndpoints.Map(app);
 ImportEndpoints.Map(app);
+RouterEndpoints.Map(app);
+CopilotEndpoints.Map(app);
+InventoryEndpoints.Map(app);
 app.MapFallbackToFile("index.html").AllowAnonymous();
 
 app.Run();

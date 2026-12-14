@@ -291,6 +291,9 @@ public sealed class AiAssistant(IAiProvider provider, AiOptions options, KbRepo 
         }
     }
 
+    /// <summary>Plain-language explanations of a known error, without AI.</summary>
+    public static IReadOnlyList<string> ErrorHints(string? error) => string.IsNullOrWhiteSpace(error) ? [] : Hints(error, null);
+
     private static List<string> Hints(string error, string? validation)
     {
         var h = new List<string>();

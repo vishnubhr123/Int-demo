@@ -81,6 +81,12 @@ public sealed class ScriptUtil
     /// <summary>Mirth SerializerFactory: a message (HL7 v2, X12, delimited...) as Mirth-style XML, and back.</summary>
     public string ToXmlString(string text, string type) => MessageXml.ToXml(text, type).ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
     public string FromXmlString(string xml, string type) => MessageXml.FromXml(System.Xml.Linq.XElement.Parse(xml), type);
+    private static readonly JsonSerializerOptions DocJson = new(JsonSerializerDefaults.Web);
+    /// <summary>NbDoc.info: format, type, key, parties and control number of a document, read from its content.</summary>
+    public string DocInfo(string text) => JsonSerializer.Serialize(global::Engine.Runtime.Routing.Documents.Classify(text), DocJson);
+    /// <summary>NbDoc.convert: the document as json, xml, csv or unchanged (same).</summary>
+    public string ConvertDoc(string text, string to) => global::Engine.Runtime.Routing.Documents.Convert(text, to);
+    public string DocExtension(string format) => global::Engine.Runtime.Routing.Documents.Extension(format);
 }
 
 public sealed class ScriptContext
@@ -133,6 +139,8 @@ public sealed class ScriptRunner(EngineOptions options, ILogger<ScriptRunner> lo
         function uuid(){ return __util.Uuid(); }
         var DateUtil = { now: function(f){ return __util.Now(f); } };
         var Base64 = { encode: function(s){ return __util.Base64Encode(s); }, decode: function(s){ return __util.Base64Decode(s); } };
+        var NbDoc = { info: function(t){ return JSON.parse(__util.DocInfo(String(t))); }, convert: function(t, f){ return String(__util.ConvertDoc(String(t), String(f || 'json'))); },
+          extension: function(f){ return String(__util.DocExtension(String(f))); } };
         var __dsl = function(x){ return (x !== null && typeof x === 'object' && typeof x.length === 'number') ? Array.prototype.map.call(x, String) : (typeof x === 'object' && x && typeof x.toArray === 'function') ? x.toArray().map(String) : [String(x)]; };
         var destinationSet = { remove: function(x){ return __ds.Remove(__dsl(x)); }, removeAll: function(){ __ds.RemoveAll(); }, removeAllExcept: function(x){ return __ds.RemoveAllExcept(__dsl(x)); },
           contains: function(x){ return __ds.Contains(String(x)); }, isEmpty: function(){ return __ds.Count() === 0; }, size: function(){ return __ds.Count(); } };

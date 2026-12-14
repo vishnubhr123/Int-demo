@@ -44,6 +44,9 @@ const Settings = lazy(() => import('./pages/Settings').then(m => ({ default: m.S
 const Backup = lazy(() => import('./pages/Backup').then(m => ({ default: m.Backup })))
 const Schedules = lazy(() => import('./pages/Operations').then(m => ({ default: m.Schedules })))
 const Certificates = lazy(() => import('./pages/Certificates').then(m => ({ default: m.Certificates })))
+const CopilotPage = lazy(() => import('./pages/Copilot').then(m => ({ default: m.CopilotPage })))
+const InterfaceInventory = lazy(() => import('./pages/InterfaceInventory').then(m => ({ default: m.InterfaceInventory })))
+const DocumentRouter = lazy(() => import('./pages/DocumentRouter').then(m => ({ default: m.DocumentRouter })))
 
 const COLORS: [string, string][] = [['', 'None'], ['#1f6feb', 'Blue'], ['#0f7b4f', 'Green'], ['#b45309', 'Amber'], ['#b91c1c', 'Red'], ['#7c3aed', 'Purple'], ['#0e7490', 'Teal']]
 
@@ -185,7 +188,9 @@ function Shell() {
         <nav>
           <div className="section">Operations</div>
           <Item to="/" icon="dashboard" label="Dashboard" end />
+          <Item to="/copilot" icon="assistant" label="Copilot" />
           <Item to="/channels" icon="channels" label="Channels" />
+          <Item to="/router" icon="filter" label="Document router" />
           <Item to="/messages" icon="messages" label="Messages" />
           <Item to="/message-browser" icon="search" label="Message browser" />
           <Item to="/as2-receipts" icon="shield" label="AS2 receipts" />
@@ -209,6 +214,7 @@ function Shell() {
           <Item to="/certificates" icon="shield" label="Certificates" />
           <Item to="/partners" icon="users" label="Partners" />
           {can('Editor') && <Item to="/import" icon="import" label="Import from Mirth" />}
+          <Item to="/inventory" icon="search" label="Interface inventory" />
           {can('Editor') && <Item to="/environments" icon="import" label="Environments" />}
           <Item to="/api-tokens" icon="key" label="API tokens" />
           <Item to="/security" icon="shield" label="Security" />
@@ -247,6 +253,9 @@ function Shell() {
           <Route path="/" element={page(<Dashboard />)} />
           <Route path="/channels" element={page(<Channels />, true)} />
           <Route path="/channels/:id" element={page(<ChannelEditor />)} />
+          <Route path="/router" element={page(<DocumentRouter />)} />
+          <Route path="/copilot" element={page(<CopilotPage />)} />
+          <Route path="/inventory" element={page(<InterfaceInventory />)} />
           <Route path="/messages" element={page(<Messages />, true)} />
           <Route path="/message-browser" element={page(<MessageBrowser />, true)} />
           <Route path="/as2-receipts" element={page(<As2Receipts />, true)} />

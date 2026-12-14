@@ -7,7 +7,15 @@ import puppeteer from 'puppeteer-core'
 const [src, out] = process.argv.slice(2)
 const md = fs.readFileSync(src, 'utf8')
 const EDGE = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].find(p => fs.existsSync(p))
-const body = marked.parse(md)
+// pictures next to the document (images/x.jpg) are embedded, so the PDF needs nothing else
+const body = marked.parse(md).replace(/<img src="([^"]+)"/g, (m, src) => {
+  if (/^(data:|https?:)/.test(src)) return m
+  const file = path.resolve(path.dirname(src0()), src)
+  if (!fs.existsSync(file)) { console.log('missing picture', src); return m }
+  const type = file.endsWith('.png') ? 'image/png' : 'image/jpeg'
+  return `<img src="data:${type};base64,${fs.readFileSync(file).toString('base64')}"`
+})
+function src0() { return src }
 // table of contents from the numbered sections
 const toc = [...md.matchAll(/^## (.+)$/gm)].map(m => `<li>${m[1].replace(/`/g, '')}</li>`).join('')
 const date = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
@@ -41,6 +49,8 @@ const html = `<!doctype html><html><head><meta charset="utf-8"><title>NexBridge 
   .lead { font-size: 11.5pt; color: #374151; }
   h2.first { page-break-before: avoid; }
   a { color: #005390; text-decoration: none; }
+  img { display: block; max-width: 100%; max-height: 225mm; margin: 6px auto 12px; border: 1px solid #d1d5db; border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,.08); page-break-inside: avoid; }
+  p:has(> img) { page-break-inside: avoid; margin: 0; }
 </style></head><body>
 <div class="cover"><div class="logo">NB</div><h1>NexBridge</h1><div class="sub">Product overview</div><div class="bar"></div>
 <div class="meta">Integration engine and no-code mapping platform<br>for healthcare and healthcare logistics<br><br>${date}</div></div>

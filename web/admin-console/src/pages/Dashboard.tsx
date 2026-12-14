@@ -11,6 +11,7 @@ import { Tabs } from '../components/Tabs'
 import { Tag, TONE } from '../components/Tag'
 import { toast } from '../components/Toast'
 import { PageHead, fmt, useAsync } from '../ui'
+import { MonitorStrip } from './Copilot'
 
 interface Conn { name?: string; type: string; status: string }
 interface Row {
@@ -120,6 +121,7 @@ export function Dashboard() {
         {can('Admin') && <button onClick={() => { if (confirm('Clear the current statistics of every channel? Messages are kept.')) act('/api/channels/clear-stats', 'Statistics cleared.') }}>Clear all statistics</button>}
         {can('Admin') && <button onClick={() => { if (confirm('Restart every running channel?')) act('/api/channels/redeploy-all', 'Channels restarted.') }}><Icon name="refresh" size={16} /> Redeploy all</button>}
       </PageHead>
+      <MonitorStrip />
       <div className="cards">
         {cards.map(([label, n, cls, to]) => (
           <div key={label} className={`stat ${cls}`} style={{ cursor: 'pointer' }} role="link" tabIndex={0} onClick={() => nav(to)} onKeyDown={e => e.key === 'Enter' && nav(to)}>

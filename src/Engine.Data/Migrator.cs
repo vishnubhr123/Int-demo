@@ -868,6 +868,20 @@ public static class Migrator
         create table if not exists webauthn_challenges (key text primary key, options text not null, expires_at timestamptz not null);
         -- what a destination really sent when its File content template changed the message (Mirth shows this as the sent content)
         alter table message_destinations add column if not exists sent_content text null;
+        -- interface inventory imported from Mirth inventory workbooks: what each interface is for and how it connects
+        create table if not exists interface_inventory (
+            id uuid primary key default gen_random_uuid(),
+            tenant_id uuid not null references tenants(id),
+            node text not null default '',
+            name text not null,
+            kind text not null default '', direction text not null default '', role text not null default '', partner text not null default '',
+            documents text not null default '', purpose text not null default '', process text not null default '',
+            description text not null default '', notes text not null default '',
+            details jsonb not null default '{}'::jsonb, destinations jsonb not null default '[]'::jsonb, routes jsonb not null default '[]'::jsonb,
+            imported_by text not null default '', imported_at timestamptz not null default now(),
+            unique (tenant_id, node, name)
+        );
+        create index if not exists ix_interface_inventory_partner on interface_inventory (tenant_id, partner);
         -- the name of the file a file, SFTP, FTP or S3 destination wrote
         alter table message_destinations add column if not exists sent_name text null;
         create or replace function app_tenant() returns uuid language sql stable as
@@ -881,7 +895,7 @@ public static class Migrator
         do $$
         declare t text;
         begin
-            foreach t in array array['users','channels','channel_versions','messages','message_content','message_destinations','audit_log','mappings','mapping_versions','mapping_tests','control_numbers','alert_rules','alert_events','schedules','code_templates','channel_access','partner_profiles','config_values','vendor_profiles','vendor_profile_versions','golden_files','documents','flows','flow_promotions','message_attachments','alert_groups','certificates','fhir_resources','as2_receipts','x12_acks','schedule_runs','x12_overlays','x12_overlay_versions','x12_interchanges','process_definitions','process_instances','process_documents','process_outbox','process_unlinked','tenant_settings','portal_partners','api_tokens','workspace_applies','releases','release_promotions','git_state','scim_tokens','scim_groups','scim_group_members','legal_holds','legal_hold_messages','break_glass_grants','webauthn_credentials'] loop
+            foreach t in array array['users','channels','channel_versions','messages','message_content','message_destinations','audit_log','mappings','mapping_versions','mapping_tests','control_numbers','alert_rules','alert_events','schedules','code_templates','channel_access','partner_profiles','config_values','vendor_profiles','vendor_profile_versions','golden_files','documents','flows','flow_promotions','message_attachments','alert_groups','certificates','fhir_resources','as2_receipts','x12_acks','schedule_runs','x12_overlays','x12_overlay_versions','x12_interchanges','process_definitions','process_instances','process_documents','process_outbox','process_unlinked','tenant_settings','portal_partners','api_tokens','workspace_applies','releases','release_promotions','git_state','scim_tokens','scim_groups','scim_group_members','legal_holds','legal_hold_messages','break_glass_grants','webauthn_credentials','interface_inventory'] loop
                 execute format('alter table %I enable row level security', t);
                 execute format('alter table %I force row level security', t);
                 execute format('drop policy if exists tenant_isolation on %I', t);

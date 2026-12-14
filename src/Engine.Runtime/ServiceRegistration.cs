@@ -44,6 +44,7 @@ public static class ServiceRegistration
             _ => new NullAiProvider()
         });
         s.AddSingleton<AiAssistant>();
+        s.AddSingleton<MonitorRepo>().AddSingleton<InventoryRepo>().AddSingleton<OpsMonitor>().AddSingleton<Copilot>();
         s.AddSingleton(cfg.GetSection("Alerts").Get<AlertOptions>() ?? new AlertOptions());
         s.AddSingleton<ConnectivityMonitor>().AddHostedService(sp => sp.GetRequiredService<ConnectivityMonitor>());
         s.AddSingleton<AlertService>().AddHostedService(sp => sp.GetRequiredService<AlertService>());

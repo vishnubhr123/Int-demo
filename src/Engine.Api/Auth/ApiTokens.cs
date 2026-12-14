@@ -63,6 +63,8 @@ public static class ApiTokens
         if (p.StartsWith("/api/workspace") || p.StartsWith("/api/git"))
             return read || p.EndsWith("/plan") || p.EndsWith("/unzip") ? "workspace:read" : "workspace:write";
         if (p.StartsWith("/api/releases")) return "releases";
+        // creating a router can also start its channels
+        if (p == "/api/router" && !read) return "channels:deploy";
         if (p.StartsWith("/api/channels/"))
         {
             var last = p[(p.LastIndexOf('/') + 1)..];
